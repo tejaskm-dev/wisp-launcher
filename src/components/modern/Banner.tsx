@@ -99,9 +99,9 @@ export function Banner({ entrance }: { entrance: Entrance }) {
           initial={entrance ? { opacity: 0, y: -6 } : false}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.6 * pace, delay: 0.05 * pace, ease: easeOutExpo }}
-          className={cn("group relative flex h-12 w-fit items-center gap-2.5 rounded-xl", isMac ? (collapsed ? "ml-[24px] mt-11" : "ml-[84px] mt-1.5") : collapsed ? "ml-7 mt-3" : "ml-5 mt-3")}
+          className={cn("group relative mx-auto flex h-12 w-fit items-center rounded-xl", isMac ? (collapsed ? "mt-11" : "mt-9") : "mt-3")}
         >
-          {/* The wordmark, a little smaller when the banner is narrow. */}
+          {/* The wordmark, centred over the banner (below macOS's window buttons), a little smaller when the banner is narrow. */}
           <img
             src={MODERN_LOGO.wordmark}
             alt=""
@@ -112,8 +112,9 @@ export function Banner({ entrance }: { entrance: Entrance }) {
             )}
             style={{ aspectRatio: MODERN_LOGO.ratio }}
           />
+          {/* Beside the wordmark, out of the flow, so the wordmark stays centred over the banner. */}
           {testerBuild && !collapsed && (
-            <span className="rounded-full bg-ember/15 px-2 py-0.5 text-[10px] font-bold text-ember-soft" title="Offline accounts are on, and it doesn't update itself. For people who own Minecraft.">
+            <span className="absolute left-full top-1/2 ml-1 -translate-y-1/2 rounded-full bg-ember/15 px-2 py-0.5 text-[10px] font-bold text-ember-soft" title="Offline accounts are on, and it doesn't update itself. For people who own Minecraft.">
               Tester
             </span>
           )}

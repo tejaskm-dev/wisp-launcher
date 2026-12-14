@@ -116,7 +116,7 @@ function AzureThumb() {
         <span className="h-2 w-full rounded-full bg-cream/85" />
         <span
           className="mt-1.5 block h-[22px] w-[78%]"
-          style={{ borderStyle: "solid", borderColor: "transparent", borderImage: `url(${azurePaper}) 30 40 fill / 6px 8px stretch` }}
+          style={{ borderStyle: "solid", borderColor: "transparent", borderImage: `url(${azurePaper}) 30 40 fill / 6px 8px stretch`, backgroundImage: "var(--paint-border-image)" }}
         />
       </span>
     </>
@@ -135,7 +135,7 @@ function NativeThumb() {
       </span>
       <span
         className="absolute inset-x-[16%] bottom-[12%] flex h-[30%] items-center justify-between gap-2 bg-ink-950/70 px-[5%]"
-        style={{ borderStyle: "solid", borderColor: "transparent", borderImage: `url(${nativePanel}) 24 / 5px stretch` }}
+        style={{ borderStyle: "solid", borderColor: "transparent", borderImage: `url(${nativePanel}) 84 99 / 8.7px 10.3px round` }}
       >
         <span className="flex flex-1 flex-col gap-1">
           <span className="h-1 w-[40%] bg-cream/55" />

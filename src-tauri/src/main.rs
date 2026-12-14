@@ -291,7 +291,7 @@ async fn set_settings(
     }
     // A new look (or Native button style) brings its own icon.
     if app_icon::changes(&previous, &next) {
-        app_icon::show(&app);
+        app_icon::follow(&app);
     }
     Ok(next)
 }

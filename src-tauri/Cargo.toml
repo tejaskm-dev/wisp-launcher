@@ -31,6 +31,10 @@ tokio = { version = "1.54.1", features = ["sync", "macros", "time"] }
 trash = "5"
 wisp-core = { path = "../crates/wisp-core" }
 
+# The taskbar's (big) window icon follows the look on Windows (app_icon.rs).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+
 # The Dock icon follows the look (app_icon.rs). Tauri already builds these on macOS.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"

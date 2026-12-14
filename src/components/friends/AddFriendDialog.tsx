@@ -162,7 +162,7 @@ export function AddFriendDialog({ open, onClose, social, onAdded }: { open: bool
         }}
         className="flex flex-col gap-4"
       >
-        <label className="flex h-14 items-center gap-3 rounded-2xl border border-cream/12 bg-ink-900/70 px-4 focus-within:border-cream/35">
+        <label className="ui-field flex h-14 items-center gap-3 rounded-2xl border border-cream/12 bg-ink-900/70 px-4 focus-within:border-cream/35">
           <KeyRound size={18} className="shrink-0 text-mute" aria-hidden="true" />
           <input
             aria-label="Their friend code"
@@ -257,7 +257,7 @@ function NameSearch({ note, onNote, onCode, onAdded, footer }: { note: string; o
   const now = Date.now();
   return (
     <div className="flex flex-col gap-4">
-      <label className="flex h-14 items-center gap-3 rounded-2xl border border-cream/12 bg-ink-900/70 px-4 focus-within:border-cream/35">
+      <label className="ui-field flex h-14 items-center gap-3 rounded-2xl border border-cream/12 bg-ink-900/70 px-4 focus-within:border-cream/35">
         <AtSign size={18} className="shrink-0 text-mute" aria-hidden="true" />
         <input
           aria-label="Their Minecraft name"

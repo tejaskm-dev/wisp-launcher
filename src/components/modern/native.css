@@ -11,6 +11,13 @@
  *   Light   "on", focus and progress: the style's own glow (--n-lit), green for moss, cyan for
  *           deepslate, and so on.
  *
+ * The pieces are cut from the sheets after a 4x upscale (Real-ESRGAN, anime model), so their blocks
+ * are crisp. Buttons, fields and panels never stretch their art: their corners and end caps carry the
+ * detail and their edges repeat at the size they were drawn (border-image-repeat: round), cut where
+ * the run's two ends match so tiles join cleanly (--n-*-cut, per style). Buttons and fields size their
+ * end caps for the tallest one (48px and 32px a side), and the browser scales all four widths down
+ * together for shorter ones, so each draws its art fitted to its own height.
+ *
  * Every rule starts :root[data-skin="native"][data-look], one attribute more than kit.css's
  * :root[data-look="modern"], so it wins whatever the order. The pieces are named by CSS variables per
  * style below, so the browser only ever loads the picked style's pictures.
@@ -42,6 +49,12 @@
   --n-track: url("../../assets/native/moss/track.webp");
   --n-track-on: url("../../assets/native/moss/track-on.webp");
   --n-fill: url("../../assets/native/moss/fill.webp");
+  --n-btn-cut: 93 176;
+  --n-btn-size: 48px 90.8px;
+  --n-field-cut: 77 231;
+  --n-field-size: 32px 96px;
+  --n-panel-cut: 84 99;
+  --n-panel-size: 21px 24.8px;
   --n-lit: 108 191 74;
   --n-on: #fbf8f2;
   --n-on-shadow: 0 2px 0 rgb(0 0 0 / 0.5);
@@ -67,6 +80,12 @@
   --n-track: url("../../assets/native/oak/track.webp");
   --n-track-on: url("../../assets/native/oak/track-on.webp");
   --n-fill: url("../../assets/native/oak/fill.webp");
+  --n-btn-cut: 94 144;
+  --n-btn-size: 48px 73.5px;
+  --n-field-cut: 79 149;
+  --n-field-size: 32px 60.4px;
+  --n-panel-cut: 94 80;
+  --n-panel-size: 23.5px 20px;
   --n-lit: 236 186 104;
   --n-on: #fbf8f2;
   --n-on-shadow: 0 2px 0 rgb(0 0 0 / 0.5);
@@ -92,6 +111,12 @@
   --n-track: url("../../assets/native/birch/track.webp");
   --n-track-on: url("../../assets/native/birch/track-on.webp");
   --n-fill: url("../../assets/native/birch/fill.webp");
+  --n-btn-cut: 93 162;
+  --n-btn-size: 48px 83.6px;
+  --n-field-cut: 78 206;
+  --n-field-size: 32px 84.5px;
+  --n-panel-cut: 94 100;
+  --n-panel-size: 23.5px 25px;
   --n-lit: 236 210 124;
   --n-on: #2a1d14;
   --n-on-shadow: 0 1px 0 rgb(255 255 255 / 0.4);
@@ -117,6 +142,12 @@
   --n-track: url("../../assets/native/sakura/track.webp");
   --n-track-on: url("../../assets/native/sakura/track-on.webp");
   --n-fill: url("../../assets/native/sakura/fill.webp");
+  --n-btn-cut: 93 165;
+  --n-btn-size: 48px 85.2px;
+  --n-field-cut: 78 187;
+  --n-field-size: 32px 76.7px;
+  --n-panel-cut: 94 64;
+  --n-panel-size: 23.5px 16px;
   --n-lit: 240 150 176;
   --n-on: #2a1d14;
   --n-on-shadow: 0 1px 0 rgb(255 255 255 / 0.4);
@@ -142,6 +173,12 @@
   --n-track: url("../../assets/native/sandstone/track.webp");
   --n-track-on: url("../../assets/native/sandstone/track-on.webp");
   --n-fill: url("../../assets/native/sandstone/fill.webp");
+  --n-btn-cut: 94 156;
+  --n-btn-size: 48px 79.7px;
+  --n-field-cut: 77 181;
+  --n-field-size: 32px 75.2px;
+  --n-panel-cut: 92 79;
+  --n-panel-size: 23px 19.8px;
   --n-lit: 232 196 120;
   --n-on: #2a1d14;
   --n-on-shadow: 0 1px 0 rgb(255 255 255 / 0.4);
@@ -167,6 +204,12 @@
   --n-track: url("../../assets/native/snow/track.webp");
   --n-track-on: url("../../assets/native/snow/track-on.webp");
   --n-fill: url("../../assets/native/snow/fill.webp");
+  --n-btn-cut: 93 114;
+  --n-btn-size: 48px 58.8px;
+  --n-field-cut: 77 223;
+  --n-field-size: 32px 92.7px;
+  --n-panel-cut: 92 60;
+  --n-panel-size: 23px 15px;
   --n-lit: 110 214 245;
   --n-on: #2a1d14;
   --n-on-shadow: 0 1px 0 rgb(255 255 255 / 0.4);
@@ -192,6 +235,12 @@
   --n-track: url("../../assets/native/copper/track.webp");
   --n-track-on: url("../../assets/native/copper/track-on.webp");
   --n-fill: url("../../assets/native/copper/fill.webp");
+  --n-btn-cut: 93 107;
+  --n-btn-size: 48px 55.2px;
+  --n-field-cut: 78 194;
+  --n-field-size: 32px 79.6px;
+  --n-panel-cut: 84 102;
+  --n-panel-size: 21px 25.5px;
   --n-lit: 240 150 98;
   --n-on: #fbf8f2;
   --n-on-shadow: 0 2px 0 rgb(0 0 0 / 0.5);
@@ -217,6 +266,12 @@
   --n-track: url("../../assets/native/verdigris/track.webp");
   --n-track-on: url("../../assets/native/verdigris/track-on.webp");
   --n-fill: url("../../assets/native/verdigris/fill.webp");
+  --n-btn-cut: 95 180;
+  --n-btn-size: 48px 90.9px;
+  --n-field-cut: 77 198;
+  --n-field-size: 32px 82.3px;
+  --n-panel-cut: 89 84;
+  --n-panel-size: 22.2px 21px;
   --n-lit: 64 214 182;
   --n-on: #fbf8f2;
   --n-on-shadow: 0 2px 0 rgb(0 0 0 / 0.5);
@@ -242,6 +297,12 @@
   --n-track: url("../../assets/native/amethyst/track.webp");
   --n-track-on: url("../../assets/native/amethyst/track-on.webp");
   --n-fill: url("../../assets/native/amethyst/fill.webp");
+  --n-btn-cut: 93 126;
+  --n-btn-size: 48px 65px;
+  --n-field-cut: 77 195;
+  --n-field-size: 32px 81px;
+  --n-panel-cut: 94 81;
+  --n-panel-size: 23.5px 20.2px;
   --n-lit: 186 128 246;
   --n-on: #fbf8f2;
   --n-on-shadow: 0 2px 0 rgb(0 0 0 / 0.5);
@@ -267,6 +328,12 @@
   --n-track: url("../../assets/native/crimson/track.webp");
   --n-track-on: url("../../assets/native/crimson/track-on.webp");
   --n-fill: url("../../assets/native/crimson/fill.webp");
+  --n-btn-cut: 96 155;
+  --n-btn-size: 48px 77.5px;
+  --n-field-cut: 77 193;
+  --n-field-size: 32px 80.2px;
+  --n-panel-cut: 95 70;
+  --n-panel-size: 23.8px 17.5px;
   --n-lit: 240 96 70;
   --n-on: #fbf8f2;
   --n-on-shadow: 0 2px 0 rgb(0 0 0 / 0.5);
@@ -292,6 +359,12 @@
   --n-track: url("../../assets/native/deepslate/track.webp");
   --n-track-on: url("../../assets/native/deepslate/track-on.webp");
   --n-fill: url("../../assets/native/deepslate/fill.webp");
+  --n-btn-cut: 95 117;
+  --n-btn-size: 48px 59.1px;
+  --n-field-cut: 76 153;
+  --n-field-size: 32px 64.4px;
+  --n-panel-cut: 90 85;
+  --n-panel-size: 22.5px 21.2px;
   --n-lit: 98 210 236;
   --n-on: #fbf8f2;
   --n-on-shadow: 0 2px 0 rgb(0 0 0 / 0.5);
@@ -317,7 +390,6 @@
   --n-edge: rgb(255 255 255 / 0.13);
   --n-slate: rgb(17 20 25 / 0.78);
   --top-shade: 11 13 16;
-  scrollbar-color: rgb(247 244 238 / 0.2) transparent;
 }
 :root[data-skin="native"][data-look] ::selection {
   background: rgb(var(--n-lit) / 0.35);
@@ -380,7 +452,8 @@
 
 .native-block {
   border: 0 solid transparent;
-  border-image: var(--n-block) 18 fill / 7px stretch;
+  border-image: var(--n-block) 36 fill / 7px stretch;
+  background-image: var(--paint-border-image);
   filter: drop-shadow(0 4px 0 rgb(0 0 0 / 0.35));
   transition: filter 0.2s ease;
 }
@@ -428,7 +501,8 @@
   inset: 0;
   pointer-events: none;
   border: 0 solid transparent;
-  border-image: var(--n-panel) 24 / 12px stretch;
+  border-image: var(--n-panel) var(--n-panel-cut) / var(--n-panel-size) round;
+  background-image: var(--paint-border-image);
 }
 :root[data-skin="native"][data-look] .home-hero > * {
   grid-column: 1;
@@ -468,8 +542,10 @@
 
 :root[data-skin="native"][data-look] .parchment-play {
   border-image-source: var(--n-btn);
-  border-image-slice: 18 fill;
-  border-image-width: 12px;
+  background-image: var(--paint-border-image);
+  border-image-slice: var(--n-btn-cut) fill;
+  border-image-width: var(--n-btn-size);
+  border-image-repeat: round;
   color: var(--n-on);
   text-shadow: var(--n-on-shadow);
   filter: drop-shadow(0 6px 0 rgb(0 0 0 / 0.4));
@@ -506,7 +582,8 @@
 }
 /* Panels and the empty page: the style's thick frame round the slate. */
 :root[data-skin="native"][data-look] :is(.wisp-surface, .ui-panel, .ui-empty)::before {
-  border-image: var(--n-panel) 24 / 11px stretch;
+  border-image: var(--n-panel) var(--n-panel-cut) / var(--n-panel-size) round;
+  background-image: var(--paint-border-image);
 }
 :root[data-skin="native"][data-look] :is(.wisp-surface, .ui-panel, .ui-empty)::after {
   background: none;
@@ -534,18 +611,20 @@
   background: radial-gradient(ellipse at 50% 0%, rgb(var(--n-lit) / 0.08), transparent 65%), var(--n-slate);
 }
 :root[data-skin="native"][data-look] .ui-stage::before {
-  border-image: var(--n-panel) 24 / 12px stretch;
+  border-image: var(--n-panel) var(--n-panel-cut) / var(--n-panel-size) round;
+  background-image: var(--paint-border-image);
 }
 :root[data-skin="native"][data-look] .ui-stage::after {
   background: none;
 }
 :root[data-skin="native"][data-look] .ui-panel-icon {
-  border-image: var(--n-block) 18 fill / 6px stretch;
-  background: none;
+  border-image: var(--n-block) 36 fill / 6px stretch;
+  background: var(--paint-border-image);
   color: var(--n-on);
 }
 :root[data-skin="native"][data-look] .ui-subnav-item[aria-current="page"] {
-  border-image: var(--n-btn) 18 fill / 7px stretch;
+  border-image: var(--n-btn) var(--n-btn-cut) fill / var(--n-btn-size) round;
+  background-image: var(--paint-border-image);
   color: var(--n-on);
   text-shadow: var(--n-on-shadow);
   filter: drop-shadow(0 3px 0 rgb(0 0 0 / 0.35));
@@ -554,12 +633,12 @@
 /* ── Block: primary buttons and every "chosen" mark ── */
 
 :root[data-skin="native"][data-look] :is(.ui-btn-primary, .ui-seg-on, .ui-chip-on, .ui-tab-pill, .ui-menu-item[aria-checked="true"], .ui-tooltip, :is(button, a).bg-cream, span.tail.bg-cream) {
-  border-image: var(--n-btn) 18 fill / 7px stretch;
+  border-image: var(--n-btn) var(--n-btn-cut) fill / var(--n-btn-size) round;
+  background-image: var(--paint-border-image);
   color: var(--n-on);
   text-shadow: var(--n-on-shadow);
 }
 :root[data-skin="native"][data-look] .ui-btn-primary {
-  border-image-width: 8px;
   filter: drop-shadow(0 4px 0 rgb(0 0 0 / 0.38));
 }
 :root[data-skin="native"][data-look] .ui-btn-primary:enabled:hover {
@@ -584,7 +663,8 @@
 /* ── Frame: secondary buttons ── */
 
 :root[data-skin="native"][data-look] .ui-btn-secondary {
-  border-image: var(--n-field) 20 fill / 8px stretch;
+  border-image: var(--n-field) var(--n-field-cut) fill / var(--n-field-size) round;
+  background-image: var(--paint-border-image);
   color: var(--color-cream);
   filter: drop-shadow(0 3px 0 rgb(0 0 0 / 0.3));
 }
@@ -616,7 +696,8 @@
 /* ── Frame: popovers, menus, dialogs, notes ── */
 
 :root[data-skin="native"][data-look] :is(.ui-popover, .ui-dialog, .ui-toast) {
-  border-image: var(--n-panel) 24 fill / 12px stretch;
+  border-image: var(--n-panel) var(--n-panel-cut) fill / var(--n-panel-size) round;
+  background-image: var(--paint-border-image);
 }
 :root[data-skin="native"][data-look] :is(.ui-rod-top, .ui-rod-bottom, .ui-rod-pin) {
   display: none;
@@ -628,10 +709,12 @@
 /* ── Light: toggles, sliders, progress ── */
 
 :root[data-skin="native"][data-look] .ui-toggle {
-  border-image: var(--n-slot-off) 22 fill / 13px stretch;
+  border-image: var(--n-slot-off) 44 fill / 13px stretch;
+  background-image: var(--paint-border-image);
 }
 :root[data-skin="native"][data-look] .ui-toggle[aria-checked="true"] {
   border-image-source: var(--n-slot-on);
+  background-image: var(--paint-border-image);
 }
 :root[data-skin="native"][data-look] .toggle-slot-glow {
   background: radial-gradient(ellipse 60% 90% at 68% 50%, rgb(var(--n-lit) / 0.5), rgb(var(--n-lit) / 0.15) 70%, transparent);
@@ -688,7 +771,8 @@
 /* ── Fields, wells and rows ── */
 
 :root[data-skin="native"][data-look] :is(.ui-field, .ui-select) {
-  border-image: var(--n-field) 20 fill / 8px stretch;
+  border-image: var(--n-field) var(--n-field-cut) fill / var(--n-field-size) round;
+  background-image: var(--paint-border-image);
 }
 :root[data-skin="native"][data-look] :is(.ui-field:focus, .ui-field:focus-within, .ui-select[aria-expanded="true"]) {
   border-image-source: var(--n-field);
@@ -730,14 +814,16 @@
   background-image: var(--n-check-on);
 }
 :root[data-skin="native"][data-look] kbd {
-  border-image: var(--n-tag) 18 fill / 4px stretch;
+  border-image: var(--n-tag) 36 fill / 4px stretch;
+  background-image: var(--paint-border-image);
   color: var(--n-on);
 }
 
 /* ── Smaller pieces ── */
 
 :root[data-skin="native"][data-look] .ui-count {
-  border-image: var(--n-tag) 18 fill / 5px stretch;
+  border-image: var(--n-tag) 36 fill / 5px stretch;
+  background-image: var(--paint-border-image);
   color: var(--n-on);
 }
 /* A section heading's cord is a strip of the style's progress fill; its knot, the small tag block. */
@@ -785,7 +871,8 @@
 }
 /* The question is stamped on the style's own tag block; the answer is lit. */
 :root[data-skin="native"][data-look] .prose-wisp [data-wisp="qa-tag"] {
-  border-image: var(--n-tag) 18 fill / 5px stretch;
+  border-image: var(--n-tag) 36 fill / 5px stretch;
+  background-image: var(--paint-border-image);
   color: var(--n-on);
   text-shadow: var(--n-on-shadow);
 }
@@ -839,4 +926,26 @@
   box-shadow:
     0 0 0 2px rgb(var(--n-lit) / 0.9),
     0 0 14px rgb(var(--n-lit) / 0.3);
+}
+
+/* ── Scrollbars: a square block in the style's own light, bevelled like the buttons, in a dark slot ── */
+
+:root[data-skin="native"][data-look] ::-webkit-scrollbar {
+  width: 14px;
+  height: 14px;
+}
+:root[data-skin="native"][data-look] ::-webkit-scrollbar-track {
+  background: rgb(0 0 0 / 0.32);
+  box-shadow: inset 2px 2px 0 rgb(0 0 0 / 0.35);
+}
+:root[data-skin="native"][data-look] ::-webkit-scrollbar-thumb {
+  border: 2px solid rgb(0 0 0 / 0.6);
+  border-radius: 0;
+  background: rgb(var(--n-lit) / 0.55);
+  box-shadow:
+    inset 2px 2px 0 rgb(255 255 255 / 0.35),
+    inset -2px -2px 0 rgb(0 0 0 / 0.3);
+}
+:root[data-skin="native"][data-look] ::-webkit-scrollbar-thumb:hover {
+  background: rgb(var(--n-lit) / 0.9);
 }
