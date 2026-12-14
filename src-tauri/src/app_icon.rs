@@ -1,7 +1,11 @@
 //! Wisp's icon follows the look (Settings, Appearance, Interface), and in Native its button style:
 //! while Wisp runs, the Dock on macOS, the window and taskbar on Windows and Linux, and the tray
 //! all show that icon. Classic is the icon Wisp is installed with, so picking it puts that one back.
-//! The pictures are small WebP files built in (about 20 KB each); one is only decoded when it's put up.
+//! The pictures are small WebP files built in (about 20 KB each); one is only decoded when it's put up,
+//! off the main thread, and only once a look switch has finished animating.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use tauri::image::Image;
 use tauri::{AppHandle, Manager};
@@ -45,8 +49,12 @@ fn current(app: &AppHandle) -> Option<&'static [u8]> {
 
 /// The icon for the look that's on, as the tray and windows take it.
 pub fn image(app: &AppHandle) -> Option<Image<'static>> {
-    match current(app) {
-        Some(png) => decode(png),
+    image_of(app, current(app))
+}
+
+fn image_of(app: &AppHandle, picture: Option<&[u8]>) -> Option<Image<'static>> {
+    match picture {
+        Some(webp) => decode(webp),
         None => app.default_window_icon().map(|icon| icon.clone().to_owned()),
     }
 }
@@ -57,25 +65,87 @@ fn decode(webp: &[u8]) -> Option<Image<'static>> {
     Some(Image::new_owned(pixels.into_raw(), width, height))
 }
 
-/// Puts the look that's on up everywhere Wisp's icon shows. AppKit and the tray only take changes
-/// on the main thread, so it all happens there.
+/// When the icon changes after a look switch: once the reveal (src/lib/lookSwitch.css, 1.1 s after the
+/// new look's pictures are ready) and WebKit's frame for ending it are both over.
+const AFTER_SWITCH: Duration = Duration::from_millis(1500);
+
+/// Counts icon changes, so a switch made while an earlier one waits replaces it.
+static TURN: AtomicU64 = AtomicU64::new(0);
+
+/// Puts the look's icon up as Wisp starts.
 pub fn show(app: &AppHandle) {
-    let handle = app.clone();
-    let _ = app.run_on_main_thread(move || {
-        let app = &handle;
+    put_up_after(app, Duration::ZERO);
+}
+
+/// Puts the new look's icon up once the switch has finished animating.
+pub fn follow(app: &AppHandle) {
+    put_up_after(app, AFTER_SWITCH);
+}
+
+/// Decoding and converting the pictures takes a few tens of milliseconds, and on macOS the main
+/// thread also hands the window its frames, so doing it there stuttered the switch. Everything is
+/// made ready on a thread of its own, and the main thread only hands finished pictures over.
+fn put_up_after(app: &AppHandle, wait: Duration) {
+    let turn = TURN.fetch_add(1, Ordering::SeqCst) + 1;
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(wait);
+        if TURN.load(Ordering::SeqCst) != turn {
+            return;
+        }
+        let ready = Ready::new(&app);
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if TURN.load(Ordering::SeqCst) == turn {
+                ready.put_up(&handle);
+            }
+        });
+    });
+}
+
+/// The pictures one icon change hands over, made ahead of time.
+struct Ready {
+    /// The tray's, and the windows' own off macOS.
+    icon: Option<Image<'static>>,
+    /// The Dock's, as a PNG, or none to put the installed icon back.
+    #[cfg(target_os = "macos")]
+    dock: Option<Vec<u8>>,
+    /// The taskbar's and Alt+Tab's on Windows: the window's big icon, square, in RGBA.
+    #[cfg(windows)]
+    taskbar: Option<(Vec<u8>, u32)>,
+}
+
+impl Ready {
+    fn new(app: &AppHandle) -> Self {
+        let picture = current(app);
+        let icon = image_of(app, picture);
+        Ready {
+            #[cfg(target_os = "macos")]
+            dock: picture.and_then(as_png),
+            #[cfg(windows)]
+            taskbar: icon.as_ref().map(taskbar_pixels),
+            icon,
+        }
+    }
+
+    /// On the main thread: AppKit, the window icons and the tray only take changes there.
+    fn put_up(self, app: &AppHandle) {
         #[cfg(target_os = "macos")]
-        dock(current(app));
-        let icon = image(app);
+        dock(self.dock.as_deref());
         #[cfg(not(target_os = "macos"))]
-        if let Some(icon) = &icon {
+        if let Some(icon) = &self.icon {
             for window in app.webview_windows().values() {
                 let _ = window.set_icon(icon.clone());
             }
         }
-        if let Some(tray) = app.tray_by_id(crate::away::TRAY) {
-            let _ = tray.set_icon(icon);
+        #[cfg(windows)]
+        if let Some((pixels, side)) = &self.taskbar {
+            taskbar(app, pixels, *side);
         }
-    });
+        if let Some(tray) = app.tray_by_id(crate::away::TRAY) {
+            let _ = tray.set_icon(self.icon);
+        }
+    }
 }
 
 /// The same picture as a PNG, for the Dock.
@@ -87,10 +157,9 @@ fn as_png(webp: &[u8]) -> Option<Vec<u8>> {
     Some(png.into_inner())
 }
 
-/// The Dock's icon: the picture given, or the installed icon again for none. AppKit only reads
-/// WebP from macOS 11, so it's handed a PNG made from it.
+/// The Dock's icon: the picture given (a PNG), or the installed icon again for none.
 #[cfg(target_os = "macos")]
-fn dock(webp: Option<&[u8]>) {
+fn dock(png: Option<&[u8]>) {
     use objc2::{AllocAnyThread, MainThreadMarker};
     use objc2_app_kit::{NSApplication, NSImage};
     use objc2_foundation::NSData;
@@ -98,10 +167,65 @@ fn dock(webp: Option<&[u8]>) {
     let Some(main_thread) = MainThreadMarker::new() else {
         return;
     };
-    let picture = webp.and_then(as_png).and_then(|png| NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(&png)));
+    let picture = png.and_then(|png| NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(png)));
     // SAFETY: on the main thread (checked above) with an image AppKit made, or none to restore
     // the bundle's icon, which is all the call asks for.
     unsafe { NSApplication::sharedApplication(main_thread).setApplicationIconImage(picture.as_deref()) };
+}
+
+/// The biggest size Windows shows a window's icon at (Alt+Tab, large taskbar buttons).
+const TASKBAR_SIDE: u32 = 256;
+
+/// The icon at the taskbar's size, in RGBA.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn taskbar_pixels(icon: &Image<'_>) -> (Vec<u8>, u32) {
+    let (width, height) = (icon.width(), icon.height());
+    let pixels = image::RgbaImage::from_raw(width, height, icon.rgba().to_vec()).expect("an icon's pixels fill it");
+    if width == TASKBAR_SIDE && height == TASKBAR_SIDE {
+        return (pixels.into_raw(), TASKBAR_SIDE);
+    }
+    let side = TASKBAR_SIDE.min(width.max(height));
+    let resized = image::imageops::resize(&pixels, side, side, image::imageops::FilterType::Lanczos3);
+    (resized.into_raw(), side)
+}
+
+/// Windows keeps two icons per window: the small one in its title bar, which Tauri's `set_icon`
+/// changes, and the big one the taskbar and Alt+Tab show, which nothing in Tauri changes. This sets
+/// the big one the same way Tauri sets the small one. A taskbar button pinned from a shortcut keeps
+/// the shortcut's icon, as Windows draws pinned buttons from the shortcut.
+#[cfg(windows)]
+fn taskbar(app: &AppHandle, rgba: &[u8], side: u32) {
+    use std::sync::Mutex;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{CreateIcon, DestroyIcon, SendMessageW, HICON, ICON_BIG, WM_SETICON};
+
+    // The big icon Wisp made last, destroyed once the windows hold the next one.
+    static LAST: Mutex<Option<usize>> = Mutex::new(None);
+
+    // CreateIcon takes BGRA, plus a mask that alpha makes redundant (Tauri's toolkit passes the
+    // inverted alpha, one byte a pixel, and so does this).
+    let mut bgra = rgba.to_vec();
+    let mut mask = Vec::with_capacity(bgra.len() / 4);
+    for pixel in bgra.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+        mask.push(pixel[3].wrapping_sub(u8::MAX));
+    }
+    // SAFETY: both buffers hold side x side pixels and outlive the call, which copies them.
+    let icon: HICON = unsafe { CreateIcon(std::ptr::null_mut(), side as i32, side as i32, 1, 32, mask.as_ptr(), bgra.as_ptr()) };
+    if icon.is_null() {
+        return;
+    }
+    for window in app.webview_windows().values() {
+        if let Ok(hwnd) = window.hwnd() {
+            // SAFETY: a live window of this app, on the main thread, given an icon that stays alive
+            // until the next one replaces it.
+            unsafe { SendMessageW(hwnd.0 as _, WM_SETICON, ICON_BIG as usize, icon as isize) };
+        }
+    }
+    let previous = LAST.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).replace(icon as usize);
+    if let Some(previous) = previous {
+        // SAFETY: an icon this function made, which no window holds any more.
+        unsafe { DestroyIcon(previous as HICON) };
+    }
 }
 
 #[cfg(test)]
@@ -148,6 +272,10 @@ mod tests {
             assert_eq!((back.width(), back.height()), (icon.width(), icon.height()));
             assert_eq!(icon.width(), icon.height());
             assert!(icon.width() >= 256, "{} pixels is too small for the Dock", icon.width());
+            // Windows' big icon is made at its biggest size, a whole picture.
+            let (pixels, side) = taskbar_pixels(&icon);
+            assert_eq!(side, TASKBAR_SIDE);
+            assert_eq!(pixels.len(), (side * side * 4) as usize);
         }
     }
 }

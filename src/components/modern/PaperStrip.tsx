@@ -90,7 +90,7 @@ export function PaperStrip({ entrance }: { entrance: Entrance }) {
           initial={entrance ? { opacity: 0, y: -6 } : false}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.6 * pace, delay: 0.05 * pace, ease: easeOutExpo }}
-          className={cn("group relative flex w-fit items-center rounded-xl", isMac ? "ml-4 mt-10" : "ml-4 mt-3")}
+          className={cn("group relative flex w-fit items-center self-center rounded-xl", isMac ? "mt-10" : "mt-3")}
         >
           <img
             src={art.wordmark}

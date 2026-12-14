@@ -324,6 +324,7 @@
   border-style: solid;
   border-color: transparent;
   border-image-source: var(--parchment-tag);
+  background-image: var(--paint-border-image);
   border-image-slice: 34 64 fill;
   border-image-width: 11px 20px;
   border-image-repeat: stretch;
@@ -335,6 +336,7 @@
   border-style: solid;
   border-color: transparent;
   border-image-source: var(--parchment-play);
+  background-image: var(--paint-border-image);
   border-image-slice: 56 70 fill;
   border-image-width: 22px 28px;
   border-image-repeat: stretch;
