@@ -24,7 +24,7 @@ export function Row({ label, description, children, stacked = false }: { label: 
 }
 
 export function Divider() {
-  return <div aria-hidden="true" className="h-px bg-cream/7" />;
+  return <div aria-hidden="true" className="ui-divider h-px bg-cream/7" />;
 }
 
 /** A small explanation under a group of settings. */
@@ -83,7 +83,7 @@ export function TextField({
           }
         }}
         className={cn(
-          "h-10 w-full min-w-0 rounded-xl border border-cream/12 bg-ink-900/60 px-3.5 text-[13px] text-cream placeholder:text-mute-2 transition-colors hover:border-cream/25 focus:border-cream/40 focus:outline-none",
+          "h-10 w-full min-w-0 ui-field rounded-xl border border-cream/12 bg-ink-900/60 px-3.5 text-[13px] text-cream placeholder:text-mute-2 transition-colors hover:border-cream/25 focus:border-cream/40 focus:outline-none",
           mono && "font-mono",
           className,
         )}
@@ -115,7 +115,7 @@ export function NumberField({ label, value, min, max, onCommit, suffix }: { labe
         onChange={(event) => setDraft(event.target.value.replace(/[^0-9]/g, ""))}
         onBlur={commit}
         onKeyDown={(event) => event.key === "Enter" && event.currentTarget.blur()}
-        className="h-10 w-[84px] rounded-xl border border-cream/12 bg-ink-900/60 px-3 text-center text-sm font-semibold tabular-nums text-cream transition-colors hover:border-cream/25 focus:border-cream/40 focus:outline-none"
+        className="h-10 w-[84px] ui-field rounded-xl border border-cream/12 bg-ink-900/60 px-3 text-center text-sm font-semibold tabular-nums text-cream transition-colors hover:border-cream/25 focus:border-cream/40 focus:outline-none"
       />
       {suffix && <span className="text-xs font-semibold text-mute">{suffix}</span>}
     </div>
@@ -137,7 +137,7 @@ export function Choice<T extends string>({ label, value, options, onChange }: { 
             onClick={() => onChange(option.value)}
             className={cn(
               "flex h-9 items-center gap-1.5 rounded-full border px-3.5 text-[13px] font-bold transition-colors duration-200",
-              selected ? "border-cream bg-cream text-ink-900" : "lit border-cream/12 text-cream-300 hover:border-cream/30 hover:text-cream",
+              selected ? "ui-chip-on border-cream bg-cream text-ink-900" : "ui-chip lit border-cream/12 text-cream-300 hover:border-cream/30 hover:text-cream",
             )}
           >
             {selected && <Sparkle className="-ml-0.5 size-2.5 text-ember" />}

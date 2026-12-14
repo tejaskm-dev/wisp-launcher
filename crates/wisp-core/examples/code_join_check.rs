@@ -35,6 +35,7 @@ async fn main() {
         players: 0,
         max_players: 10,
         mods: 1,
+        skin_key: None,
         at: 1,
     };
     code.publish(&card, &relays).await.expect("publish");

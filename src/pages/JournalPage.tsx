@@ -182,7 +182,7 @@ export function JournalPage() {
           <Skeleton className="h-24 w-full rounded-2xl" />
         </Loading>
       ) : empty ? (
-        <EmptyState
+        <EmptyState pose="book"
           art={<TimelineArt />}
           title="Nothing written yet"
           body="Play a world and Wisp writes the session down here, with your screenshots and a restore point when you quit. Mods you add and notes you leave go here too."

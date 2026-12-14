@@ -1,4 +1,4 @@
-import { ArrowDownUp, ArrowUpCircle, Download, FilePlus2, Heart, History, LayoutGrid, List, LoaderCircle, Package, Plus, RotateCcw, Search, Trash2, X } from "lucide-react";
+import { ArrowDownUp, ArrowUpCircle, Blocks, Download, FilePlus2, Heart, History, LayoutGrid, Link2, List, LoaderCircle, Package, Plus, Puzzle, RotateCcw, Search, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   addServerFiles,
@@ -11,9 +11,10 @@ import {
   removeServerContent,
   searchServerContent,
   setServerContentEnabled,
+  setServerPlatform,
   updateServerContent,
 } from "../../data/api";
-import type { Category, HostedView, Project, ProjectDetails, ProjectVersion, SearchSort, ServerContentUpdate, ServerContentView } from "../../data/types";
+import type { Category, ContentAdded, HostedView, Project, ProjectDetails, ProjectVersion, SearchSort, ServerContentUpdate, ServerContentView, ServerPlatform } from "../../data/types";
 import { cn } from "../../lib/cn";
 import { formatCount, hexColor, timeAgo } from "../../lib/format";
 import { useDebounced } from "../../lib/hooks";
@@ -41,6 +42,25 @@ const SORTS: SelectOption<SearchSort>[] = [
 ];
 type View = "grid" | "list";
 type Section = "installed" | "browse";
+
+/** What a server can run, as the switcher offers it. */
+export const PLATFORMS: { value: ServerPlatform; label: string; takes: "plugins" | "mods" | null; hint: string }[] = [
+  { value: "paper", label: "Paper", takes: "plugins", hint: "Plugins, fast. The usual pick." },
+  { value: "purpur", label: "Purpur", takes: "plugins", hint: "Paper with more settings." },
+  { value: "folia", label: "Folia", takes: "plugins", hint: "Paper split across cores, for big servers. Few plugins run on it." },
+  { value: "spigot", label: "Spigot", takes: "plugins", hint: "The original plugin server. Built on this computer." },
+  { value: "fabric", label: "Fabric", takes: "mods", hint: "Mods, light and quick to update." },
+  { value: "quilt", label: "Quilt", takes: "mods", hint: "Fabric's sibling; runs most Fabric mods." },
+  { value: "neoforge", label: "NeoForge", takes: "mods", hint: "Big modpacks and tech mods." },
+  { value: "forge", label: "Forge", takes: "mods", hint: "Older modpacks." },
+  { value: "vanilla", label: "Vanilla", takes: null, hint: "Plain Minecraft: no plugins or mods." },
+];
+
+/** What a server runs now. */
+export function platformOf(server: Pick<HostedView, "software" | "loader">): ServerPlatform {
+  if (server.software) return server.software as ServerPlatform;
+  return server.loader as ServerPlatform;
+}
 
 /** The loaders Modrinth lists a server's plugins (or mods) under, for its versions list. */
 function loadersFor(server: HostedView): string[] {
@@ -93,14 +113,56 @@ export function ServerContentTab({ server }: { server: HostedView }) {
     [server.id, server.state, notify, load],
   );
 
+  const switchTo = async (platform: ServerPlatform) => {
+    if (platform === platformOf(server)) return;
+    setBusy("platform");
+    try {
+      await setServerPlatform(server.id, platform);
+      const label = PLATFORMS.find((option) => option.value === platform)?.label ?? platform;
+      notify({ tone: "success", title: `${server.name} runs ${label} now`, body: "Wisp sets it up when the server next starts. The world stays as it is." });
+      setSection(null);
+      load();
+    } catch (failure: unknown) {
+      notify({ tone: "info", title: "Couldn't switch", body: message(failure) });
+    } finally {
+      setBusy(null);
+    }
+  };
+
   if (!content) return <Skeleton className="h-48 w-full rounded-[24px]" />;
   const noun = content.kind === "plugins" ? "plugin" : "mod";
   const fromInstance = content.instanceId !== null;
-  const shown: Section = section ?? (content.items.length === 0 && !fromInstance ? "browse" : "installed");
+  const canSwitch = !fromInstance && !server.instanceId;
+  const stopped = server.state === "stopped" || server.state === "crashed";
+  const shown: Section = section ?? (content.items.length === 0 ? "browse" : "installed");
   const sections: SegmentOption<Section>[] = [
     { value: "installed", label: `Installed · ${content.items.length}` },
     { value: "browse", label: "Browse" },
   ];
+
+  // Plain Minecraft: nothing to add until it runs something that takes plugins or mods.
+  if (content.kind === null) {
+    return (
+      <div className="flex flex-col gap-5">
+        <PlatformBar server={server} canSwitch={canSwitch} stopped={stopped} busy={busy === "platform"} onSwitch={(platform) => void switchTo(platform)} />
+        <div className="wisp-surface flex flex-col gap-5 rounded-[24px] p-7">
+          <div>
+            <h3 className="font-display text-xl font-bold">Plain Minecraft takes no plugins or mods</h3>
+            <p className="mt-1 max-w-[560px] text-sm leading-relaxed text-mute">Switch what it runs and its library opens here: everything on Modrinth that runs on it, one click each, with what each needs.</p>
+          </div>
+          {canSwitch ? (
+            <div className="grid gap-3 sm:grid-cols-2">
+              <PlatformChoice icon={<Puzzle size={20} aria-hidden="true" />} title="Paper, for plugins" body="Permissions, homes, minigames, anti-grief: players join with plain Minecraft." disabled={!stopped || busy !== null} onClick={() => void switchTo("paper")} />
+              <PlatformChoice icon={<Blocks size={20} aria-hidden="true" />} title="Fabric, for mods" body="New blocks, mobs and worlds. Wisp gives everyone who joins the same mods." disabled={!stopped || busy !== null} onClick={() => void switchTo("fabric")} />
+            </div>
+          ) : (
+            <p className="text-sm text-mute">It runs what its instance runs: add a mod loader to the instance first.</p>
+          )}
+          {canSwitch && !stopped && <p className="text-xs text-amber-soft">Stop the server to switch.</p>}
+        </div>
+      </div>
+    );
+  }
 
   const act = async (label: string, work: () => Promise<ServerContentView>, failTitle: string) => {
     setBusy(label);
@@ -117,10 +179,11 @@ export function ServerContentTab({ server }: { server: HostedView }) {
 
   return (
     <div className="relative flex flex-col gap-5">
+      <PlatformBar server={server} canSwitch={canSwitch} stopped={stopped} busy={busy === "platform"} onSwitch={(platform) => void switchTo(platform)} />
       <div className="flex flex-wrap items-center gap-3">
-        {!fromInstance && <Segmented label="Show" value={shown} options={sections} onChange={setSection} />}
+        <Segmented label="Show" value={shown} options={sections} onChange={setSection} />
         <div className="ml-auto flex flex-wrap items-center gap-2">
-          {updates.length > 0 && !fromInstance && (
+          {updates.length > 0 && (
             <Button variant="secondary" icon={ArrowUpCircle} className="h-10 px-4 text-[13px]" disabled={busy !== null} onClick={() => void act("all", () => updateServerContent(server.id), "Couldn't update everything")}>
               {busy === "all" ? "Updating…" : `Update all (${updates.length})`}
             </Button>
@@ -131,13 +194,13 @@ export function ServerContentTab({ server }: { server: HostedView }) {
         </div>
       </div>
 
-      {shown === "installed" || fromInstance ? (
+      {shown === "installed" ? (
         <Panel
           title={content.kind === "plugins" ? "Plugins" : "Mods"}
           icon={<Package size={19} aria-hidden="true" />}
           description={
             fromInstance
-              ? `They come from ${content.instanceName}: what you add there (or drop here), players get too, and the server follows when it next starts. Only the ones that run on a server are listed.`
+              ? `Most come from ${content.instanceName}, so players get the same: change those there. Mods only a server needs live here. The server catches up when it next starts.`
               : server.state === "running"
                 ? "Changes take effect when the server restarts. Drop .jar files here to add them."
                 : "What the server loads when it starts. Drop .jar files here to add them."
@@ -157,10 +220,18 @@ export function ServerContentTab({ server }: { server: HostedView }) {
                 return (
                   <li key={item.file} className="flex items-center gap-3 py-2.5">
                     <div className={cn("min-w-0 flex-1", !item.enabled && "opacity-55")}>
-                      <p className="truncate text-sm font-bold">{item.name}</p>
+                      <p className="flex items-center gap-2 truncate text-sm font-bold">
+                        <span className="truncate">{item.name}</span>
+                        {item.fromInstance && (
+                          <span className="flex shrink-0 items-center gap-1 rounded-full bg-sky/12 px-2 py-0.5 text-[10px] font-bold uppercase tracking-[0.08em] text-sky" title={`Comes from ${content.instanceName ?? "its instance"}: change it there`}>
+                            <Link2 size={10} aria-hidden="true" />
+                            Instance
+                          </span>
+                        )}
+                      </p>
                       <p className="truncate text-xs text-mute">{item.version ? `${item.version} · ${item.file}` : item.file}</p>
                     </div>
-                    {update && !fromInstance && (
+                    {update && !item.fromInstance && (
                       <button
                         type="button"
                         disabled={busy !== null}
@@ -172,7 +243,7 @@ export function ServerContentTab({ server }: { server: HostedView }) {
                         {update.version}
                       </button>
                     )}
-                    {!fromInstance && (
+                    {!item.fromInstance && (
                       <>
                         <Toggle
                           compact
@@ -199,7 +270,7 @@ export function ServerContentTab({ server }: { server: HostedView }) {
           )}
         </Panel>
       ) : (
-        content.kind && <Library server={server} noun={noun} installed={content} onInstalled={(next) => (setContent(next), getServerContentUpdates(server.id).then(setUpdates, () => {}))} />
+        <Library server={server} noun={noun} installed={content} onInstalled={(next) => (setContent(next), getServerContentUpdates(server.id).then(setUpdates, () => {}))} />
       )}
     </div>
   );
@@ -249,8 +320,9 @@ function Library({ server, noun, installed, onInstalled }: { server: HostedView;
   const install = async (project: Project) => {
     setInstalling(project.id);
     try {
-      onInstalled(await installServerContent(server.id, project.id));
-      notify({ tone: "success", title: `Added ${project.title}`, body: server.state === "running" ? "Restart the server to load it. What it needs came along." : "It loads when the server starts. What it needs came along." });
+      const added: ContentAdded = await installServerContent(server.id, project.id);
+      onInstalled(added.content);
+      notify({ tone: "success", title: `Added ${project.title}`, body: addedNote(added, installed.instanceName, server.state === "running") });
     } catch (failure: unknown) {
       notify({ tone: "info", title: `Couldn't add ${project.title}`, body: message(failure) });
     } finally {
@@ -317,7 +389,7 @@ function Library({ server, noun, installed, onInstalled }: { server: HostedView;
         </p>
 
         {status === "error" && !results ? (
-          <EmptyState
+          <EmptyState pose="sleep"
             title="Couldn't reach Modrinth"
             body="Check your internet connection and try again."
             actions={
@@ -333,7 +405,7 @@ function Library({ server, noun, installed, onInstalled }: { server: HostedView;
             ))}
           </div>
         ) : results.hits.length === 0 ? (
-          <EmptyState title={`No ${noun}s found`} body={term ? `Nothing matches “${term}” for this server's version.` : "Try fewer categories."} />
+          <EmptyState pose="search" title={`No ${noun}s found`} body={term ? `Nothing matches “${term}” for this server's version.` : "Try fewer categories."} />
         ) : (
           <>
             <ul className={cn(view === "grid" ? "grid gap-3 sm:grid-cols-2 xl:grid-cols-3" : "flex flex-col gap-2.5", "transition-opacity duration-200", refreshing && "pointer-events-none opacity-45")}>
@@ -567,7 +639,7 @@ function ProjectSheet({ server, project, added, installing, onClose, onAdd }: { 
           ) : versions.length === 0 ? (
             <p className="text-sm text-mute">None made for this server's software and Minecraft {server.gameVersion}.</p>
           ) : (
-            <ul className="flex flex-col divide-y divide-cream/7 rounded-xl bg-ink-900/50 px-3">
+            <ul className="ui-well flex flex-col divide-y divide-cream/7 rounded-xl bg-ink-900/50 px-3">
               {versions.map((version) => (
                 <li key={version.id} className="flex items-center gap-3 py-2 text-sm">
                   <span className="min-w-0 flex-1 truncate font-semibold">{version.versionNumber}</span>
@@ -580,11 +652,55 @@ function ProjectSheet({ server, project, added, installing, onClose, onAdd }: { 
         </section>
         {details ? (
           // Sanitised in renderMarkdown: no scripts, frames, forms or styles survive.
-          <div className="prose-wisp min-w-0 rounded-2xl border border-cream/8 bg-ink-900/40 p-5 text-sm" dangerouslySetInnerHTML={{ __html: html || "<p>No description.</p>" }} />
+          <div className="ui-well prose-wisp min-w-0 rounded-2xl border border-cream/8 bg-ink-900/40 p-5 text-sm" dangerouslySetInnerHTML={{ __html: html || "<p>No description.</p>" }} />
         ) : (
           <Skeleton className="h-48 rounded-2xl" />
         )}
       </div>
     </Dialog>
+  );
+}
+
+/** Where something added went, in words. */
+export function addedNote(added: ContentAdded, instanceName: string | null, running: boolean): string {
+  if (added.wentTo === "instance") return `It went into ${instanceName ?? "the server's instance"}, so everyone who joins gets it too. ${running ? "The server picks it up when it restarts." : "The server picks it up when it starts."}`;
+  return running ? "Restart the server to load it. What it needs came along." : "It loads when the server starts. What it needs came along.";
+}
+
+/** What the server runs, and (for a server of its own) a way to switch. */
+function PlatformBar({ server, canSwitch, stopped, busy, onSwitch }: { server: HostedView; canSwitch: boolean; stopped: boolean; busy: boolean; onSwitch: (platform: ServerPlatform) => void }) {
+  const current = platformOf(server);
+  const options: SelectOption<ServerPlatform>[] = PLATFORMS.map((option) => ({ value: option.value, label: option.label }));
+  const hint = PLATFORMS.find((option) => option.value === current)?.hint;
+  return (
+    <div className="ui-well flex flex-wrap items-center gap-3 rounded-[20px] bg-ink-850 px-4 py-3">
+      <div className="min-w-0 flex-1">
+        <p className="text-[11px] font-bold uppercase tracking-[0.13em] text-mute-2">Runs on</p>
+        <p className="text-sm text-cream-300">
+          <span className="font-bold text-cream">{PLATFORMS.find((option) => option.value === current)?.label ?? current}</span> {server.gameVersion}
+          {hint && <span className="text-mute"> · {hint}</span>}
+        </p>
+      </div>
+      {canSwitch ? (
+        <div className="flex items-center gap-2" title={stopped ? undefined : "Stop the server to switch"}>
+          {busy && <LoaderCircle size={15} className="animate-spin text-mute" aria-label="Switching" />}
+          <Select label="Switch what it runs" value={current} options={options} onChange={onSwitch} disabled={!stopped || busy} placement="bottom-end" />
+        </div>
+      ) : (
+        <p className="text-xs text-mute">Follows {server.instanceName ?? "its instance"}</p>
+      )}
+    </div>
+  );
+}
+
+function PlatformChoice({ icon, title, body, disabled, onClick }: { icon: React.ReactNode; title: string; body: string; disabled: boolean; onClick: () => void }) {
+  return (
+    <button type="button" onClick={onClick} disabled={disabled} className="wisp-card lift flex items-start gap-3 p-4 text-left [--tail:26px] disabled:pointer-events-none disabled:opacity-50">
+      <span className="grid size-11 shrink-0 place-items-center rounded-2xl bg-ember/15 text-ember-soft">{icon}</span>
+      <span className="min-w-0">
+        <span className="block font-display text-base font-bold">{title}</span>
+        <span className="mt-0.5 block text-[13px] leading-relaxed text-mute">{body}</span>
+      </span>
+    </button>
   );
 }

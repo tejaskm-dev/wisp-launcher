@@ -137,7 +137,7 @@ export function idlePose(t: number): Pose {
   };
 }
 
-export type EmoteId = "throne" | "dance" | "aura" | "tpose" | "crouch";
+export type EmoteId = "dance" | "aura" | "tpose" | "crouch";
 
 export interface Emote {
   id: EmoteId;
@@ -145,50 +145,8 @@ export interface Emote {
   /** A sentence for the tooltip. */
   hint: string;
   /** Something that appears with it. */
-  prop?: "throne" | "aura" | "dance";
+  prop?: "aura" | "dance";
   pose: (t: number) => Pose;
-}
-
-// ── Throne: it builds itself behind you; you glance back, hop up and take your seat ──
-
-/** Where the throne's seat is: the block behind the one the player stands on. */
-export const THRONE_Z = -16;
-export const THRONE_SIT_AT = 1.0;
-// Sitting on the seat's top (half a block up on the dais, then a wool slab: y = 0), thighs flat on
-// it, back near the backrest, hands out on the armrests.
-const SEATED: Pose = {
-  y: 6,
-  z: THRONE_Z - 3,
-  leftLegX: -PI / 2,
-  rightLegX: -PI / 2,
-  leftLegZ: 0.06,
-  rightLegZ: -0.06,
-  leftArmX: -0.6,
-  rightArmX: -0.6,
-  leftArmZ: 0.4,
-  rightArmZ: -0.4,
-  headX: -0.06,
-};
-
-function thronePose(t: number): Pose {
-  if (t < THRONE_SIT_AT) {
-    // A look over the shoulder at it forming.
-    const glance = Math.sin(clamp01((t - 0.1) / 0.85) * PI) * 0.85;
-    return add(idlePose(t), { headY: glance, headX: -0.08 * glance });
-  }
-  const since = t - THRONE_SIT_AT;
-  const k = clamp01(since / 0.8);
-  const seated = add(SEATED, {
-    headY: Math.sin(since * 0.45) * 0.35,
-    headX: Math.sin(t * 0.8) * 0.03,
-    // A slow drum of the fingers on the armrest.
-    rightArmZ: Math.max(0, Math.sin(t * 5)) * 0.03 * smooth(k * 2 - 1),
-    y: Math.sin(t * 1.9) * 0.12,
-  });
-  const pose = mix(idlePose(t), seated, smooth(k));
-  // Up onto the seat with a hop.
-  pose.y = (pose.y ?? 0) + Math.sin(k * PI) * 5;
-  return pose;
 }
 
 // ── A dance: side steps with an arm up, arm rolls, a spin and a pose, bouncing on every beat ──
@@ -265,7 +223,6 @@ function crouchSpam(t: number): Pose {
 }
 
 export const EMOTES: Emote[] = [
-  { id: "throne", label: "Throne", hint: "A throne builds itself behind you, block by block, and you take your seat.", prop: "throne", pose: thronePose },
   { id: "dance", label: "Dance", hint: "Side steps, arm rolls, a spin and a pose, on a glass floor that lights up with the beat.", prop: "dance", pose: dancePose },
   { id: "aura", label: "Aura", hint: "Gather your power, then fling it out in a ring of fire.", prop: "aura", pose: auraPose },
   { id: "tpose", label: "T-pose", hint: "Assert dominance.", pose: tPose },

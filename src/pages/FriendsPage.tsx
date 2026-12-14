@@ -1,287 +1,401 @@
-import { Check, Copy, Crown, Gamepad2, KeyRound, LoaderCircle, LogIn, LogOut, Lock, MessageCircle, PartyPopper, Plus, Send, Server, ShieldCheck, UserPlus, UserRoundX, Users, X } from "lucide-react";
-import { m } from "motion/react";
+import { Check, ClipboardCopy, Gamepad2, KeyRound, LoaderCircle, Lock, PanelRightClose, PanelRightOpen, ShieldCheck, Users, WifiOff } from "lucide-react";
+import { AnimatePresence, m } from "motion/react";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Ghost } from "../components/brand/Ghost";
-import { ChatPanel } from "../components/friends/ChatPanel";
+import { AddFriendDialog } from "../components/friends/AddFriendDialog";
+import { ChatView } from "../components/friends/ChatView";
+import { FriendAvatar } from "../components/friends/FriendAvatar";
+import { FriendRail, type Selection } from "../components/friends/FriendRail";
+import { FriendsHome } from "../components/friends/FriendsHome";
+import { PartyPane, ProfilePane } from "../components/friends/ProfilePane";
+import { failureText, useSocial } from "../components/friends/useSocial";
 import { Button } from "../components/ui/Button";
 import { EmptyState } from "../components/ui/EmptyState";
-import { Page, Panel } from "../components/ui/Page";
-import { PageHeader } from "../components/ui/PageHeader";
 import { Loading, Skeleton } from "../components/ui/Skeleton";
-import { Toggle } from "../components/ui/Toggle";
-import {
-  acceptFriend,
-  addFriend,
-  createParty,
-  declineFriend,
-  declineParty,
-  declineServerInvite,
-  getSocial,
-  inviteToParty,
-  isDesktop,
-  joinFriendServer,
-  joinParty,
-  leaveParty,
-  onChat,
-  onJoinProgress,
-  onSocialChange,
-  removeFriend,
-  setShareActivity,
-  setSocialEnabled,
-  setSocialProfile,
-} from "../data/api";
-import type { Friend, FriendStatus, JoinProgress, ServerCard, SocialView } from "../data/types";
+import { getJoinLog, isDesktop, joinFriendServer, joinParty, onJoinProgress, setSocialEnabled } from "../data/api";
+import type { JoinProgress, ServerCard, SocialView } from "../data/types";
 import { cn } from "../lib/cn";
-import { formatBytes, loaderName, timeAgo } from "../lib/format";
-import { fadeUp } from "../lib/motion";
+import { formatBytes } from "../lib/format";
+import { presenceOf, shortKey } from "../lib/friends";
+import { easeOutExpo, fadeUp } from "../lib/motion";
 import { useApp } from "../state/AppContext";
+import { onFriendsView } from "../state/friendsNav";
 
-/** "npub1abc…wxyz" */
-const shortCode = (code: string) => (code.length > 16 ? `${code.slice(0, 9)}…${code.slice(-4)}` : code);
-
+/**
+ * Friends, laid out like a chat app: everyone on the left, the open conversation (or what's waiting
+ * for you) in the middle, and who they are on the right. Everything travels end-to-end encrypted
+ * over public Nostr relays; nothing here needs an account.
+ */
 export function FriendsPage() {
   const { notify, now } = useApp();
-  const [social, setSocial] = useState<SocialView | null>(null);
-  const [failed, setFailed] = useState<string | null>(null);
-  const [busy, setBusy] = useState<string | null>(null);
-  // Joining a friend's server, as it goes; and the friend whose chat is open.
+  const { social, failed, busy, act, reload, setSocial } = useSocial();
+  const [selected, setSelected] = useState<Selection>({ kind: "home" });
+  const [adding, setAdding] = useState(false);
+  // The details pane sits beside the chat when there's room for both, and slides over it when
+  // there isn't (the chat keeps a readable width either way).
+  const [frame, setFrame] = useState<HTMLDivElement | null>(null);
+  const roomy = useRoomy(frame);
+  const [showProfile, setShowProfile] = useState(true);
+  const [drawer, setDrawer] = useState(false);
+  const paneOpen = roomy ? showProfile : drawer;
+  const togglePane = () => (roomy ? setShowProfile((value) => !value) : setDrawer((value) => !value));
   const [joining, setJoining] = useState<(JoinProgress & { name: string }) | null>(null);
-  const [chatWith, setChatWith] = useState<string | null>(null);
 
-  const reload = useCallback(() => {
-    getSocial().then(
-      (found) => {
-        setSocial(found);
-        setFailed(null);
-      },
-      (failure: unknown) => setFailed(failure instanceof Error ? failure.message : String(failure)),
-    );
-  }, []);
+  // A notification asked for a conversation, the requests, or a join.
+  const join = useCallback(
+    async (code: string, server: Pick<ServerCard, "id" | "name">) => {
+      setJoining({ code, serverId: server.id, name: server.name, step: "asking", doneBytes: 0, totalBytes: 0, message: null });
+      try {
+        await joinFriendServer(code, server.id);
+      } catch (failure: unknown) {
+        setJoining(null);
+        notify({
+          tone: "info",
+          title: `Couldn't join ${server.name}`,
+          body: failureText(failure),
+          action: isDesktop ? { label: "Copy details", run: () => void copyJoinLog() } : undefined,
+          lifetimeMs: 12_000,
+        });
+      }
+    },
+    [notify],
+  );
+  useEffect(
+    () =>
+      onFriendsView((target) => {
+        if ("conversation" in target) {
+          const code = target.conversation.startsWith("friend:") ? target.conversation.slice("friend:".length) : null;
+          setSelected(code ? { kind: "friend", code } : { kind: "party" });
+        } else if ("requests" in target) {
+          setSelected({ kind: "home" });
+        } else {
+          void join(target.join.code, { id: target.join.serverId, name: "their server" });
+        }
+      }),
+    [join],
+  );
+
+  useEffect(
+    () =>
+      onJoinProgress((progress) => {
+        setJoining((current) => (current && current.serverId === progress.serverId ? { ...progress, name: current.name } : current));
+        if (progress.step === "done" || progress.step === "failed") window.setTimeout(() => setJoining((current) => (current?.serverId === progress.serverId ? null : current)), progress.step === "done" ? 2500 : 0);
+      }),
+    [],
+  );
+
+  // The friend or party that's open went away (removed, blocked, the party ended): back home.
+  const friend = selected.kind === "friend" ? (social?.friends.find((candidate) => candidate.code === selected.code) ?? null) : null;
   useEffect(() => {
-    return onJoinProgress((progress) => {
-      setJoining((current) => (current && current.serverId === progress.serverId ? { ...progress, name: current.name } : current));
-      if (progress.step === "done" || progress.step === "failed") window.setTimeout(() => setJoining((current) => (current?.serverId === progress.serverId ? null : current)), progress.step === "done" ? 2500 : 0);
-    });
-  }, []);
-  // Unread counts move as messages arrive.
-  useEffect(() => onChat(() => reload()), [reload]);
+    if (!social) return;
+    if ((selected.kind === "friend" && !friend) || (selected.kind === "party" && !social.party)) setSelected({ kind: "home" });
+  }, [social, selected, friend]);
 
-  const join = async (code: string, server: ServerCard) => {
-    setJoining({ code, serverId: server.id, name: server.name, step: "asking", doneBytes: 0, totalBytes: 0, message: null });
-    try {
-      await joinFriendServer(code, server.id);
-    } catch (failure: unknown) {
-      setJoining(null);
-      notify({ tone: "info", title: `Couldn't join ${server.name}`, body: failure instanceof Error ? failure.message : String(failure) });
-    }
-  };
-
+  const selectedKey = selected.kind === "friend" ? selected.code : selected.kind;
+  useEffect(() => setDrawer(false), [selectedKey]);
   useEffect(() => {
-    reload();
-    const stop = onSocialChange(() => reload());
-    // Statuses go stale on their own (a friend quietly closing Wisp).
-    const timer = window.setInterval(reload, 30_000);
-    return () => {
-      stop();
-      window.clearInterval(timer);
+    if (!drawer || roomy) return;
+    // Before anything else hears it (the list's own Esc goes home): this Esc only closes the panel.
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || document.querySelector("[role=dialog],[role=menu]")) return;
+      event.stopPropagation();
+      setDrawer(false);
     };
-  }, [reload]);
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [drawer, roomy]);
 
-  /** Runs an action that returns the new state, with a spinner and a toast if it fails. */
-  const act = async (label: string, work: () => Promise<SocialView>, failTitle: string) => {
-    setBusy(label);
-    try {
-      setSocial(await work());
-      return true;
-    } catch (failure: unknown) {
-      notify({ tone: "info", title: failTitle, body: failure instanceof Error ? failure.message : String(failure) });
-      return false;
-    } finally {
-      setBusy(null);
-    }
-  };
+  // Opening a chat reads it: its count goes at once, before the next refresh says so.
+  const openCode = selected.kind === "friend" ? selected.code : null;
+  useEffect(() => {
+    if (!openCode) return;
+    setSocial((current) => (current && current.friends.some((f) => f.code === openCode && f.unread > 0) ? { ...current, friends: current.friends.map((f) => (f.code === openCode ? { ...f, unread: 0 } : f)), conversations: current.conversations.map((c) => (c.conversation === `friend:${openCode}` ? { ...c, unread: 0 } : c)) } : current));
+  }, [openCode, social?.friends, setSocial]);
 
-  return (
-    <Page>
-      <PageHeader title="Friends" subtitle="See who's on and what they're playing, join their servers, get a party together and chat." />
+  const nameOf = useCallback((code: string) => (social?.code === code ? (social.profile.name || "You") : (social?.friends.find((candidate) => candidate.code === code)?.name ?? social?.party?.membersShown.find((member) => member.code === code)?.name ?? shortKey(code))), [social]);
+  const faceOf = useCallback((code: string) => (social?.code === code ? social.profile.face : (social?.friends.find((candidate) => candidate.code === code)?.profile.face ?? null)), [social]);
 
-      {failed && !social ? (
-        <EmptyState
+  if (failed && !social) {
+    return (
+      <Shell>
+        <EmptyState pose="sleep"
           art={<Ghost size={64} floating sleeping />}
           title={isDesktop ? "Friends couldn't start" : "Friends needs the desktop app"}
-          body={isDesktop ? failed : "Friends talks to the relays from Wisp's Rust side, which the browser preview doesn't have. Run pnpm tauri dev to try it."}
+          body={isDesktop ? failed : "Friends talks to the relays from Wisp's Rust side, which the browser preview doesn't have. Add ?friends=on to the address to try it with made-up friends."}
           actions={isDesktop ? <Button onClick={reload}>Try again</Button> : undefined}
         />
-      ) : social === null ? (
-        <Loading label="Loading friends" className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_340px]">
-          <Skeleton className="h-72 rounded-[24px]" />
-          <Skeleton className="h-72 rounded-[24px]" />
+      </Shell>
+    );
+  }
+  if (social === null) {
+    return (
+      <Shell>
+        <Loading label="Loading friends" className="flex h-full gap-0">
+          <Skeleton className="h-full w-[300px] rounded-none" />
+          <div className="flex-1" />
         </Loading>
-      ) : !social.enabled ? (
+      </Shell>
+    );
+  }
+  if (!social.enabled) {
+    return (
+      <Shell plain>
         <Intro relays={social.relays} busy={busy === "enable"} onEnable={() => void act("enable", () => setSocialEnabled(true), "Couldn't turn friends on")} />
-      ) : (
-        <m.div variants={fadeUp} className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_340px]">
-          <div className="flex min-w-0 flex-col gap-5">
-            {joining && <JoinBanner joining={joining} />}
+      </Shell>
+    );
+  }
 
-            {social.serverInvites.length > 0 && (
-              <Panel title="Server invites" icon={<Server size={19} aria-hidden="true" />}>
-                <ul className="flex flex-col divide-y divide-cream/7">
-                  {social.serverInvites.map((invite) => {
-                    const host = social.friends.find((friend) => friend.code === invite.from);
-                    const live = host?.hosting.find((server) => server.id === invite.server.id);
-                    return (
-                      <li key={`${invite.from}-${invite.server.id}`} className="flex items-center gap-3 py-3">
-                        <Face face={host?.profile.face ?? null} name={host?.profile.name ?? "?"} />
-                        <div className="min-w-0 flex-1">
-                          <p className="truncate text-sm font-bold">{invite.server.name}</p>
-                          <p className="truncate text-xs text-mute">
-                            {host?.profile.name ?? shortCode(invite.from)} · {serverLine(live ?? invite.server)} · {live?.online ? "Up now" : live?.starting ? "Starting up" : "Not running right now"}
-                          </p>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => void act(`decline-server-${invite.server.id}`, () => declineServerInvite(invite.from, invite.server.id), "Couldn't decline it")}
-                          className="h-9 rounded-full px-3 text-xs font-bold text-cream-300 hover:bg-cream/8 hover:text-cream"
-                        >
-                          Decline
-                        </button>
-                        <Button icon={LogIn} disabled={joining !== null} onClick={() => void join(invite.from, live ?? invite.server)}>
-                          Join
-                        </Button>
-                      </li>
-                    );
-                  })}
-                </ul>
-              </Panel>
-            )}
+  const party = social.party;
+  const pane =
+    selected.kind === "friend" && friend ? (
+      <ProfilePane friend={friend} social={social} busy={busy} act={act} now={now} joining={joining !== null} onJoin={(code, server) => void join(code, server)} onGone={() => setSelected({ kind: "home" })} />
+    ) : selected.kind === "party" && party ? (
+      <PartyPane party={party} busy={busy} act={act} faceOf={faceOf} onLeft={() => setSelected({ kind: "home" })} />
+    ) : null;
 
-            <AddFriend busy={busy === "add"} onAdd={(code, note) => act("add", () => addFriend(code, note), "Couldn't send the request")} />
+  return (
+    <Shell frameRef={setFrame}>
+      <FriendRail social={social} selected={selected} onSelect={setSelected} onAddFriend={() => setAdding(true)} busy={busy} act={act} now={now} onJoin={(code, server) => void join(code, server)} joining={joining !== null} />
 
-            {(social.incoming.length > 0 || social.outgoing.length > 0) && (
-              <Panel title="Requests" icon={<UserPlus size={19} aria-hidden="true" />}>
-                <ul className="flex flex-col divide-y divide-cream/7">
-                  {social.incoming.map((request) => (
-                    <li key={request.code} className="flex items-center gap-3 py-3">
-                      <Face face={request.profile.face} name={request.profile.name} />
-                      <div className="min-w-0 flex-1">
-                        <p className="truncate text-sm font-bold">{request.profile.name}</p>
-                        <p className="truncate text-xs text-mute">{request.note ? `“${request.note}”` : `${shortCode(request.code)} · ${timeAgo(request.at, now)}`}</p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => void act(`decline-${request.code}`, () => declineFriend(request.code), "Couldn't decline it")}
-                        className="h-9 rounded-full px-3 text-xs font-bold text-cream-300 hover:bg-cream/8 hover:text-cream"
-                      >
-                        Decline
-                      </button>
-                      <Button onClick={() => void act(`accept-${request.code}`, () => acceptFriend(request.code), "Couldn't accept it")} disabled={busy !== null}>
-                        Accept
-                      </Button>
-                    </li>
-                  ))}
-                  {social.outgoing.map((request) => (
-                    <li key={request.code} className="flex items-center gap-3 py-3">
-                      <Face face={null} name="?" />
-                      <div className="min-w-0 flex-1">
-                        <p className="truncate font-mono text-sm font-semibold text-cream-300">{shortCode(request.code)}</p>
-                        <p className="text-xs text-mute">Sent {timeAgo(request.at, now)} · waiting for them to accept</p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => void act(`cancel-${request.code}`, () => removeFriend(request.code), "Couldn't cancel it")}
-                        className="h-9 rounded-full px-3 text-xs font-bold text-cream-300 hover:bg-cream/8 hover:text-cream"
-                      >
-                        Cancel
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              </Panel>
-            )}
-
-            <Panel
-              title="Friends"
-              icon={<Users size={19} aria-hidden="true" />}
-              description={
-                social.friends.length > 0
-                  ? `${social.friends.filter((friend) => friend.status.state !== "offline").length} of ${social.friends.length} on right now.`
-                  : undefined
+      <div className="relative flex min-w-0 flex-1 flex-col">
+        {social.relaysConnected === 0 && (
+          <p role="status" className="flex items-center gap-2 border-b border-amber/20 bg-amber/10 px-6 py-2 text-xs font-semibold text-amber-soft">
+            <WifiOff size={13} aria-hidden="true" />
+            Can't reach any relay right now. Wisp keeps trying; messages wait and go when one answers.
+          </p>
+        )}
+        <AnimatePresence>{joining && <JoinBanner joining={joining} />}</AnimatePresence>
+        <div className="min-h-0 flex-1">
+          {selected.kind === "friend" && friend ? (
+            <ChatView
+              key={friend.code}
+              conversation={`friend:${friend.code}`}
+              unreadAtOpen={friend.unread}
+              me={social.code}
+              nameOf={nameOf}
+              faceOf={faceOf}
+              placeholder={`Message ${friend.name}`}
+              now={now}
+              onJoinServer={(code, server) => void join(code, server)}
+              onJoinParty={(partyId) => void act(`join-${partyId}`, () => joinParty(partyId), "Couldn't join it").then((ok) => ok && setSelected({ kind: "party" }))}
+              onFailed={(title, message) => notify({ tone: "info", title, body: message })}
+              header={<ChatHeader friendName={friend.name} face={friend.profile.face} line={presenceOf(friend, now)} showProfile={paneOpen} onToggleProfile={togglePane} />}
+            />
+          ) : selected.kind === "party" && party ? (
+            <ChatView
+              key={`party-${party.id}`}
+              conversation={`party:${party.id}`}
+              me={social.code}
+              nameOf={nameOf}
+              faceOf={faceOf}
+              group
+              placeholder={`Message ${party.name}`}
+              now={now}
+              onJoinServer={(code, server) => void join(code, server)}
+              onJoinParty={() => {}}
+              onFailed={(title, message) => notify({ tone: "info", title, body: message })}
+              header={
+                <header className="flex h-16 shrink-0 items-center gap-3 border-b border-cream/7 px-6">
+                  <span className="font-display text-lg font-bold">{party.name}</span>
+                  <span className="text-xs text-mute">Party · {party.members.length} in it</span>
+                  <PaneToggle open={paneOpen} onToggle={togglePane} />
+                </header>
               }
-            >
-              {social.friends.length === 0 ? (
-                <p className="py-4 text-sm leading-relaxed text-mute">
-                  No friends yet. Send someone your friend code (on the right), or paste theirs above. Once they accept, you'll see when they're on and what they're playing.
-                </p>
-              ) : (
-                <ul className="flex flex-col divide-y divide-cream/7">
-                  {social.friends.map((friend) => (
-                    <FriendRow
-                      key={friend.code}
-                      friend={friend}
-                      now={now}
-                      inParty={social.party?.members.includes(friend.code) ?? false}
-                      canInvite={social.party?.leading ?? false}
-                      busy={busy}
-                      joining={joining !== null}
-                      onJoin={(server) => void join(friend.code, server)}
-                      chatting={chatWith === friend.code}
-                      onChat={() => setChatWith((current) => (current === friend.code ? null : friend.code))}
-                      onInvite={() =>
-                        void act(`invite-${friend.code}`, () => inviteToParty(friend.code), "Couldn't send the invite").then(
-                          (sent) => sent && notify({ tone: "success", title: `Invited ${friend.profile.name}`, body: "They'll see it on their Friends page." }),
-                        )
-                      }
-                      onRemove={() => void act(`remove-${friend.code}`, () => removeFriend(friend.code), "Couldn't remove them")}
-                    />
-                  ))}
-                </ul>
-              )}
-            </Panel>
-          </div>
+            />
+          ) : (
+            <FriendsHome
+              social={social}
+              busy={busy}
+              act={act}
+              now={now}
+              joining={joining !== null}
+              onChat={(code) => setSelected({ kind: "friend", code })}
+              onJoin={(code, server) => void join(code, server)}
+              onAddFriend={() => setAdding(true)}
+              onOpenParty={() => setSelected({ kind: "party" })}
+            />
+          )}
+        </div>
+      </div>
 
-          <aside className="flex flex-col gap-5 lg:sticky lg:top-24">
-            {chatWith && social.friends.some((friend) => friend.code === chatWith) && (
-              <ChatPanel
-                key={chatWith}
-                conversation={`friend:${chatWith}`}
-                title={social.friends.find((friend) => friend.code === chatWith)?.profile.name ?? "Chat"}
-                me={social.code}
-                nameOf={(code) => social.friends.find((friend) => friend.code === code)?.profile.name ?? shortCode(code)}
-                now={now}
-                onClose={() => setChatWith(null)}
-                onFailed={(message) => notify({ tone: "info", title: "Couldn't send it", body: message })}
-              />
-            )}
-            <YouCard social={social} busy={busy} act={act} />
-            <PartyCard social={social} now={now} busy={busy} act={act} onFailed={(message) => notify({ tone: "info", title: "Couldn't send it", body: message })} />
-          </aside>
-        </m.div>
-      )}
-    </Page>
+      <SidePane roomy={roomy} open={paneOpen && pane !== null} onClose={() => setDrawer(false)}>
+        {pane}
+      </SidePane>
+
+      <AddFriendDialog
+        open={adding}
+        onClose={() => setAdding(false)}
+        social={social}
+        onAdded={(next: SocialView, name: string) => {
+          setSocial(next);
+          notify({ tone: "success", title: `Request sent to ${name}`, body: "You'll get a note in the bell when they accept." });
+        }}
+      />
+    </Shell>
   );
 }
 
-type Act = (label: string, work: () => Promise<SocialView>, failTitle: string) => Promise<boolean>;
+/** The page's frame: one surface filling the window under the top bar. */
+function Shell({ children, plain = false, frameRef }: { children: ReactNode; plain?: boolean; frameRef?: (element: HTMLDivElement | null) => void }) {
+  return (
+    <m.div variants={fadeUp} initial="hidden" animate="show" exit={{ opacity: 0, transition: { duration: 0.15 } }} className="px-7 pb-6">
+      <div ref={frameRef} className={cn("h-[calc(100dvh-96px)] min-h-[520px]", plain ? "overflow-y-auto" : "wisp-surface relative flex overflow-hidden rounded-[26px]")}>
+        {children}
+      </div>
+    </m.div>
+  );
+}
+
+/** Room for the list, a chat at least 440 wide and the details pane side by side. */
+const ROOMY_WIDTH = 1040;
+
+function useRoomy(frame: HTMLElement | null) {
+  const [roomy, setRoomy] = useState(true);
+  useEffect(() => {
+    if (!frame) return;
+    const measure = () => {
+      const width = frame.getBoundingClientRect().width;
+      if (width > 0) setRoomy(width >= ROOMY_WIDTH);
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(frame);
+    return () => observer.disconnect();
+  }, [frame]);
+  return roomy;
+}
+
+const paneEase = { duration: 0.32, ease: easeOutExpo };
+
+/**
+ * The details pane: a column that opens beside the chat when there's room, a panel sliding over
+ * it (with a dimmed chat behind, a click on which closes it) when there isn't.
+ */
+function SidePane({ roomy, open, onClose, children }: { roomy: boolean; open: boolean; onClose: () => void; children: ReactNode }) {
+  if (roomy) {
+    return (
+      <AnimatePresence initial={false}>
+        {open && (
+          <m.div key="pane" initial={{ width: 0, opacity: 0 }} animate={{ width: 300, opacity: 1 }} exit={{ width: 0, opacity: 0 }} transition={paneEase} className="h-full shrink-0 overflow-hidden">
+            <div className="h-full w-[300px]">{children}</div>
+          </m.div>
+        )}
+      </AnimatePresence>
+    );
+  }
+  return (
+    <AnimatePresence>
+      {open && (
+        <>
+          <m.div key="scrim" aria-hidden="true" className="absolute inset-0 z-20 bg-ink-950/45" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.2 }} onClick={onClose} />
+          <m.div key="drawer" className="absolute inset-y-0 right-0 z-30 w-[300px] bg-ink-900 shadow-[-24px_0_48px_-12px_rgba(0,0,0,0.6)]" initial={{ x: "100%" }} animate={{ x: 0 }} exit={{ x: "100%" }} transition={paneEase}>
+            {children}
+          </m.div>
+        </>
+      )}
+    </AnimatePresence>
+  );
+}
+
+function ChatHeader({ friendName, face, line, showProfile, onToggleProfile }: { friendName: string; face: string | null; line: ReturnType<typeof presenceOf>; showProfile: boolean; onToggleProfile: () => void }) {
+  return (
+    <header className="flex h-16 shrink-0 items-center gap-3 border-b border-cream/7 px-6">
+      <FriendAvatar face={face} name={friendName} tone={line.tone} size="sm" ring="border-ink-800" />
+      <div className="min-w-0 flex-1">
+        <p className="truncate font-display text-base font-bold leading-tight">{friendName}</p>
+        <p className={cn("truncate text-xs", line.tone === "hosting" ? "text-ember-soft" : line.tone === "playing" ? "text-moss-soft" : "text-mute")}>{line.line}</p>
+      </div>
+      <span className="hidden items-center gap-1 text-[11px] font-semibold text-mute-2 md:flex" title="Only you and them can read these messages">
+        <Lock size={11} aria-hidden="true" />
+        End-to-end encrypted
+      </span>
+      <PaneToggle open={showProfile} onToggle={onToggleProfile} />
+    </header>
+  );
+}
+
+function PaneToggle({ open, onToggle }: { open: boolean; onToggle: () => void }) {
+  return (
+    <button type="button" onClick={onToggle} aria-label={open ? "Hide details" : "Show details"} aria-pressed={open} className="ml-auto grid size-9 place-items-center rounded-xl text-mute transition-colors hover:bg-cream/8 hover:text-cream">
+      {open ? <PanelRightClose size={17} aria-hidden="true" /> : <PanelRightOpen size={17} aria-hidden="true" />}
+    </button>
+  );
+}
+
+async function copyJoinLog() {
+  try {
+    const lines = await getJoinLog();
+    await navigator.clipboard?.writeText(lines.join("\n"));
+  } catch {
+    // Nothing to copy; the toast already said what went wrong.
+  }
+}
+
+const JOIN_STEPS: Record<JoinProgress["step"], string> = {
+  asking: "Asking their Wisp…",
+  waiting: "Waiting for the server to start…",
+  connecting: "Connecting to their computer…",
+  mods: "Getting the server's mods…",
+  launching: "Starting Minecraft…",
+  done: "In the game",
+  failed: "Couldn't join",
+};
+
+function JoinBanner({ joining }: { joining: JoinProgress & { name: string } }) {
+  const share = joining.step === "mods" && joining.totalBytes > 0 ? Math.min(1, joining.doneBytes / joining.totalBytes) : null;
+  const order: JoinProgress["step"][] = ["asking", "waiting", "connecting", "mods", "launching", "done"];
+  const reached = order.indexOf(joining.step);
+  return (
+    <m.section
+      role="status"
+      initial={{ height: 0, opacity: 0 }}
+      animate={{ height: "auto", opacity: 1 }}
+      exit={{ height: 0, opacity: 0 }}
+      className="shrink-0 overflow-hidden border-b border-cream/7 bg-ink-850"
+    >
+      <div className="flex items-center gap-4 px-6 py-3">
+        {joining.step === "done" ? <Check size={18} className="shrink-0 text-moss-soft" aria-hidden="true" /> : <LoaderCircle size={18} className="shrink-0 animate-spin text-cream-300" aria-hidden="true" />}
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-sm font-bold">
+            Joining {joining.name} <span className="font-normal text-mute">· {JOIN_STEPS[joining.step]}</span>
+            {share !== null && <span className="font-normal text-mute"> {Math.floor(share * 100)}% of {formatBytes(joining.totalBytes)}</span>}
+          </p>
+          <span className="mt-2 flex gap-1" aria-hidden="true">
+            {order.slice(0, -1).map((step, index) => (
+              <span key={step} className="h-1 flex-1 overflow-hidden rounded-full bg-cream/10">
+                <span
+                  className="block h-full rounded-full bg-cream transition-[width] duration-500"
+                  style={{ width: index < reached ? "100%" : index === reached ? (share !== null ? `${share * 100}%` : "40%") : "0%" }}
+                />
+              </span>
+            ))}
+          </span>
+        </div>
+        {isDesktop && (
+          <button type="button" onClick={() => void copyJoinLog()} title="Copy what happened, for a bug report" className="grid size-8 place-items-center rounded-lg text-mute hover:bg-cream/8 hover:text-cream">
+            <ClipboardCopy size={14} aria-hidden="true" />
+          </button>
+        )}
+      </div>
+    </m.section>
+  );
+}
 
 function Intro({ relays, busy, onEnable }: { relays: string[]; busy: boolean; onEnable: () => void }) {
   const points: { icon: ReactNode; title: string; body: string }[] = [
-    { icon: <KeyRound size={18} aria-hidden="true" />, title: "Your own friend code", body: "Wisp makes you a code to share. No sign-up, no email, nothing to remember." },
-    {
-      icon: <Lock size={18} aria-hidden="true" />,
-      title: "Private by design",
-      body: "Requests and updates are end-to-end encrypted and sent from a throwaway key, so the relays carrying them can't read them or tell who sent them.",
-    },
-    { icon: <Gamepad2 size={18} aria-hidden="true" />, title: "What everyone's playing", body: "See who's on, their instance and world (you choose whether to share yours), and start a party." },
+    { icon: <KeyRound size={18} aria-hidden="true" />, title: "A friend code, not an account", body: "Twelve letters to share. No sign-up, no email, nothing to remember." },
+    { icon: <Lock size={18} aria-hidden="true" />, title: "Private by design", body: "Messages and requests are end-to-end encrypted and sent from a throwaway key: the relays carrying them can't read them or tell who sent them." },
+    { icon: <Gamepad2 size={18} aria-hidden="true" />, title: "Play together in a click", body: "See who's on and what they're playing, chat, start a party, and join a friend's server with its mods set up for you." },
   ];
   return (
-    <m.section variants={fadeUp} className="wisp-surface relative overflow-hidden rounded-[26px] p-8">
-      <div className="pointer-events-none absolute -right-10 -top-10 size-72 rounded-full bg-[radial-gradient(circle,rgba(244,238,228,0.1),transparent_65%)]" />
-      <div className="relative flex flex-wrap items-start gap-8">
-        <div className="flex min-w-[260px] flex-1 flex-col gap-5">
-          <div className="flex items-center gap-3">
-            <Ghost size={52} floating className="drop-shadow-[0_0_16px_rgba(244,238,228,0.3)]" />
-            <h2 className="font-display text-[28px] font-extrabold leading-tight tracking-[-0.02em]">Play with friends</h2>
+    <section className="wisp-surface relative flex min-h-full items-center overflow-hidden rounded-[26px] p-10">
+      <div className="pointer-events-none absolute -right-16 -top-16 size-96 rounded-full bg-[radial-gradient(circle,rgba(244,238,228,0.1),transparent_65%)]" />
+      <div className="relative mx-auto flex max-w-[980px] flex-wrap items-center gap-10">
+        <div className="flex min-w-[300px] flex-1 flex-col gap-6">
+          <div className="flex items-center gap-4">
+            <Ghost size={64} floating className="drop-shadow-[0_0_16px_rgba(244,238,228,0.3)]" />
+            <h2 className="font-display text-[34px] font-extrabold leading-tight tracking-[-0.02em]">Play with friends</h2>
           </div>
           <ul className="flex flex-col gap-4">
             {points.map((point) => (
@@ -298,10 +412,10 @@ function Intro({ relays, busy, onEnable }: { relays: string[]; busy: boolean; on
             <Button size="lg" icon={busy ? undefined : Users} onClick={onEnable} disabled={busy}>
               {busy ? "Connecting…" : "Turn on friends"}
             </Button>
-            <span className="text-xs text-mute">You can turn it off any time.</span>
+            <span className="text-xs text-mute">You can turn it off any time in Settings.</span>
           </div>
         </div>
-        <div className="w-full max-w-[300px] rounded-2xl bg-ink-900/60 p-4 text-xs leading-relaxed text-mute">
+        <div className="ui-well w-full max-w-[320px] rounded-2xl bg-ink-900/60 p-5 text-xs leading-relaxed text-mute">
           <p className="mb-2 flex items-center gap-1.5 font-bold text-cream-300">
             <ShieldCheck size={14} aria-hidden="true" />
             How it works
@@ -315,380 +429,6 @@ function Intro({ relays, busy, onEnable }: { relays: string[]; busy: boolean; on
           A relay can see that someone sent your code a message and when, but not who or what. Your key stays on this computer.
         </div>
       </div>
-    </m.section>
-  );
-}
-
-function AddFriend({ busy, onAdd }: { busy: boolean; onAdd: (code: string, note: string | null) => Promise<boolean> }) {
-  const [code, setCode] = useState("");
-  const [note, setNote] = useState("");
-  const valid = /^(nostr:)?npub1[02-9ac-hj-np-z]{58}$/.test(code.trim()) || /^[0-9a-f]{64}$/i.test(code.trim());
-  const submit = async () => {
-    if (!valid) return;
-    if (await onAdd(code.trim(), note.trim() || null)) {
-      setCode("");
-      setNote("");
-    }
-  };
-  return (
-    <Panel title="Add a friend" icon={<UserPlus size={19} aria-hidden="true" />} description="Paste their friend code. They'll get a request to accept.">
-      <form
-        onSubmit={(event) => {
-          event.preventDefault();
-          void submit();
-        }}
-        className="mt-2 flex flex-col gap-2.5"
-      >
-        <label className="flex h-11 items-center gap-2 rounded-xl border border-cream/12 bg-ink-900/60 px-3.5 focus-within:border-cream/35">
-          <KeyRound size={15} className="shrink-0 text-mute" aria-hidden="true" />
-          <span className="sr-only">Friend code</span>
-          <input value={code} onChange={(event) => setCode(event.target.value)} placeholder="npub1…" spellCheck={false} autoCapitalize="off" className="min-w-0 flex-1 bg-transparent font-mono text-sm text-cream outline-none placeholder:text-mute-2" />
-          {code && !valid && <span className="shrink-0 text-xs text-coral">Not a friend code yet</span>}
-        </label>
-        <div className="flex gap-2.5">
-          <label className="flex h-11 flex-1 items-center rounded-xl border border-cream/12 bg-ink-900/60 px-3.5 focus-within:border-cream/35">
-            <span className="sr-only">A note (optional)</span>
-            <input value={note} maxLength={200} onChange={(event) => setNote(event.target.value)} placeholder="A note, so they know it's you (optional)" className="min-w-0 flex-1 bg-transparent text-sm text-cream outline-none placeholder:text-mute-2" />
-          </label>
-          <Button type="submit" icon={busy ? undefined : Send} disabled={!valid || busy}>
-            {busy ? "Sending…" : "Send request"}
-          </Button>
-        </div>
-      </form>
-    </Panel>
-  );
-}
-
-function statusLine(status: FriendStatus, lastSeen: number | null, now: number): { text: string; tone: string } {
-  if (status.state === "playing") {
-    const what = [status.label, status.world].filter(Boolean).join(" · ");
-    return { text: what ? `Playing ${what}` : "Playing Minecraft", tone: "text-moss-soft" };
-  }
-  if (status.state === "online") return { text: "In Wisp", tone: "text-sky" };
-  return { text: lastSeen ? `Last seen ${timeAgo(lastSeen, now)}` : "Offline", tone: "text-mute" };
-}
-
-function Face({ face, name, status }: { face: string | null; name: string; status?: FriendStatus }) {
-  return (
-    <span className="relative shrink-0">
-      {face ? (
-        <img src={face} alt="" className="size-10 rounded-xl bg-ink-700 [image-rendering:pixelated]" />
-      ) : (
-        <span className="grid size-10 place-items-center rounded-xl bg-cream/8 font-display text-base font-bold text-cream-300">{name.charAt(0).toUpperCase()}</span>
-      )}
-      {status && status.state !== "offline" && (
-        <span aria-hidden="true" className={cn("absolute -bottom-0.5 -right-0.5 size-3.5 rounded-full border-[2.5px] border-ink-800", status.state === "playing" ? "bg-moss" : "bg-sky")} />
-      )}
-    </span>
-  );
-}
-
-/** "Fabric 26.3 · 40 mods", "Paper 26.3". */
-function serverLine(server: ServerCard): string {
-  const runs = server.software ? server.software.charAt(0).toUpperCase() + server.software.slice(1) : loaderName(server.loader);
-  return [`${runs} ${server.gameVersion}`, server.mods > 0 ? `${server.mods} mods` : null].filter(Boolean).join(" · ");
-}
-
-const JOIN_STEPS: Record<JoinProgress["step"], string> = {
-  asking: "Asking their Wisp…",
-  waiting: "Waiting for the server to start…",
-  connecting: "Connecting to their computer…",
-  mods: "Getting the server's mods…",
-  launching: "Starting Minecraft…",
-  done: "In the game",
-  failed: "Couldn't join",
-};
-
-function JoinBanner({ joining }: { joining: JoinProgress & { name: string } }) {
-  const share = joining.step === "mods" && joining.totalBytes > 0 ? Math.min(1, joining.doneBytes / joining.totalBytes) : null;
-  return (
-    <m.section variants={fadeUp} initial="hidden" animate="show" className="wisp-surface flex items-center gap-4 rounded-[22px] p-4">
-      {joining.step === "done" ? <Check size={20} className="shrink-0 text-moss-soft" aria-hidden="true" /> : <LoaderCircle size={20} className="shrink-0 animate-spin text-cream-300" aria-hidden="true" />}
-      <div className="min-w-0 flex-1">
-        <p className="truncate text-sm font-bold">Joining {joining.name}</p>
-        <p className="truncate text-xs text-mute">
-          {JOIN_STEPS[joining.step]}
-          {share !== null && ` ${Math.floor(share * 100)}% · ${formatBytes(joining.doneBytes)} of ${formatBytes(joining.totalBytes)}`}
-        </p>
-        {share !== null && (
-          <span className="mt-2 block h-1.5 overflow-hidden rounded-full bg-cream/10">
-            <span className="block h-full rounded-full bg-cream transition-[width] duration-300" style={{ width: `${share * 100}%` }} />
-          </span>
-        )}
-      </div>
-    </m.section>
-  );
-}
-
-function FriendRow({
-  friend,
-  now,
-  inParty,
-  canInvite,
-  busy,
-  joining,
-  onJoin,
-  chatting,
-  onChat,
-  onInvite,
-  onRemove,
-}: {
-  friend: Friend;
-  now: number;
-  inParty: boolean;
-  canInvite: boolean;
-  busy: string | null;
-  joining: boolean;
-  onJoin: (server: ServerCard) => void;
-  chatting: boolean;
-  onChat: () => void;
-  onInvite: () => void;
-  onRemove: () => void;
-}) {
-  const [confirming, setConfirming] = useState(false);
-  const line = statusLine(friend.status, friend.lastSeen, now);
-  return (
-    <li className="group flex flex-col gap-2 py-3">
-      <div className="flex items-center gap-3">
-      <Face face={friend.profile.face} name={friend.profile.name} status={friend.status} />
-      <div className="min-w-0 flex-1">
-        <p className="truncate text-sm font-bold">{friend.profile.name}</p>
-        <p className={cn("truncate text-xs font-semibold", line.tone)}>{line.text}</p>
-      </div>
-      <button
-        type="button"
-        aria-label={`Chat with ${friend.profile.name}`}
-        aria-pressed={chatting}
-        onClick={onChat}
-        className={cn("relative grid size-8 place-items-center rounded-full transition-colors hover:bg-cream/8 hover:text-cream", chatting ? "bg-cream/10 text-cream" : "text-mute")}
-      >
-        <MessageCircle size={15} aria-hidden="true" />
-        {friend.unread > 0 && <span className="absolute -right-0.5 -top-0.5 grid min-w-4 place-items-center rounded-full bg-ember px-1 text-[10px] font-bold text-ink-900">{friend.unread}</span>}
-      </button>
-      {confirming ? (
-        <span className="flex items-center gap-1 text-xs">
-          <span className="font-semibold text-cream-300">Remove {friend.profile.name}?</span>
-          <button type="button" onClick={onRemove} className="rounded-full bg-coral px-2.5 py-1 font-bold text-ink-900">
-            Remove
-          </button>
-          <button type="button" onClick={() => setConfirming(false)} className="rounded-full px-2 py-1 font-bold text-cream-300 hover:bg-cream/8">
-            Keep
-          </button>
-        </span>
-      ) : (
-        <>
-          {canInvite &&
-            (inParty ? (
-              <span className="flex items-center gap-1 rounded-full bg-cream/6 px-2.5 py-1 text-xs font-bold text-cream-300">
-                <Check size={12} aria-hidden="true" />
-                In your party
-              </span>
-            ) : (
-              <button
-                type="button"
-                onClick={onInvite}
-                disabled={busy === `invite-${friend.code}`}
-                className="flex h-8 items-center gap-1.5 rounded-full border border-cream/15 px-3 text-xs font-bold text-cream-300 transition-colors hover:border-cream/35 hover:text-cream"
-              >
-                <PartyPopper size={13} aria-hidden="true" />
-                Invite
-              </button>
-            ))}
-          <button
-            type="button"
-            aria-label={`Remove ${friend.profile.name}`}
-            onClick={() => setConfirming(true)}
-            className="grid size-8 place-items-center rounded-full text-mute opacity-0 transition-opacity hover:bg-cream/8 hover:text-cream group-hover:opacity-100 focus-visible:opacity-100"
-          >
-            <UserRoundX size={15} aria-hidden="true" />
-          </button>
-        </>
-      )}
-      </div>
-      {friend.hosting.map((server) => (
-        <div key={server.id} className="ml-[52px] flex items-center gap-3 rounded-xl bg-cream/[0.04] p-2.5">
-          <Server size={15} className="shrink-0 text-ember-soft" aria-hidden="true" />
-          <div className="min-w-0 flex-1">
-            <p className="truncate text-sm font-bold">{server.name}</p>
-            <p className="truncate text-xs text-mute">
-              {serverLine(server)} · {server.starting && !server.online ? "starting up" : `${server.players} of ${server.maxPlayers} on`}
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => onJoin(server)}
-            disabled={joining}
-            className="tail wag flex h-8 items-center gap-1.5 rounded-full bg-cream px-3.5 text-xs font-bold text-ink-900 transition-transform active:scale-95 disabled:opacity-50 [--tail:17px]"
-          >
-            <LogIn size={12} aria-hidden="true" />
-            Join
-          </button>
-        </div>
-      ))}
-    </li>
-  );
-}
-
-function YouCard({ social, busy, act }: { social: SocialView; busy: string | null; act: Act }) {
-  const [name, setName] = useState(social.profile.name);
-  const [copied, setCopied] = useState(false);
-  useEffect(() => setName(social.profile.name), [social.profile.name]);
-  const copy = async () => {
-    await navigator.clipboard.writeText(social.code);
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1600);
-  };
-  const connected = social.relaysConnected;
-  return (
-    <section aria-label="You" className="wisp-surface rounded-[24px] p-5">
-      <div className="flex items-center gap-3">
-        <Face face={social.profile.face} name={social.profile.name} status={{ state: "online" }} />
-        <label className="flex h-10 min-w-0 flex-1 items-center rounded-xl border border-transparent px-2 hover:border-cream/12 focus-within:border-cream/35">
-          <span className="sr-only">Your name for friends</span>
-          <input
-            value={name}
-            maxLength={32}
-            onChange={(event) => setName(event.target.value)}
-            onBlur={() => name.trim() !== social.profile.name && void act("name", () => setSocialProfile(name, social.profile.face), "Couldn't change your name")}
-            onKeyDown={(event) => event.key === "Enter" && event.currentTarget.blur()}
-            className="min-w-0 flex-1 bg-transparent font-display text-lg font-bold text-cream outline-none"
-          />
-        </label>
-      </div>
-      <p className="mt-3 text-[11px] font-bold uppercase tracking-[0.13em] text-mute-2">Your friend code</p>
-      <div className="mt-1.5 flex items-center gap-2 rounded-xl bg-ink-900/60 py-1.5 pl-3 pr-1.5">
-        <code className="min-w-0 flex-1 truncate font-mono text-xs text-cream-300" title={social.code}>
-          {social.code}
-        </code>
-        <button type="button" onClick={() => void copy()} className="flex h-8 items-center gap-1.5 rounded-lg bg-cream px-3 text-xs font-bold text-ink-900">
-          {copied ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
-          {copied ? "Copied" : "Copy"}
-        </button>
-      </div>
-      <p className="mt-1.5 text-xs text-mute">Share it anywhere: Discord, a text, a sign in your base.</p>
-      <div className="mt-2 border-t border-cream/7">
-        <Toggle
-          label="Share what I'm playing"
-          description="Friends see your instance and world while you play. Off: they just see you're playing."
-          checked={social.shareActivity}
-          onChange={(share) => void act("share", () => setShareActivity(share), "Couldn't change that")}
-        />
-      </div>
-      <div className="flex items-center gap-2 border-t border-cream/7 pt-3 text-xs text-mute">
-        <span className={cn("size-2 rounded-full", connected > 0 ? "bg-moss" : "bg-amber")} aria-hidden="true" />
-        {connected > 0 ? `Connected to ${connected} of ${social.relays.length} relays` : "Connecting to the relays…"}
-        <button
-          type="button"
-          onClick={() => void act("disable", () => setSocialEnabled(false), "Couldn't turn friends off")}
-          disabled={busy === "disable"}
-          className="ml-auto rounded-full px-2.5 py-1 font-bold text-cream-300 hover:bg-cream/8 hover:text-cream"
-        >
-          {busy === "disable" ? "Turning off…" : "Turn off"}
-        </button>
-      </div>
-    </section>
-  );
-}
-
-function PartyCard({ social, now, busy, act, onFailed }: { social: SocialView; now: number; busy: string | null; act: Act; onFailed: (message: string) => void }) {
-  const [name, setName] = useState("");
-  const party = social.party;
-  const nameOf = (code: string) => social.friends.find((friend) => friend.code === code)?.profile.name ?? shortCode(code);
-  return (
-    <section aria-label="Party" className="wisp-surface rounded-[24px] p-5">
-      <h2 className="flex items-center gap-2 font-display text-lg font-bold">
-        <PartyPopper size={18} className="text-ember-soft" aria-hidden="true" />
-        {party ? party.name : "Party"}
-      </h2>
-      {party ? (
-        <>
-          <ul className="mt-3 flex flex-col gap-2.5">
-            {party.membersShown.map((member) => {
-              const line = statusLine(member.status, null, now);
-              return (
-                <li key={member.code} className="flex items-center gap-3">
-                  <Face face={member.face} name={member.name} status={member.status} />
-                  <div className="min-w-0 flex-1">
-                    <p className="flex items-center gap-1.5 truncate text-sm font-bold">
-                      {member.name}
-                      {member.me && <span className="font-normal text-mute">(you)</span>}
-                      {member.leader && <Crown size={12} className="text-amber-soft" aria-label="Leader" />}
-                    </p>
-                    <p className={cn("truncate text-xs font-semibold", line.tone)}>{line.text}</p>
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
-          {party.leading && <p className="mt-3 text-xs leading-relaxed text-mute">Invite friends from your list.</p>}
-          <ChatPanel
-            conversation={`party:${party.id}`}
-            title={`${party.name} chat`}
-            me={social.code}
-            nameOf={(code) => (code === social.code ? "You" : nameOf(code))}
-            now={now}
-            className="mt-3"
-            onFailed={onFailed}
-          />
-          <button
-            type="button"
-            onClick={() => void act("leave", leaveParty, "Couldn't leave the party")}
-            disabled={busy === "leave"}
-            className="mt-3 flex h-9 items-center gap-1.5 rounded-full border border-cream/15 px-3.5 text-xs font-bold text-cream-300 transition-colors hover:border-cream/35 hover:text-cream"
-          >
-            <LogOut size={13} aria-hidden="true" />
-            {party.leading ? "End the party" : "Leave"}
-          </button>
-        </>
-      ) : (
-        <form
-          onSubmit={(event) => {
-            event.preventDefault();
-            void act("party", () => createParty(name || "Party"), "Couldn't start a party").then(() => setName(""));
-          }}
-          className="mt-3 flex gap-2"
-        >
-          <label className="flex h-10 min-w-0 flex-1 items-center rounded-xl border border-cream/12 bg-ink-900/60 px-3 focus-within:border-cream/35">
-            <span className="sr-only">Party name</span>
-            <input value={name} maxLength={32} onChange={(event) => setName(event.target.value)} placeholder="Build night" className="min-w-0 flex-1 bg-transparent text-sm text-cream outline-none placeholder:text-mute-2" />
-          </label>
-          <Button type="submit" icon={Plus} disabled={busy === "party"}>
-            Start
-          </Button>
-        </form>
-      )}
-
-      {social.invites.length > 0 && (
-        <div className="mt-4 flex flex-col gap-2 border-t border-cream/7 pt-4">
-          <p className="text-[11px] font-bold uppercase tracking-[0.13em] text-mute-2">Invites</p>
-          {social.invites.map((invite) => (
-            <div key={invite.party.id} className="flex items-center gap-2 rounded-xl bg-cream/[0.04] p-2.5">
-              <div className="min-w-0 flex-1">
-                <p className="truncate text-sm font-bold">{invite.party.name}</p>
-                <p className="truncate text-xs text-mute">
-                  from {nameOf(invite.from)} · {invite.party.members.length} in it
-                </p>
-              </div>
-              <button
-                type="button"
-                aria-label={`Decline ${invite.party.name}`}
-                onClick={() => void act(`decline-party-${invite.party.id}`, () => declineParty(invite.party.id), "Couldn't decline it")}
-                className="grid size-8 place-items-center rounded-full text-mute hover:bg-cream/8 hover:text-cream"
-              >
-                <X size={14} aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                onClick={() => void act(`join-${invite.party.id}`, () => joinParty(invite.party.id), "Couldn't join it")}
-                className="flex h-8 items-center gap-1.5 rounded-full bg-cream px-3 text-xs font-bold text-ink-900"
-              >
-                {busy === `join-${invite.party.id}` ? <LoaderCircle size={12} className="animate-spin" aria-hidden="true" /> : null}
-                Join
-              </button>
-            </div>
-          ))}
-        </div>
-      )}
     </section>
   );
 }

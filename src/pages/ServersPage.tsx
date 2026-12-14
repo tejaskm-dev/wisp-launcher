@@ -89,7 +89,7 @@ export function ServersPage() {
           ))}
         </Loading>
       ) : servers.length === 0 ? (
-        <EmptyState
+        <EmptyState pose="pair"
           art={<Server size={40} className="text-mute" aria-hidden="true" />}
           title="No servers yet"
           body="Add one you know, or find one on Discover. Servers you add here show up in the game's Multiplayer list too."
@@ -329,7 +329,7 @@ function SavedServerRow({ server, status, onJoinWith }: { server: ServerSummary;
         </>
       }
     >
-      <ul className="flex max-h-48 flex-col gap-1 overflow-y-auto rounded-xl bg-ink-900/60 p-3 font-mono text-xs text-cream-300">
+      <ul className="ui-well flex max-h-48 flex-col gap-1 overflow-y-auto rounded-xl bg-ink-900/60 p-3 font-mono text-xs text-cream-300">
         {consent?.files.map((file) => (
           <li key={file} className="truncate">
             {file}

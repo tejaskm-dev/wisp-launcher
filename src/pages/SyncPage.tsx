@@ -349,7 +349,7 @@ function ChooseFolder({ folders, working, onConnect, onPick }: { folders: CloudF
             const existing = folder.existing;
             return (
               <li key={folder.path}>
-                <div className={cn("flex h-full flex-col gap-3 rounded-[18px] border bg-ink-900/40 p-4", existing ? "border-moss/40" : "border-cream/8")}>
+                <div className={cn("ui-well flex h-full flex-col gap-3 rounded-[18px] border bg-ink-900/40 p-4", existing ? "border-moss/40" : "border-cream/8")}>
                   <div className="flex items-start gap-3">
                     <span className="grid size-10 shrink-0 place-items-center rounded-[12px] bg-cream/7 text-cream-300">
                       <Icon size={20} strokeWidth={1.8} aria-hidden="true" />

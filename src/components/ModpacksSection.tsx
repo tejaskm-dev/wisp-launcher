@@ -91,7 +91,7 @@ function ModpackCard({ pack, onInstall }: { pack: Project; onInstall: () => void
           type="button"
           onClick={onInstall}
           aria-label={`Install ${pack.title}`}
-          className="absolute bottom-2.5 right-2.5 flex h-8 items-center rounded-full border border-cream/25 bg-ink-900/70 px-3.5 text-[13px] font-bold text-cream backdrop-blur-sm transition-colors duration-200 hover:border-cream hover:bg-cream hover:text-ink-900"
+          className="ui-btn-secondary absolute bottom-2.5 right-2.5 flex h-8 items-center rounded-full border border-cream/25 bg-ink-900/70 px-3.5 text-[13px] font-bold text-cream backdrop-blur-sm transition-colors duration-200 hover:border-cream hover:bg-cream hover:text-ink-900"
         >
           Install
         </button>

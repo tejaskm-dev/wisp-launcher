@@ -385,7 +385,7 @@ function ContentBrowser({ query, onClearQuery }: { query: string; onClearQuery: 
           ) : !shown ? (
             <ResultsLoading view={view} />
           ) : shown.hits.length === 0 && !refreshing ? (
-            <EmptyState
+            <EmptyState pose="search"
               art={<Ghost size={64} floating className="drop-shadow-[0_0_18px_rgba(244,238,228,0.25)]" />}
               title={term ? `No ${many} match “${term}”` : `No ${many} match these filters`}
               body="Try fewer filters or a different word."
@@ -547,7 +547,7 @@ function ProjectCard({ project, source, one, now, onOpen, onInstall }: ProjectVi
           type="button"
           onClick={onInstall}
           aria-label={`${installLabel} ${project.title} (${one})`}
-          className="tail relative flex h-9 w-full items-center justify-center gap-2 rounded-full bg-cream/10 text-[13px] font-bold transition-colors [--tail:18px] hover:bg-cream hover:text-ink-900"
+          className="ui-btn-secondary tail relative flex h-9 w-full items-center justify-center gap-2 rounded-full bg-cream/10 text-[13px] font-bold transition-colors [--tail:18px] hover:bg-cream hover:text-ink-900"
         >
           <Download size={14} aria-hidden="true" />
           {installLabel}
@@ -596,7 +596,7 @@ function ProjectRow({ project, source, now, onOpen, onInstall }: ProjectViewProp
       <button
         type="button"
         onClick={onInstall}
-        className="relative z-10 flex h-9 shrink-0 items-center gap-2 rounded-full bg-cream/10 px-4 text-[13px] font-bold transition-colors hover:bg-cream hover:text-ink-900"
+        className="ui-btn-secondary relative z-10 flex h-9 shrink-0 items-center gap-2 rounded-full bg-cream/10 px-4 text-[13px] font-bold transition-colors hover:bg-cream hover:text-ink-900"
       >
         <Download size={14} aria-hidden="true" />
         {installLabel}

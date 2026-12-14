@@ -1,0 +1,56 @@
+/*
+ * Switching looks (lookSwitch.ts): the new look opens out of the card you picked as a soft-edged circle
+ * of light, while the old one sinks back and dims behind it. Runs as a view transition, so both looks
+ * are live pictures: the new one's sidebar and scene make their entrance inside the circle.
+ */
+@property --look-reveal {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+:root[data-look-switch]::view-transition-group(root) {
+  animation-duration: 1.1s;
+}
+:root[data-look-switch]::view-transition-old(root),
+:root[data-look-switch]::view-transition-new(root) {
+  mix-blend-mode: normal;
+}
+:root[data-look-switch]::view-transition-old(root) {
+  animation: look-recede 1.1s cubic-bezier(0.65, 0, 0.35, 1) both;
+}
+:root[data-look-switch]::view-transition-new(root) {
+  -webkit-mask-image: radial-gradient(circle at var(--look-x, 50%) var(--look-y, 50%), #000 calc(var(--look-reveal) - 140px), transparent var(--look-reveal));
+  mask-image: radial-gradient(circle at var(--look-x, 50%) var(--look-y, 50%), #000 calc(var(--look-reveal) - 140px), transparent var(--look-reveal));
+  animation: look-reveal 1.1s cubic-bezier(0.65, 0, 0.35, 1) both;
+}
+@keyframes look-reveal {
+  from {
+    --look-reveal: 0px;
+    transform: scale(1.04);
+  }
+  to {
+    --look-reveal: 180vmax;
+    transform: scale(1);
+  }
+}
+@keyframes look-recede {
+  to {
+    transform: scale(0.94);
+    filter: brightness(0.45);
+  }
+}
+
+/* Native's button style or world: a quick crossfade. */
+:root[data-look-blend]::view-transition-old(root),
+:root[data-look-blend]::view-transition-new(root) {
+  animation-duration: 0.45s;
+}
+
+/* Where view transitions aren't there (older WebKit): a veil in the new look's dark comes and goes. */
+.look-veil {
+  position: fixed;
+  inset: 0;
+  z-index: 300;
+  pointer-events: none;
+}

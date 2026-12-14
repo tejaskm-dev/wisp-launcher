@@ -97,7 +97,7 @@ export function JoinCodeDialog({ open, onClose }: { open: boolean; onClose: () =
     >
       <form onSubmit={(event) => void lookUp(event)} className="flex flex-col gap-4">
         <div className="flex gap-2">
-          <label className="flex h-11 min-w-0 flex-1 items-center gap-2 rounded-xl border border-cream/12 bg-ink-900/60 px-3 focus-within:border-cream/35">
+          <label className="flex h-11 min-w-0 flex-1 items-center gap-2 ui-field rounded-xl border border-cream/12 bg-ink-900/60 px-3 focus-within:border-cream/35">
             <KeyRound size={16} className="shrink-0 text-mute" aria-hidden="true" />
             <input
               value={typed}

@@ -38,7 +38,7 @@ export function ServersSection({ servers }: { servers: ServerSummary[] | null })
         <button
           type="button"
           onClick={discover}
-          className="group flex items-center gap-3 rounded-[20px] border border-dashed border-cream/15 p-3.5 text-left transition-colors hover:border-cream/35 hover:bg-cream/4"
+          className="ui-row group flex items-center gap-3 rounded-[20px] border border-dashed border-cream/15 p-3.5 text-left transition-colors hover:border-cream/35 hover:bg-cream/4"
         >
           <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-cream/6 text-cream-300">
             <Compass size={18} aria-hidden="true" />

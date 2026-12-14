@@ -4,6 +4,16 @@ export const easeOutExpo: [number, number, number, number] = [0.16, 1, 0.3, 1];
 
 export const spring: Transition = { type: "spring", stiffness: 260, damping: 30 };
 
+/** For things leaving: they start slow and pick up speed as they go. */
+export const easeIn: [number, number, number, number] = [0.4, 0, 1, 1];
+
+/** A list row that arrives and leaves: spread it onto an m.li inside AnimatePresence. */
+export const rowMotion = {
+  initial: { opacity: 0, y: 6 },
+  animate: { opacity: 1, y: 0, transition: { duration: 0.32, ease: easeOutExpo } },
+  exit: { opacity: 0, x: 28, scale: 0.98, transition: { duration: 0.2, ease: easeIn } },
+} as const;
+
 /** Container that reveals its children one after another. */
 export const stagger: Variants = {
   hidden: {},

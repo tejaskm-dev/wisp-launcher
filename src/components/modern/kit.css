@@ -1,0 +1,803 @@
+/*
+ * The Modern look's kit: Wisp's same components, dressed in the shrine's materials.
+ *
+ *   Parchment  what you act on first, and what's chosen: a paper blank with stepped corners.
+ *   Wood       the second choice: a dark plank with a thin amber trim. Also the toggle's slot.
+ *   Lacquer    surfaces: warm dark wood-brown, a little see-through over the blurred scene behind
+ *              each page.
+ *   Walnut     the frame round every panel, card and field: carved dark wood with an amber inlay
+ *              line that lights when you point at a card or type in a field. Panels add brass
+ *              corner plates.
+ *   Cloth      what hangs over the page (menus, dialogs, notes): dark weave with a stitched red
+ *              trim, like the banner. Dialogs hang from scroll rods.
+ *   Lantern    "on", focus and progress: a paper lantern, and warm amber light.
+ *
+ * The pieces are generated art in src/assets/modern/kit, stretched with border-image so their
+ * stepped pixel corners stay crisp at any size.
+ *
+ * Every rule sits under :root[data-look="modern"], so Classic is untouched. Unlayered on purpose:
+ * it wins over Tailwind's utility layer without !important. Components opt in with ui-* classes.
+ */
+
+:root[data-look="modern"] {
+  /* Headings, titles and world names in Pixelify Sans, the pixel lettering of the voxel logo. */
+  --font-display: var(--font-pixel);
+  /* Surfaces: warmer browns, a little see-through over the scene behind each page. */
+  --color-ink-850: rgb(23 19 16 / 0.9);
+  --color-ink-800: rgb(30 25 20 / 0.8);
+  --color-ink-750: rgb(38 31 25 / 0.86);
+  --color-ink-700: rgb(43 35 28 / 0.94);
+  scrollbar-color: rgb(244 238 228 / 0.18) transparent;
+}
+
+:root[data-look="modern"] .font-display {
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+/* Pixel letters are wide and tall-bodied, so titles sit a little smaller than the old serif. */
+:root[data-look="modern"] .ui-page-title {
+  font-size: clamp(38px, 3.6vw, 50px);
+  line-height: 1;
+  letter-spacing: 0.01em;
+  text-shadow: 0 3px 0 rgb(0 0 0 / 0.35);
+}
+:root[data-look="modern"] .ui-panel-title {
+  font-size: 21px;
+  line-height: 1.15;
+}
+:root[data-look="modern"] .ui-section-title {
+  font-size: 24px;
+}
+:root[data-look="modern"] .ui-dialog-title {
+  font-size: 27px;
+  line-height: 1.1;
+}
+
+:root[data-look="modern"] ::selection {
+  background: rgb(240 160 75 / 0.35);
+}
+
+/* ── Pixel type: what you act on and the labels over sections ── */
+
+/* Buttons, tabs and choices speak in Pixelify Sans (an open pixel font, not the game's own), like the
+   pixel-art pieces they sit on; page titles and world names stay in the serif. */
+:root[data-look="modern"] :is(.ui-btn-primary, .ui-btn-secondary, .ui-seg button, .ui-tabs button, .ui-tab-pill, .ui-chip, :is(button, a).bg-cream) {
+  font-family: var(--font-pixel);
+  font-weight: 600;
+  letter-spacing: 0.015em;
+}
+:root[data-look="modern"] .ui-count {
+  font-family: var(--font-pixel);
+}
+
+/* ── Pixel icons over the line icons ── */
+
+/* Where one of Wisp's pixel icons means the same thing, it replaces the line icon in shared
+   components: the line is made see-through and the picture (a --px-* variable set by PixelIcon.tsx)
+   fills its box. */
+:root[data-look="modern"]
+  svg:is(
+    .lucide-plus,
+    .lucide-trash-2,
+    .lucide-download,
+    .lucide-server,
+    .lucide-server-cog,
+    .lucide-search,
+    .lucide-package,
+    .lucide-box,
+    .lucide-users,
+    .lucide-folder-open,
+    .lucide-folder-input,
+    .lucide-notebook-pen,
+    .lucide-globe,
+    .lucide-earth,
+    .lucide-compass,
+    .lucide-bell,
+    .lucide-bell-ring,
+    .lucide-settings,
+    .lucide-settings-2,
+    .lucide-shirt,
+    .lucide-puzzle,
+    .lucide-link-2,
+    .lucide-ellipsis,
+    .lucide-camera,
+    .lucide-cloud
+  ) {
+  color: transparent;
+  background: center / contain no-repeat;
+}
+:root[data-look="modern"] svg.lucide-plus { background-image: var(--px-plus); }
+:root[data-look="modern"] svg.lucide-trash-2 { background-image: var(--px-trash); }
+:root[data-look="modern"] svg.lucide-download { background-image: var(--px-download); }
+:root[data-look="modern"] svg:is(.lucide-server, .lucide-server-cog) { background-image: var(--px-server); }
+:root[data-look="modern"] svg.lucide-search { background-image: var(--px-search); }
+:root[data-look="modern"] svg:is(.lucide-package, .lucide-box) { background-image: var(--px-crate); }
+:root[data-look="modern"] svg.lucide-users { background-image: var(--px-friends); }
+:root[data-look="modern"] svg:is(.lucide-folder-open, .lucide-folder-input) { background-image: var(--px-folder); }
+:root[data-look="modern"] svg.lucide-notebook-pen { background-image: var(--px-book); }
+:root[data-look="modern"] svg:is(.lucide-globe, .lucide-earth) { background-image: var(--px-globe); }
+:root[data-look="modern"] svg.lucide-compass { background-image: var(--px-compass); }
+:root[data-look="modern"] svg:is(.lucide-bell, .lucide-bell-ring) { background-image: var(--px-chime); }
+:root[data-look="modern"] svg:is(.lucide-settings, .lucide-settings-2) { background-image: var(--px-gear); }
+:root[data-look="modern"] svg.lucide-shirt { background-image: var(--px-skin); }
+:root[data-look="modern"] svg.lucide-puzzle { background-image: var(--px-mods); }
+:root[data-look="modern"] svg.lucide-link-2 { background-image: var(--px-link); }
+:root[data-look="modern"] svg.lucide-ellipsis { background-image: var(--px-more); }
+:root[data-look="modern"] svg.lucide-camera { background-image: var(--px-camera); }
+:root[data-look="modern"] svg.lucide-cloud { background-image: var(--px-cloud); }
+
+/* ── Lacquer and walnut: panels, cards and empty states ── */
+
+/* The fill: warm see-through lacquer, with the pointer's light (the "lit" wisp) kept on top. */
+:root[data-look="modern"] :is(.wisp-surface, .ui-panel, .wisp-card, .ui-card) {
+  background:
+    radial-gradient(260px circle at var(--mx, -999px) var(--my, -999px), rgb(255 214 160 / 0.075), transparent 70%),
+    linear-gradient(180deg, rgb(36 29 23 / 0.8), rgb(22 18 15 / 0.86));
+  box-shadow: 0 28px 56px -36px rgb(0 0 0 / 0.9);
+}
+:root[data-look="modern"] :is(.wisp-surface, .ui-panel, .wisp-card, .ui-card, .ui-empty) {
+  /* The frame has stepped pixel corners, so nothing under it is rounded, and it replaces any outline. */
+  border-radius: 0;
+  border-color: transparent;
+}
+:root[data-look="modern"] .wisp-card {
+  filter: none;
+}
+:root[data-look="modern"] .wisp-card::after {
+  display: none;
+}
+:root[data-look="modern"] :is(.wisp-card, .ui-card):is(:hover, :focus-within) {
+  background:
+    radial-gradient(260px circle at var(--mx, -999px) var(--my, -999px), rgb(255 214 160 / 0.09), transparent 70%),
+    linear-gradient(180deg, rgb(46 37 29 / 0.86), rgb(27 22 18 / 0.9));
+  box-shadow: 0 26px 50px -30px rgb(240 160 75 / 0.22);
+}
+/* A card's picture runs to the frame, which sits over its edge like a picture frame (held in by a
+   pixel, as the frame's outer edge is see-through). */
+:root[data-look="modern"] :is(.wisp-card, .ui-card) [class*="rounded-t-["] {
+  border-radius: 0;
+  margin: 1px 1px 0;
+}
+:root[data-look="modern"] :is(.wisp-surface, .ui-panel, .ui-card, .ui-empty):not([class*="sticky"]) {
+  position: relative;
+}
+/* Panels that stick only on wide windows ("lg:sticky") still need a box for their frame below that. */
+@media (width < 64rem) {
+  :root[data-look="modern"] :is(.wisp-surface, .ui-panel, .ui-card, .ui-empty)[class*="lg:sticky"] {
+    position: relative;
+  }
+}
+
+/* The walnut frame, laid over the edge (so nothing inside moves) and never in the way of a click. */
+:root[data-look="modern"] :is(.wisp-surface, .ui-panel, .wisp-card, .ui-card, .ui-empty)::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  border: 0 solid transparent;
+  border-image: url("../../assets/modern/kit/field.webp") 13 / 7px stretch;
+  transition: filter 0.3s ease;
+}
+/* Panels: a heavier frame, and brass plates capping its corners (a layer above the frame). */
+:root[data-look="modern"] :is(.wisp-surface, .ui-panel, .ui-empty)::before {
+  border-image-width: 8px;
+}
+:root[data-look="modern"] :is(.wisp-surface, .ui-panel, .ui-empty)::after {
+  content: "";
+  position: absolute;
+  inset: -2px;
+  z-index: 1;
+  pointer-events: none;
+  background:
+    url("../../assets/modern/kit/corner-tl.webp") left top / 21px auto no-repeat,
+    url("../../assets/modern/kit/corner-tr.webp") right top / 21px auto no-repeat,
+    url("../../assets/modern/kit/corner-bl.webp") left bottom / 21px auto no-repeat,
+    url("../../assets/modern/kit/corner-br.webp") right bottom / 21px auto no-repeat;
+}
+/* The skin stage: a window onto the island in a heavy walnut frame, brass at the corners. */
+:root[data-look="modern"] .ui-stage {
+  border-radius: 0;
+  border-color: transparent;
+  box-shadow: 0 34px 70px -40px rgb(0 0 0 / 0.95);
+}
+:root[data-look="modern"] .ui-stage::before,
+:root[data-look="modern"] .ui-stage::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+}
+:root[data-look="modern"] .ui-stage::before {
+  border: 0 solid transparent;
+  border-image: url("../../assets/modern/kit/field.webp") 13 / 9px stretch;
+}
+:root[data-look="modern"] .ui-stage::after {
+  background:
+    url("../../assets/modern/kit/corner-tl.webp") left top / 23px auto no-repeat,
+    url("../../assets/modern/kit/corner-tr.webp") right top / 23px auto no-repeat,
+    url("../../assets/modern/kit/corner-bl.webp") left bottom / 23px auto no-repeat,
+    url("../../assets/modern/kit/corner-br.webp") right bottom / 23px auto no-repeat;
+}
+
+/* Pointing at a card lights its inlay, and a chosen card keeps it lit. */
+:root[data-look="modern"] :is(.wisp-card, .ui-card):is(:hover, :focus-within, [aria-pressed="true"])::before {
+  border-image-source: url("../../assets/modern/kit/field-on.webp");
+  filter: drop-shadow(0 0 6px rgb(240 160 75 / 0.35));
+}
+
+/* A panel's icon sits in lantern light. */
+:root[data-look="modern"] .ui-panel-icon {
+  border: 0 solid transparent;
+  border-image: url("../../assets/modern/kit/slot.webp") 12 fill / 6.5px stretch;
+  background: radial-gradient(closest-side, rgb(240 160 75 / 0.16), transparent);
+  color: var(--color-amber-soft);
+  border-radius: 0;
+}
+
+/* A side menu (Settings) is a row of carved slots; the open one has its inlay lit. */
+:root[data-look="modern"] .ui-subnav-item {
+  font-family: var(--font-pixel);
+  font-weight: 500;
+  font-size: 14.5px;
+  border-radius: 0;
+}
+:root[data-look="modern"] .ui-subnav-item[aria-current="page"] {
+  border: 0 solid transparent;
+  border-image: url("../../assets/modern/kit/field-on.webp") 13 fill / 7px stretch;
+  background: none;
+  filter: drop-shadow(0 0 8px rgb(240 160 75 / 0.22));
+}
+
+/* Small capital labels over groups ("CONTENT TYPE", "PLAYING") are pixel lettering too. */
+:root[data-look="modern"] :is(p, h2, h3, h4, legend, span, div).uppercase[class*="tracking-"] {
+  font-family: var(--font-pixel);
+  font-weight: 500;
+  letter-spacing: 0.16em;
+}
+
+/* ── Parchment: primary buttons and every "chosen" mark ── */
+
+:root[data-look="modern"] .ui-btn-primary,
+:root[data-look="modern"] .ui-seg-on,
+:root[data-look="modern"] .ui-chip-on,
+:root[data-look="modern"] .ui-tab-pill,
+:root[data-look="modern"] .ui-menu-item[aria-checked="true"],
+:root[data-look="modern"] .ui-tooltip {
+  border: 0 solid transparent;
+  border-radius: 0;
+  border-image: url("../../assets/modern/kit/paper.webp") 17 18 fill / 9px 9.5px stretch;
+  background: none;
+  box-shadow: none;
+  color: var(--color-ink-900);
+}
+:root[data-look="modern"] .ui-btn-primary::after,
+:root[data-look="modern"] .ui-seg-on::after,
+:root[data-look="modern"] .ui-tab-pill::after,
+:root[data-look="modern"] .ui-btn-shine {
+  display: none;
+}
+:root[data-look="modern"] .ui-btn-primary {
+  border-image-width: 11px 11.5px;
+  transition:
+    transform 0.25s var(--ease-out-expo),
+    filter 0.3s ease,
+    opacity 0.2s ease;
+}
+:root[data-look="modern"] .ui-btn-primary:enabled:hover {
+  transform: translateY(-1px);
+  filter: drop-shadow(0 8px 16px rgb(240 160 75 / 0.26));
+}
+:root[data-look="modern"] .ui-btn-primary:enabled:active {
+  transform: translateY(1px) scale(0.98);
+  filter: none;
+}
+:root[data-look="modern"] .ui-menu-item[aria-checked="true"] *,
+:root[data-look="modern"] .ui-tooltip * {
+  color: inherit;
+}
+:root[data-look="modern"] .ui-menu-item[aria-checked="true"] .text-ember {
+  color: var(--color-ember);
+}
+:root[data-look="modern"] .ui-menu-item[aria-checked="true"] .ui-menu-hint,
+:root[data-look="modern"] .ui-tooltip kbd {
+  color: rgb(14 13 12 / 0.6);
+}
+:root[data-look="modern"] .ui-tooltip {
+  padding-block: 7px;
+}
+:root[data-look="modern"] .ui-tooltip kbd {
+  background: rgb(14 13 12 / 0.08);
+}
+
+/* Any other cream-filled button, link or sliding "chosen" pill across the pages: parchment too. */
+:root[data-look="modern"] :is(button, a).bg-cream,
+:root[data-look="modern"] span.tail.bg-cream {
+  border: 0 solid transparent;
+  border-radius: 0;
+  border-image: url("../../assets/modern/kit/paper.webp") 17 18 fill / 9px 9.5px stretch;
+  background: none;
+  box-shadow: none;
+}
+:root[data-look="modern"] :is(button, a).bg-cream::after,
+:root[data-look="modern"] span.tail.bg-cream::after {
+  display: none;
+}
+
+/* ── Wood: secondary buttons ── */
+
+:root[data-look="modern"] .ui-btn-secondary {
+  border-color: transparent;
+  border-radius: 0;
+  border-image: url("../../assets/modern/kit/wood.webp") 17 18 fill / 11px 11.5px stretch;
+  background: none;
+  box-shadow: none;
+  color: var(--color-cream);
+  transition:
+    transform 0.25s var(--ease-out-expo),
+    filter 0.3s ease;
+}
+:root[data-look="modern"] .ui-btn-secondary::after {
+  display: none;
+}
+:root[data-look="modern"] .ui-btn-secondary:enabled:hover {
+  transform: translateY(-1px);
+  filter: brightness(1.18) drop-shadow(0 6px 12px rgb(0 0 0 / 0.45));
+}
+:root[data-look="modern"] .ui-btn-secondary:enabled:active {
+  transform: translateY(1px) scale(0.98);
+  filter: brightness(0.95);
+}
+:root[data-look="modern"] .ui-btn-secondary:disabled {
+  filter: saturate(0.5) brightness(0.7);
+}
+
+/* ── Glass: choice tracks and chips at rest ── */
+
+:root[data-look="modern"] .ui-chip {
+  background-color: rgb(14 12 10 / 0.55);
+  border-color: rgb(244 238 228 / 0.15);
+}
+:root[data-look="modern"] .ui-chip:hover {
+  background-color: rgb(34 28 22 / 0.75);
+  border-color: rgb(244 238 228 / 0.34);
+}
+:root[data-look="modern"] .ui-seg,
+:root[data-look="modern"] .ui-tabs {
+  background-color: rgb(10 9 8 / 0.5);
+  border-color: rgb(244 238 228 / 0.1);
+  box-shadow: inset 0 1px 3px rgb(0 0 0 / 0.45);
+}
+
+/* ── Cloth: popovers, menus, dialogs, notes ── */
+
+:root[data-look="modern"] .ui-popover,
+:root[data-look="modern"] .ui-dialog,
+:root[data-look="modern"] .ui-toast {
+  border: 0 solid transparent;
+  border-radius: 0;
+  /* Dark weave with a stitched red trim; "round" keeps the weave the same scale as the edges. */
+  border-image: url("../../assets/modern/kit/cloth.webp") 22 fill / 14px round;
+  background: none;
+  box-shadow: none;
+  backdrop-filter: none;
+}
+:root[data-look="modern"] .ui-popover::after,
+:root[data-look="modern"] .ui-dialog::after,
+:root[data-look="modern"] .ui-toast::after {
+  display: none;
+}
+:root[data-look="modern"] .ui-popover {
+  padding: 13px;
+  filter: drop-shadow(0 22px 34px rgb(0 0 0 / 0.68));
+}
+:root[data-look="modern"] .ui-toast {
+  padding: 16px 17px;
+}
+/* The dialog's shadow sits on its frame (see Dialog), so it follows the cloth as it unrolls. */
+:root[data-look="modern"] .ui-dialog {
+  filter: none;
+}
+/* The scroll rods a dialog hangs from: brass caps stay put, the wood stretches between them. */
+.ui-rod-top,
+.ui-rod-bottom {
+  position: absolute;
+  left: -14px;
+  right: -14px;
+  z-index: 2;
+  pointer-events: none;
+  border: 0 solid transparent;
+}
+.ui-rod-top {
+  top: -40px;
+  height: 50px;
+  border-image: url("../../assets/modern/kit/rod-top.webp") 0 36 fill / 0 28px stretch;
+}
+.ui-rod-pin {
+  position: absolute;
+  left: 50%;
+  top: -47.5px;
+  z-index: 3;
+  width: 15px;
+  height: 15px;
+  margin-left: -7.5px;
+  pointer-events: none;
+  background: url("../../assets/modern/kit/pin.webp") center / 100% 100% no-repeat;
+  filter: drop-shadow(0 2px 2px rgb(0 0 0 / 0.55));
+}
+.ui-rod-bottom {
+  bottom: -9px;
+  height: 18px;
+  border-image: url("../../assets/modern/kit/rod-bottom.webp") 0 18 fill / 0 14px stretch;
+  filter: drop-shadow(0 6px 8px rgb(0 0 0 / 0.5));
+}
+:root[data-look="modern"] .ui-dialog-backdrop {
+  background: radial-gradient(ellipse at 50% 40%, rgb(10 8 6 / 0.6), rgb(6 5 4 / 0.86));
+}
+:root[data-look="modern"] .ui-menu-item {
+  border-radius: 9px;
+}
+
+/* ── Lantern: toggles, sliders, progress ── */
+
+:root[data-look="modern"] .ui-toggle {
+  border: 0 solid transparent;
+  border-radius: 0;
+  border-image: url("../../assets/modern/kit/track.webp") 12 17 fill / 7px 10px stretch;
+  background: none;
+  box-shadow: none;
+  filter: none;
+  transition: filter 0.3s ease;
+}
+:root[data-look="modern"] .ui-toggle::after {
+  display: none;
+}
+:root[data-look="modern"] .ui-toggle:enabled:hover {
+  filter: brightness(1.15);
+}
+/* The slot warms where the lit lantern sits. */
+.toggle-slot-glow {
+  position: absolute;
+  inset: 6px 8px;
+  border-radius: 999px;
+  background: radial-gradient(ellipse 60% 90% at 72% 50%, rgb(255 196 110 / 0.6), rgb(240 160 75 / 0.18) 70%, transparent);
+  opacity: 0;
+  transition: opacity 0.35s ease;
+}
+.toggle-slot-glow[data-lit] {
+  opacity: 1;
+}
+.lantern-lit {
+  filter: drop-shadow(0 0 5px rgb(255 184 96 / 0.75));
+}
+
+/* Sliders: a red-and-cream cord, dimmed past the thumb, with a wooden bead to drag along it. */
+:root[data-look="modern"] .wisp-range {
+  height: 20px;
+  border-radius: 0;
+  background:
+    linear-gradient(to right, transparent var(--fill, 0%), rgb(12 10 8 / 0.62) var(--fill, 0%)) left center / 100% 7px no-repeat,
+    url("../../assets/modern/kit/rope.webp") left center / auto 7px repeat-x;
+  box-shadow: none;
+}
+:root[data-look="modern"] .wisp-range::-webkit-slider-thumb {
+  width: 21px;
+  height: 20px;
+  border-radius: 0;
+  background: url("../../assets/modern/kit/bead.webp") center / contain no-repeat;
+  box-shadow: none;
+  filter: drop-shadow(0 3px 4px rgb(0 0 0 / 0.55));
+}
+:root[data-look="modern"] .wisp-range::-moz-range-thumb {
+  width: 21px;
+  height: 20px;
+  border-radius: 0;
+  background: url("../../assets/modern/kit/bead.webp") center / contain no-repeat;
+  box-shadow: none;
+  filter: drop-shadow(0 3px 4px rgb(0 0 0 / 0.55));
+}
+:root[data-look="modern"] .wisp-range:hover::-webkit-slider-thumb {
+  transform: scale(1.08);
+}
+:root[data-look="modern"] .wisp-range:active::-webkit-slider-thumb {
+  transform: scale(1.16) rotate(-12deg);
+}
+
+:root[data-look="modern"] .ui-progress {
+  background: rgb(10 8 7 / 0.65);
+  box-shadow:
+    inset 0 1px 2px rgb(0 0 0 / 0.6),
+    0 0 0 1px rgb(244 238 228 / 0.08);
+}
+:root[data-look="modern"] .ui-progress-fill.bg-cream {
+  background: linear-gradient(90deg, #f4c890, var(--color-amber));
+  box-shadow: 0 0 10px rgb(240 160 75 / 0.5);
+}
+
+/* ── Walnut: fields, dropdowns, wells and rows ── */
+
+/* Text fields and dropdowns are slots carved into walnut; the inlay lights while you type or choose. */
+:root[data-look="modern"] :is(.ui-field, .ui-select) {
+  border: 0 solid transparent;
+  border-radius: 0;
+  border-image: url("../../assets/modern/kit/field.webp") 13 fill / 7px stretch;
+  background: none;
+  box-shadow: none;
+  transition: filter 0.25s ease;
+}
+:root[data-look="modern"] :is(.ui-field:focus, .ui-field:focus-within, .ui-select[aria-expanded="true"]) {
+  border-image-source: url("../../assets/modern/kit/field-on.webp");
+  filter: drop-shadow(0 0 6px rgb(240 160 75 / 0.3));
+}
+:root[data-look="modern"] .ui-field:hover:not(:focus, :focus-within),
+:root[data-look="modern"] .ui-select:enabled:hover {
+  filter: brightness(1.15);
+}
+
+/* Wells (a fact inside a panel) and rows you click: a shallow recessed slot. */
+:root[data-look="modern"] :is(.ui-well, .ui-row) {
+  border: 0 solid transparent;
+  border-radius: 0;
+  border-image: url("../../assets/modern/kit/slot.webp") 12 fill / 6.5px stretch;
+  background: none;
+  box-shadow: none;
+}
+:root[data-look="modern"] .ui-row {
+  transition:
+    filter 0.25s ease,
+    transform 0.3s var(--ease-out-expo);
+}
+:root[data-look="modern"] .ui-row:enabled:hover,
+:root[data-look="modern"] a.ui-row:hover {
+  filter: brightness(1.25) drop-shadow(0 0 6px rgb(240 160 75 / 0.18));
+}
+:root[data-look="modern"] .ui-row:enabled:active {
+  transform: scale(0.99);
+}
+
+/* Notes that ask something of you: the same slot, warmed with a little ember. */
+:root[data-look="modern"] .ui-note {
+  border: 0 solid transparent;
+  border-radius: 0;
+  border-image: url("../../assets/modern/kit/slot.webp") 12 / 6.5px stretch;
+  background: radial-gradient(ellipse at 0% 0%, rgb(229 72 77 / 0.12), transparent 70%), rgb(14 11 9 / 0.55);
+}
+
+/* Dividers are a groove cut into the lacquer. */
+:root[data-look="modern"] .ui-divider {
+  height: 2px;
+  background: none;
+  box-shadow:
+    inset 0 1px 0 rgb(0 0 0 / 0.5),
+    inset 0 -1px 0 rgb(255 228 190 / 0.07);
+}
+
+/* A line inside a well (under its search field): the same groove. */
+:root[data-look="modern"] .ui-divider-b {
+  border-bottom-color: rgb(0 0 0 / 0.5);
+  box-shadow: 0 1px 0 rgb(255 228 190 / 0.06);
+}
+
+/* Checkboxes: a small walnut box with a red brush tick. */
+:root[data-look="modern"] input[type="checkbox"] {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+  margin: 0;
+  border: 0;
+  background: url("../../assets/modern/kit/check-off.webp") center / 100% 100% no-repeat;
+  cursor: pointer;
+  transition: filter 0.2s ease;
+}
+:root[data-look="modern"] input[type="checkbox"]:checked {
+  background-image: url("../../assets/modern/kit/check-on.webp");
+}
+:root[data-look="modern"] input[type="checkbox"]:hover {
+  filter: brightness(1.2);
+}
+
+/* Key caps: cream paper keys. */
+:root[data-look="modern"] kbd {
+  border: 0 solid transparent;
+  border-radius: 0;
+  border-image: url("../../assets/modern/kit/key.webp") 14 fill / 5px stretch;
+  background: none;
+  color: rgb(14 13 12 / 0.75);
+}
+:root[data-look="modern"] kbd:not([class*="px-"]) {
+  padding: 1px 6px 2px;
+}
+
+/* ── Smaller pieces ── */
+
+/* Counts (unread, requests) are stamped on a red hanko seal. */
+:root[data-look="modern"] .ui-count {
+  border: 0 solid transparent;
+  border-radius: 0;
+  border-image: url("../../assets/modern/kit/seal.webp") 14 fill / 5px stretch;
+  background: none;
+  color: var(--color-cream);
+}
+
+/* A twisted red-and-cream cord, for section headings (see SectionHeader). */
+.ui-rope {
+  height: 7px;
+  background: url("../../assets/modern/kit/rope.webp") repeat-x left center / auto 100%;
+}
+
+:root[data-look="modern"] .ui-empty {
+  border: 0;
+  background: radial-gradient(ellipse at 50% 0%, rgb(240 160 75 / 0.08), transparent 65%), rgb(22 18 15 / 0.6);
+  box-shadow: none;
+}
+
+:root[data-look="modern"] .ui-empty h2 {
+  font-size: 36px;
+}
+:root[data-look="modern"] .ui-btn-primary:disabled {
+  filter: saturate(0.4) brightness(0.62);
+  opacity: 0.7;
+}
+
+:root[data-look="modern"] :focus-visible {
+  outline-color: rgb(240 160 75 / 0.8);
+}
+
+/* An empty page's ghost floats a little, and holds still while Wisp isn't focused. */
+.ghost-pose {
+  filter: drop-shadow(0 14px 18px rgb(0 0 0 / 0.45));
+  animation: pose-bob 5.2s ease-in-out infinite;
+}
+@keyframes pose-bob {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(0, -5px, 0);
+  }
+}
+[data-idle] .ghost-pose {
+  animation-play-state: paused;
+}
+
+/* A press glows amber out from the paper or wood. */
+:root[data-look="modern"] .press-ring {
+  border-radius: 8px;
+  box-shadow:
+    0 0 0 1.5px rgb(240 160 75 / 0.5),
+    0 0 20px rgb(240 160 75 / 0.3);
+}
+
+/* ── Descriptions (mods, packs, changelogs): the shrine's own pieces ── */
+
+:root[data-look="modern"] .prose-wisp {
+  --prose-accent: var(--color-amber);
+  --prose-link-line: rgb(240 160 75 / 0.5);
+  --prose-card: linear-gradient(180deg, rgb(36 29 23 / 0.7), rgb(22 18 15 / 0.78));
+}
+:root[data-look="modern"] .prose-wisp a:hover {
+  color: var(--color-amber-soft);
+}
+:root[data-look="modern"] .prose-wisp ul {
+  list-style: square;
+}
+:root[data-look="modern"] .prose-wisp img {
+  border-radius: 3px;
+}
+:root[data-look="modern"] .prose-wisp :is(h1, h2, h3, h4) {
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  text-shadow: 0 2px 0 rgb(0 0 0 / 0.35);
+}
+/* The rule under a heading is a groove cut into the lacquer. */
+:root[data-look="modern"] .prose-wisp :is(h1, h2) {
+  background:
+    linear-gradient(rgb(0 0 0 / 0.5), rgb(0 0 0 / 0.5)) left calc(100% - 1px) / 100% 1px no-repeat,
+    linear-gradient(rgb(255 228 190 / 0.07), rgb(255 228 190 / 0.07)) left bottom / 100% 1px no-repeat;
+}
+/* A divider is the red-and-cream cord, tied in a knot at its middle. */
+:root[data-look="modern"] .prose-wisp hr {
+  height: 18px;
+  background:
+    url("../../assets/modern/kit/knot.webp") center / auto 100% no-repeat,
+    url("../../assets/modern/kit/rope.webp") left center / auto 6px repeat-x;
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 14%, #000 86%, transparent);
+  mask-image: linear-gradient(to right, transparent, #000 14%, #000 86%, transparent);
+}
+
+/* FAQ cards and collapsible sections sit in the walnut frame; the question is stamped on a red seal
+   and the answer on a cream key. */
+:root[data-look="modern"] .prose-wisp :is([data-wisp="faq"], details) {
+  border: 0 solid transparent;
+  border-radius: 0;
+  border-image: url("../../assets/modern/kit/field.webp") 13 / 7px stretch;
+  background: var(--prose-card);
+  box-shadow: 0 18px 36px -28px rgb(0 0 0 / 0.9);
+}
+:root[data-look="modern"] .prose-wisp [data-wisp="faq"] {
+  padding: 1em 1.25em 1.05em;
+}
+:root[data-look="modern"] .prose-wisp :is([data-wisp="faq"], details):hover {
+  border-image-source: url("../../assets/modern/kit/field-on.webp");
+}
+:root[data-look="modern"] .prose-wisp [data-wisp="qa-tag"] {
+  border: 0 solid transparent;
+  border-radius: 0;
+  border-image: url("../../assets/modern/kit/seal.webp") 14 fill / 5px stretch;
+  background: none;
+  color: var(--color-cream);
+  text-shadow: 0 1px 0 rgb(0 0 0 / 0.35);
+}
+:root[data-look="modern"] .prose-wisp [data-wisp="a"] > [data-wisp="qa-tag"] {
+  border-image-source: url("../../assets/modern/kit/key.webp");
+  background: none;
+  color: rgb(14 13 12 / 0.78);
+  text-shadow: none;
+}
+:root[data-look="modern"] .prose-wisp summary {
+  font-family: var(--font-pixel);
+  letter-spacing: 0.015em;
+}
+/* The section's arrow is the paper tip, pointing right when shut and down when open. */
+:root[data-look="modern"] .prose-wisp summary::before {
+  width: 0.85em;
+  height: 0.6em;
+  vertical-align: 0.05em;
+  background: url("../../assets/modern/kit/tip-down.webp") center / contain no-repeat;
+  opacity: 1;
+  -webkit-mask: none;
+  mask: none;
+  transform: rotate(-90deg);
+}
+:root[data-look="modern"] .prose-wisp details[open] > summary::before {
+  transform: none;
+}
+:root[data-look="modern"] .prose-wisp details[open] > summary {
+  border-bottom-color: rgb(0 0 0 / 0.45);
+  box-shadow: 0 1px 0 rgb(255 228 190 / 0.06);
+}
+
+/* Quotes, callouts, code and tables are carved wells, like the notes elsewhere. */
+:root[data-look="modern"] .prose-wisp :is(blockquote:not([data-wisp="faq"]), pre, [data-wisp="table"]) {
+  border: 0 solid transparent;
+  border-radius: 0;
+  border-image: url("../../assets/modern/kit/slot.webp") 12 / 6.5px stretch;
+  background: rgb(14 11 9 / 0.55);
+}
+:root[data-look="modern"] .prose-wisp blockquote:not([data-wisp="faq"]) {
+  padding: 0.85em 1.25em;
+  background: radial-gradient(ellipse at 0% 0%, rgb(240 160 75 / 0.08), transparent 70%), rgb(14 11 9 / 0.55);
+}
+:root[data-look="modern"] .prose-wisp [data-wisp="callout"] {
+  background: radial-gradient(ellipse at 0% 0%, color-mix(in srgb, var(--callout) 16%, transparent), transparent 70%), rgb(14 11 9 / 0.55);
+}
+:root[data-look="modern"] .prose-wisp pre {
+  padding: 1.05em 1.3em;
+}
+:root[data-look="modern"] .prose-wisp code {
+  border-radius: 3px;
+  background: rgb(0 0 0 / 0.32);
+  color: var(--color-amber-soft);
+}
+:root[data-look="modern"] .prose-wisp pre code {
+  background: none;
+  color: var(--color-cream-200);
+}
+:root[data-look="modern"] .prose-wisp [data-wisp="table"] {
+  padding: 4px;
+}
+:root[data-look="modern"] .prose-wisp th {
+  background: rgb(240 160 75 / 0.07);
+  font-family: var(--font-pixel);
+  letter-spacing: 0.015em;
+}
+:root[data-look="modern"] .prose-wisp :is(th, td) + :is(th, td) {
+  border-left-color: rgb(0 0 0 / 0.4);
+}
+:root[data-look="modern"] .prose-wisp :is(thead + tbody tr, tr + tr) > td {
+  border-top-color: rgb(0 0 0 / 0.4);
+}

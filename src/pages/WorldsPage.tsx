@@ -107,7 +107,7 @@ export function WorldsPage() {
           ))}
         </Loading>
       ) : worlds.length === 0 ? (
-        <EmptyState
+        <EmptyState pose="map"
           art={<WorldCollage />}
           title="No worlds yet"
           body={
@@ -135,7 +135,7 @@ export function WorldsPage() {
       ) : (
         <m.div variants={fadeUp} className="flex flex-col gap-4">
           <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
-            <label className="flex h-10 w-[240px] items-center gap-2 rounded-full border border-cream/12 bg-ink-800 px-3.5 text-mute focus-within:border-cream/30">
+            <label className="ui-field flex h-10 w-[240px] items-center gap-2 rounded-full border border-cream/12 bg-ink-800 px-3.5 text-mute focus-within:border-cream/30">
               <Search size={15} aria-hidden="true" />
               <span className="sr-only">Find a world</span>
               <input

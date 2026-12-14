@@ -132,7 +132,7 @@ export function UpdatePanel() {
           </p>
         </div>
         {html && (
-          <div className="max-h-[42vh] overflow-y-auto rounded-[18px] border border-cream/8 bg-ink-850 p-4">
+          <div className="ui-well max-h-[42vh] overflow-y-auto rounded-[18px] border border-cream/8 bg-ink-850 p-4">
             <p className="mb-2 text-xs font-bold text-mute">What's new</p>
             {/* Sanitised in renderMarkdown: no scripts, frames, forms or styles survive. */}
             <div className="prose-wisp text-[13px]" dangerouslySetInnerHTML={{ __html: html }} />

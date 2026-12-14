@@ -67,13 +67,13 @@ export function ProgressBar({ value, label, tone = "cream", striped = false, pix
       aria-valuemin={0}
       aria-valuemax={100}
       aria-valuenow={percent}
-      className={cn("relative h-1.5 overflow-hidden rounded-full bg-cream/10", className)}
+      className={cn("ui-progress relative h-1.5 overflow-hidden rounded-full bg-cream/10", className)}
     >
       {value === null ? (
-        <div className={cn("absolute inset-y-0 left-0 w-1/3 animate-progress-slide rounded-full", TONES[tone])} />
+        <div className={cn("ui-progress-fill absolute inset-y-0 left-0 w-1/3 animate-progress-slide rounded-full", TONES[tone])} />
       ) : (
         <m.div
-          className={cn("h-full w-full origin-left rounded-full", TONES[tone], striped && "animate-stripes bg-stripes")}
+          className={cn("ui-progress-fill h-full w-full origin-left rounded-full", TONES[tone], striped && "animate-stripes bg-stripes")}
           initial={{ scaleX: 0 }}
           animate={{ scaleX: value }}
           transition={{ type: "spring", stiffness: 140, damping: 26 }}

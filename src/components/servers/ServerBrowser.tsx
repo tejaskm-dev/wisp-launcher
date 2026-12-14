@@ -113,7 +113,7 @@ export function ServerBrowser({ query, onClearQuery }: { query: string; onClearQ
             ))}
           </Loading>
         ) : shown.length === 0 ? (
-          <EmptyState
+          <EmptyState pose="search"
             art={<SearchX size={38} className="text-mute" aria-hidden="true" />}
             title="No servers match"
             body="Try another kind, or clear the search."

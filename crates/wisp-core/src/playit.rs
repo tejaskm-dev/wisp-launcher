@@ -57,8 +57,10 @@ pub enum PlayitError {
     Unverified,
     #[error("playit.gg says this copy of its agent is too old. Update Wisp, then try again.")]
     TooOld,
-    #[error("playit.gg doesn't know this Wisp any more. Link it again.")]
+    #[error("playit.gg doesn't know this Wisp any more (the agent was removed on playit.gg, or its account ended). Link it again.")]
     NotLinked,
+    #[error("playit.gg answered in a way this Wisp doesn't follow ({0}). Update Wisp; if this is the newest, playit changed something on its side.")]
+    Changed(String),
     #[error("The tunnel didn't come up on playit.gg in time. Try again in a minute.")]
     Slow,
     #[error("playit's agent couldn't start: {0}")]
@@ -162,9 +164,21 @@ fn tunnels_in(data: &AgentRunDataV1) -> Vec<Tunnel> {
 
 async fn run_data(api: &PlayitApi) -> Result<AgentRunDataV1, PlayitError> {
     within(api.v1_agents_rundata()).await?.map_err(|error| match error {
-        playit_api_client::api::ApiErrorNoFail::ApiError(_) => PlayitError::NotLinked,
+        playit_api_client::api::ApiErrorNoFail::ApiError(answer) => turned_down(&answer),
         other => PlayitError::Unreachable(other.to_string()),
     })
+}
+
+/// What playit.gg turning a request down means: only a key it no longer takes is a lost link.
+/// Anything else (it says it's down, or it answers in a way this agent doesn't follow) says so,
+/// so a change on playit's side doesn't read as "link again" when linking again wouldn't help.
+fn turned_down(answer: &playit_api_client::api::ApiResponseError) -> PlayitError {
+    use playit_api_client::api::{ApiResponseError, AuthError};
+    match answer {
+        ApiResponseError::Auth(AuthError::InvalidAgentKey | AuthError::InvalidApiKey | AuthError::SessionExpired | AuthError::AuthRequired) => PlayitError::NotLinked,
+        ApiResponseError::Internal(_) => PlayitError::Unreachable("playit.gg had a problem of its own".into()),
+        other => PlayitError::Changed(format!("{other:?}")),
+    }
 }
 
 /// Whether playit.gg still knows this computer's agent (it may have been removed there, or a
@@ -232,11 +246,11 @@ pub async fn tunnel_to(secret: &str, name: &str, local_port: u16, keep_ports: &[
             let moved = within(api.tunnels_update(ReqTunnelsUpdate { tunnel_id: spare.id, local_ip: Ipv4Addr::LOCALHOST.into(), local_port: Some(local_port), agent_id: Some(data.agent_id), enabled: true })).await?;
             moved.map_err(|error| match error {
                 ApiError::Fail(reason) => PlayitError::Tunnel(format!("{reason:?}")),
-                ApiError::ApiError(_) => PlayitError::NotLinked,
+                ApiError::ApiError(answer) => turned_down(&answer),
                 ApiError::ClientError(error) => PlayitError::Unreachable(format!("{error:?}")),
             })?;
         }
-        Err(ApiError::ApiError(_)) => return Err(PlayitError::NotLinked),
+        Err(ApiError::ApiError(answer)) => return Err(turned_down(&answer)),
         Err(ApiError::ClientError(error)) => return Err(PlayitError::Unreachable(format!("{error:?}"))),
     }
     // It takes playit a moment to give the new tunnel an address.
@@ -310,6 +324,15 @@ impl Drop for Agent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_key_playit_no_longer_takes_reads_as_a_lost_link() {
+        use playit_api_client::api::{ApiResponseError, AuthError};
+        assert!(matches!(turned_down(&ApiResponseError::Auth(AuthError::InvalidAgentKey)), PlayitError::NotLinked));
+        assert!(matches!(turned_down(&ApiResponseError::Auth(AuthError::SessionExpired)), PlayitError::NotLinked));
+        assert!(matches!(turned_down(&ApiResponseError::Validation("a field it wants".into())), PlayitError::Changed(_)));
+        assert!(matches!(turned_down(&ApiResponseError::Auth(AuthError::InvalidSignature)), PlayitError::Changed(_)));
+    }
 
     #[test]
     fn makes_claim_codes_like_playits_own() {

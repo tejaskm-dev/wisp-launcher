@@ -119,7 +119,7 @@ export function ScreenshotsPage() {
           ))}
         </Loading>
       ) : shots.length === 0 ? (
-        <EmptyState
+        <EmptyState pose="wave"
           art={<Polaroids />}
           title="No screenshots yet"
           body={

@@ -78,7 +78,7 @@ export function LogsTab({ instance }: { instance: Instance }) {
     );
   }
   if (logs.length === 0) {
-    return <EmptyState art={<FileText size={36} className="text-mute" aria-hidden="true" />} title="No logs yet" body="Once the game has run, its log and any crash reports show up here." />;
+    return <EmptyState pose="tea" art={<FileText size={36} className="text-mute" aria-hidden="true" />} title="No logs yet" body="Once the game has run, its log and any crash reports show up here." />;
   }
 
   const groups: { title: string; items: LogFile[] }[] = [
@@ -90,7 +90,7 @@ export function LogsTab({ instance }: { instance: Instance }) {
 
   return (
     <div className="grid items-start gap-4 md:grid-cols-[240px_minmax(0,1fr)]">
-      <nav aria-label="Logs" className="flex flex-col gap-4 rounded-[20px] border border-cream/7 bg-ink-800 p-3">
+      <nav aria-label="Logs" className="ui-panel flex flex-col gap-4 rounded-[20px] border border-cream/7 bg-ink-800 p-3">
         {groups.map((group) => (
           <div key={group.title} className="flex flex-col gap-1">
             <p className="px-2 text-xs font-bold text-mute-2">{group.title}</p>
@@ -113,7 +113,7 @@ export function LogsTab({ instance }: { instance: Instance }) {
         ))}
       </nav>
 
-      <section aria-label={selected ? logTitle(selected, now) : "Log"} className="flex min-w-0 flex-col gap-3 rounded-[20px] border border-cream/7 bg-ink-800 p-4">
+      <section aria-label={selected ? logTitle(selected, now) : "Log"} className="ui-panel flex min-w-0 flex-col gap-3 rounded-[20px] border border-cream/7 bg-ink-800 p-4">
         <div className="flex flex-wrap items-center gap-2.5">
           <div className="min-w-0 flex-1">
             <p className="truncate text-sm font-bold">{selected ? logTitle(selected, now) : ""}</p>
@@ -123,7 +123,7 @@ export function LogsTab({ instance }: { instance: Instance }) {
               </p>
             )}
           </div>
-          <label className="flex h-9 w-[200px] items-center gap-2 rounded-full border border-cream/12 bg-ink-900/40 px-3 focus-within:border-cream/35">
+          <label className="ui-field flex h-9 w-[200px] items-center gap-2 rounded-full border border-cream/12 bg-ink-900/40 px-3 focus-within:border-cream/35">
             <Search size={13} className="shrink-0 text-mute" aria-hidden="true" />
             <span className="sr-only">Find in the log</span>
             <input value={find} onChange={(event) => setFind(event.target.value)} placeholder="Find" spellCheck={false} className="min-w-0 flex-1 bg-transparent text-[13px] outline-none placeholder:text-mute-2" />

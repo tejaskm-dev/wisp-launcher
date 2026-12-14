@@ -103,7 +103,7 @@ function CosmeticCard({
   const [draft, setDraft] = useState(name);
   const more = useRef<HTMLButtonElement>(null);
   return (
-    <div className={cn("group relative flex h-[150px] w-[104px] flex-col items-center rounded-2xl border bg-ink-800 px-2 pb-2 pt-3 transition-colors", worn ? "border-ember/70 bg-ember/8" : "border-cream/8 hover:border-cream/20")}>
+    <div className={cn("ui-card group relative flex h-[150px] w-[104px] flex-col items-center rounded-2xl border bg-ink-800 px-2 pb-2 pt-3 transition-colors", worn ? "border-ember/70 bg-ember/8" : "border-cream/8 hover:border-cream/20")}>
       <button type="button" onClick={onWear} aria-pressed={worn} aria-label={`Wear ${name}`} className="absolute inset-0 z-0 rounded-2xl" />
       {shown ? (
         <SkinDoll src={shown} slim={slim} className="pointer-events-none relative h-[84px] w-[42px] drop-shadow-[0_8px_10px_rgba(0,0,0,0.5)]" />

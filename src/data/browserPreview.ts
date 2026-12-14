@@ -41,6 +41,7 @@ import type {
   ConsoleLine,
   HostedView,
   ServerPlayers,
+  WorldSummary,
 } from "./types";
 
 const LOADERS = [
@@ -51,6 +52,7 @@ const MODRINTH = "https://api.modrinth.com/v2";
 
 // Add ?state=loading or ?state=error to the URL to see the skeletons and error states.
 const forcedState = new URLSearchParams(window.location.search).get("state");
+const previewWorlds = new URLSearchParams(window.location.search).get("worlds");
 
 function simulate<T>(load: () => Promise<T>): Promise<T> {
   if (forcedState === "loading") return new Promise<T>(() => {});
@@ -110,7 +112,50 @@ export function home(): Promise<HomeSnapshot> {
       else servers.push({ ...saved, instanceIds: [instance.id], lastPlayed: null });
     }
   }
-  return Promise.resolve({ account: readAccount(), device: { name: "This computer", os: "" }, instances, worlds: [], servers, sync: syncStatus() });
+  const worlds = sampleWorlds(instances);
+  return Promise.resolve({ account: readAccount(), device: { name: "This computer", os: "" }, instances, worlds, servers, sync: syncStatus() });
+}
+
+/**
+ * Add ?worlds=sample to the URL to see Home with worlds in it (the preview has no game folders to
+ * read real ones from). Never shown otherwise.
+ */
+function sampleWorlds(instances: Instance[]): WorldSummary[] {
+  if (previewWorlds !== "sample") return [];
+  const owner = instances[0] ?? { id: "sample", name: "Vanilla Survival" };
+  const hour = 3_600_000;
+  const now = Date.now();
+  const world = (folder: string, name: string, ago: number, extra: Partial<WorldSummary> = {}): WorldSummary => ({
+    id: `${owner.id}/${folder}`,
+    instanceId: owner.id,
+    instanceName: owner.name,
+    folder,
+    name,
+    icon: null,
+    cover: null,
+    loader: "Vanilla 26.3",
+    modCount: 0,
+    lastPlayed: now - ago,
+    lastDevice: null,
+    lastDeviceIsThis: true,
+    note: null,
+    noteAt: null,
+    sync: { kind: "local" },
+    gameMode: "survival",
+    hardcore: false,
+    cheats: false,
+    difficulty: "normal",
+    version: "26.3",
+    playSeconds: null,
+    ...extra,
+  });
+  return [
+    world("lantern-hollow", "Lantern Hollow", 2 * hour, { playSeconds: 46 * hour / 1000 }),
+    world("frostpeak", "Frostpeak", 26 * hour),
+    world("sakura-vale", "Sakura Vale", 74 * hour, { note: "Finish the bridge to the blossom island." }),
+    world("dune-temple", "Dune Temple", 120 * hour, { gameMode: "creative" }),
+    world("treehouse", "Treehouse", 170 * hour),
+  ];
 }
 
 // ── Cloud sync ──
@@ -857,11 +902,12 @@ export const serverContent = () =>
     Promise.resolve({
       kind: previewParams.get("software") ? ("plugins" as const) : ("mods" as const),
       items: [
-        { file: "LuckPerms-Bukkit-5.5.71.jar", name: "LuckPerms", version: "5.5.71", enabled: true, projectId: "Vebnzrzj" },
-        { file: "EssentialsX-2.21.0.jar", name: "Essentials", version: "2.21.0", enabled: false, projectId: null },
+        { file: "LuckPerms-Bukkit-5.5.71.jar", name: "LuckPerms", version: "5.5.71", enabled: true, projectId: "Vebnzrzj", fromInstance: false },
+        { file: "EssentialsX-2.21.0.jar", name: "Essentials", version: "2.21.0", enabled: false, projectId: null, fromInstance: false },
+        ...(previewParams.get("software") ? [] : [{ file: "sodium-fabric-0.6.jar", name: "Sodium", version: "0.6.13", enabled: true, projectId: "AANobbMI", fromInstance: true }]),
       ],
-      instanceName: null,
-      instanceId: null,
+      instanceName: previewParams.get("software") ? null : "Cozy Isles",
+      instanceId: previewParams.get("software") ? null : "cozy-isles",
     }),
   );
 export const setUpServerAddress = (id: string) =>

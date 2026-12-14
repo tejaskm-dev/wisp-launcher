@@ -68,7 +68,7 @@ export function Panel({
   className?: string;
 }) {
   return (
-    <section className={cn("rounded-[22px] border border-cream/7 bg-ink-800 p-5", className)}>
+    <section className={cn("ui-panel rounded-[22px] border border-cream/7 bg-ink-800 p-5", className)}>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex min-w-0 items-start gap-3">
           {Icon && (

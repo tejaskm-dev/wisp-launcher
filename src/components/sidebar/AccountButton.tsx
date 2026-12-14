@@ -1,4 +1,4 @@
-import { Cloud, LogIn, Shirt, SlidersHorizontal, Trash2, UserRoundPlus } from "lucide-react";
+import { ChevronDown, Cloud, LogIn, Shirt, SlidersHorizontal, Trash2, UserRoundPlus } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { canAddOfflineAccounts, getSkins, removeAccount, testerBuild } from "../../data/api";
 import type { Account } from "../../data/types";
@@ -48,14 +48,49 @@ function Avatar({ skin }: { skin: string | HTMLCanvasElement | null }) {
   return <span className="grid size-10 shrink-0 place-items-center overflow-hidden rounded-xl bg-ink-700">{skin && <SkinFace src={skin} className="size-10" />}</span>;
 }
 
-/** The account row at the foot of the sidebar; opens the account menu. */
-export function AccountButton({ collapsed }: { collapsed: boolean }) {
+/**
+ * The account row at the foot of the sidebar; opens the account menu. `pill`: the Modern look's
+ * round face, name and arrow at the top right, with the menu opening below.
+ */
+export function AccountButton({ collapsed, pill = false }: { collapsed: boolean; pill?: boolean }) {
   const { home, page } = useApp();
   // Skins and Cloud sync open from this menu, so it shows as where you are on those pages.
   const here = page === "skins" || page === "sync";
   const [open, setOpen] = useState(false);
   const buttonRef = useRef<HTMLButtonElement>(null);
   const skin = useWornSkin();
+
+  if (pill) {
+    const account = home?.account ?? null;
+    return (
+      <>
+        <button
+          ref={buttonRef}
+          type="button"
+          aria-haspopup="menu"
+          aria-expanded={open}
+          aria-label={account ? `${account.name}, account menu` : "Sign in"}
+          aria-current={here ? "page" : undefined}
+          onPointerEnter={preloadSkinsPage}
+          onFocus={preloadSkinsPage}
+          onClick={() => setOpen((isOpen) => !isOpen)}
+          className={cn(
+            "flex h-10 items-center gap-2.5 rounded-full border py-1 pl-1 pr-3 transition-colors duration-200",
+            open || here ? "border-cream/30 bg-ink-900/70" : "border-cream/12 bg-ink-950/45 hover:border-cream/30",
+          )}
+        >
+          <span className="grid size-8 shrink-0 place-items-center overflow-hidden rounded-full bg-ink-700 ring-1 ring-cream/15">
+            {skin && <SkinFace src={skin} className="size-8" />}
+          </span>
+          <span className="max-w-[140px] truncate text-[14px] font-semibold text-cream">{account ? account.name : "Sign in"}</span>
+          <ChevronDown size={15} className={cn("text-cream/60 transition-transform duration-200", open && "rotate-180")} aria-hidden="true" />
+        </button>
+        <Popover open={open} anchorRef={buttonRef} placement="bottom-end" onClose={() => setOpen(false)} label="Account" className="w-[288px]">
+          <AccountMenu account={account} skin={skin} onClose={() => setOpen(false)} />
+        </Popover>
+      </>
+    );
+  }
 
   if (home === null) {
     return (

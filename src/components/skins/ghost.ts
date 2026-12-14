@@ -208,11 +208,6 @@ export class WispGhost {
     const happy = () => (this.happyFor = 0.8);
 
     switch (playmate.activity) {
-      case "throne":
-        // A loyal companion beside the armrest, looking up at its royal.
-        goal.set(36, 10 + Math.sin(t * 1.6) * 2, -4);
-        faceTarget = head;
-        break;
       case "dance": {
         const beat = (playmate.since % 0.5) / 0.5;
         goal.set(30 + Math.sin(playmate.since * Math.PI) * 4, 4 + Math.abs(Math.sin(beat * Math.PI)) * 5, 6);

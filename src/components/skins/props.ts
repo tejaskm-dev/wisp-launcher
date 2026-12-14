@@ -1,6 +1,5 @@
-// Things that appear with an emote on the skin stage, built from blocks in Wisp's colours: a throne
-// that builds itself a block at a time, a ring of pixel fire for the aura, and a stained-glass floor
-// that lights up on the beat. Units are skin pixels: the player stands 32 tall, feet at y = -16.
+// Things that appear with an emote on the skin stage, built from blocks in Wisp's colours: a ring of
+// pixel fire for the aura, and a stained-glass floor that lights up on the beat. Units are skin pixels: the player stands 32 tall, feet at y = -16.
 
 import {
   BoxGeometry,
@@ -18,9 +17,9 @@ import {
   type Object3D,
   type PointLight,
 } from "three";
-import { AURA_BURST_AT, DANCE_BEAT, THRONE_Z, clamp01, smooth } from "./emotes";
+import { AURA_BURST_AT, DANCE_BEAT, clamp01, smooth } from "./emotes";
 import { ParticleSystem } from "./particles";
-import { BLOCK, GROUND, blockMaterial, box, cross, glowMaterial, halo, makeTextures, seeded, type Textures } from "./voxel";
+import { BLOCK, GROUND, blockMaterial, cross, glowMaterial, halo, makeTextures, seeded, type Textures } from "./voxel";
 
 export interface Prop {
   readonly object: Object3D;
@@ -63,182 +62,6 @@ function library() {
     },
   };
   return shared;
-}
-
-// ── The throne ──
-
-interface Piece {
-  object: Object3D;
-  /** Seconds after the throne starts that it's placed. */
-  at: number;
-  shown: boolean;
-}
-
-/** Seconds between one block going down and the next. */
-const PLACE_EVERY = 0.03;
-/** Seconds between blocks coming off, top first. */
-const TAKE_EVERY = 0.016;
-
-/**
- * A throne of deepslate, calcite, gold and red wool, crested with Wisp's ember sparkle. It builds
- * itself from the ground up, a puff for each block, and comes apart from the top down.
- */
-export class ThroneProp implements Prop {
-  readonly object = new Group();
-  private readonly pieces: Piece[] = [];
-  private readonly geometries: BufferGeometry[] = [];
-  private readonly puff = new ParticleSystem("puff");
-  private readonly spark = new ParticleSystem("spark", 1.7);
-  private readonly crest = new Group();
-  private readonly crestGlow = halo("#ff6a52", 64, 0.5);
-  private readonly light: PointLight | null;
-  private time = 0;
-  private leaving: number | null = null;
-  private crowned = false;
-
-  constructor(context: PropContext) {
-    const { materials } = library();
-    const seat = THRONE_Z;
-    const back = THRONE_Z - BLOCK;
-    const blocks: { kind: Kind; x: number; y: number; z: number; size: [number, number, number] }[] = [];
-    /** A block, or part of one, by where its bottom sits. */
-    const put = (kind: Kind, x: number, bottom: number, z: number, w = BLOCK, h = BLOCK, d = BLOCK) => blocks.push({ kind, x, y: bottom + h / 2, z, size: [w, h, d] });
-
-    // A red carpet out to where you stand.
-    for (const z of [0, BLOCK, BLOCK * 2]) put("wool", 0, GROUND, z, BLOCK, 0.6, BLOCK);
-    // The dais: a half-block step of deepslate tiles, three wide and two deep.
-    for (const x of [-BLOCK, 0, BLOCK]) for (const z of [seat, back]) put("tiles", x, GROUND, z, BLOCK, 8, BLOCK);
-    const dais = GROUND + 8;
-    // The seat, between armrests of calcite topped with gold.
-    put("wool", 0, dais, seat, BLOCK, 8, BLOCK);
-    for (const side of [-1, 1]) {
-      put("calcite", side * BLOCK, dais, seat, BLOCK, 8, BLOCK);
-      put("gold", side * BLOCK, dais + 8, seat, BLOCK, 4, BLOCK);
-    }
-    // The back: a cushion of red wool between calcite columns, gold above it and across the top.
-    for (const row of [0, 1, 2]) for (const x of [-BLOCK, 0, BLOCK]) put(x !== 0 ? "calcite" : row < 2 ? "wool" : "gold", x, dais + row * BLOCK, back);
-    const top = dais + BLOCK * 3;
-    for (const x of [-BLOCK, 0, BLOCK]) put("gold", x, top, back, BLOCK, 4, BLOCK);
-    for (const side of [-1, 1]) put("ember", side * BLOCK, top + 4, back, 6, 6, 6);
-
-    // Placed from the ground up, the middle of each layer first, front to back.
-    blocks.sort((a, b) => a.y - b.y || Math.abs(a.x) - Math.abs(b.x) || b.z - a.z);
-    for (const block of blocks) {
-      const mesh = new Mesh(this.shape(box(...block.size)), materials[block.kind]);
-      mesh.position.set(block.x, block.y, block.z);
-      this.place(mesh);
-    }
-
-    // The crest: the sparkle from Wisp's logo, a four-point star of ember standing on the top.
-    const star: [number, number, number, number][] = [
-      [0, 0, 6, 4],
-      [0, 5, 4, 3],
-      [0, -5, 4, 3],
-      [5, 0, 4, 3],
-      [-5, 0, 4, 3],
-      [0, 8, 2, 2],
-      [0, -8, 2, 2],
-      [8, 0, 2, 2],
-      [-8, 0, 2, 2],
-    ];
-    for (const [x, y, size, depth] of star) {
-      const mesh = new Mesh(this.shape(box(size, size, depth)), materials.ember);
-      mesh.position.set(x, y, 0);
-      this.crest.add(mesh);
-    }
-    this.crest.add(this.crestGlow);
-    this.crest.position.set(0, top + 4 + 9, back);
-    this.place(this.crest);
-
-    this.light = context.light;
-    this.puff.attach(this.object);
-    this.spark.attach(this.object);
-  }
-
-  private shape(geometry: BufferGeometry) {
-    this.geometries.push(geometry);
-    return geometry;
-  }
-
-  private place(object: Object3D) {
-    object.visible = false;
-    this.object.add(object);
-    this.pieces.push({ object, at: 0.05 + this.pieces.length * PLACE_EVERY, shown: false });
-  }
-
-  private puffAt(object: Object3D, count: number) {
-    const { x, y, z } = object.position;
-    this.puff.burstAt(x, y, z, count, 12);
-  }
-
-  update(dt: number): boolean {
-    const before = this.time;
-    this.time += dt;
-    const t = this.time;
-    const crownedAt = this.pieces[this.pieces.length - 1].at;
-    let glow = 0;
-    if (this.leaving === null) {
-      for (const piece of this.pieces) {
-        if (t < piece.at) continue;
-        if (!piece.shown) {
-          piece.shown = true;
-          piece.object.visible = true;
-          this.puffAt(piece.object, piece.object === this.crest ? 10 : 5);
-        }
-        piece.object.scale.setScalar(Math.max(0.001, backOut((t - piece.at) / 0.18)));
-      }
-      if (!this.crowned && t > crownedAt + 0.15) {
-        this.crowned = true;
-        const { x, y, z } = this.crest.position;
-        this.spark.burstAt(x, y, z, 60, 14);
-      }
-      glow = smooth((t - crownedAt) / 0.35);
-    } else {
-      // Taken apart from the top down.
-      const since = t - this.leaving;
-      const was = before - this.leaving;
-      const count = this.pieces.length;
-      this.pieces.forEach((piece, index) => {
-        if (!piece.shown) return;
-        const at = (count - 1 - index) * TAKE_EVERY;
-        if (since < at) return;
-        if (was <= at) this.puffAt(piece.object, 3);
-        const left = 1 - clamp01((since - at) / 0.1);
-        piece.object.scale.setScalar(Math.max(0.001, left));
-        piece.object.visible = left > 0;
-      });
-      glow = this.crowned ? 1 - smooth(since / 0.25) : 0;
-    }
-    // The crest's light, warm on the gold and the top of the player's head.
-    if (this.light) {
-      this.light.color.set("#ff7a5c");
-      this.light.position.set(0, this.crest.position.y, this.crest.position.z + 14);
-      this.light.intensity = glow * (520 + Math.sin(t * 2.4) * 60);
-    }
-    this.crest.rotation.y = this.crowned ? Math.sin((t - crownedAt) * 1.3) * 0.25 : 0;
-    this.puff.update(dt);
-    this.spark.update(dt);
-    const gone = this.leaving !== null && t - this.leaving > this.pieces.length * TAKE_EVERY + 0.15;
-    return !gone || this.puff.alive || this.spark.alive;
-  }
-
-  leave() {
-    if (this.leaving === null) this.leaving = this.time;
-  }
-
-  setScale(pixelsPerUnit: number) {
-    this.puff.setScale(pixelsPerUnit);
-    this.spark.setScale(pixelsPerUnit);
-  }
-
-  dispose() {
-    this.object.removeFromParent();
-    this.puff.dispose();
-    this.spark.dispose();
-    for (const geometry of this.geometries) geometry.dispose();
-    this.crestGlow.material.dispose();
-    if (this.light) this.light.intensity = 0;
-  }
 }
 
 // ── The aura: a ring of pixel fire ──
@@ -509,10 +332,9 @@ export class DanceProp implements Prop {
   }
 }
 
-export type PropKind = "throne" | "aura" | "dance";
+export type PropKind = "aura" | "dance";
 
 export function makeProp(kind: PropKind, context: PropContext): Prop {
-  if (kind === "throne") return new ThroneProp(context);
   if (kind === "aura") return new AuraProp(context);
   return new DanceProp(context);
 }

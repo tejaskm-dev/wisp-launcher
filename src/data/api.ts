@@ -52,7 +52,13 @@ import type {
   Cosmetic,
   SkinModel,
   SkinTemplate,
-  SocialNotice,
+  Availability,
+  ContentAdded,
+  FriendLookup,
+  NotificationEvent,
+  NotificationList,
+  ServerPlatform,
+  TypingEvent,
   SocialView,
   StorageUsage,
   VersionList,
@@ -272,33 +278,91 @@ export const skinFromPainting = (picture: string, model: SkinModel, outer?: stri
 export const exportSkin = (id: string) => call<string | null>("export_skin", { id }, (p) => p.needsDesktop("Exporting skins"));
 
 // ── Friends (src-tauri/src/social.rs) ──
+// In a plain browser, `?friends=on` stands in with made-up friends (src/data/friendsPreview.ts).
 
-const friendsNeedDesktop = () => Promise.reject(new Error("Friends needs the desktop app."));
-export const getSocial = () => call<SocialView>("get_social", undefined, friendsNeedDesktop);
-export const setSocialEnabled = (enabled: boolean) => call<SocialView>("set_social_enabled", { enabled }, friendsNeedDesktop);
-export const setSocialProfile = (name: string, face: string | null) => call<SocialView>("set_social_profile", { name, face }, friendsNeedDesktop);
-export const setShareActivity = (share: boolean) => call<SocialView>("set_share_activity", { share }, friendsNeedDesktop);
-export const addFriend = (code: string, note: string | null) => call<SocialView>("add_friend", { code, note }, friendsNeedDesktop);
-export const acceptFriend = (code: string) => call<SocialView>("accept_friend", { code }, friendsNeedDesktop);
-export const declineFriend = (code: string) => call<SocialView>("decline_friend", { code }, friendsNeedDesktop);
+type FriendsPreview = typeof import("./friendsPreview");
+const friendsPreview = <T>(use: (preview: FriendsPreview) => T | Promise<T>): Promise<T> => {
+  if (!import.meta.env.DEV) return Promise.reject(new Error("Wisp only runs inside its desktop app."));
+  if (typeof location === "undefined" || !new URLSearchParams(location.search).has("friends")) return Promise.reject(new Error("Friends needs the desktop app."));
+  return import("./friendsPreview").then(use);
+};
+const social = <T>(command: string, args: Record<string, unknown> | undefined, preview: (p: FriendsPreview) => T | Promise<T>) => call<T>(command, args, () => friendsPreview(preview));
+
+export const getSocial = () => social<SocialView>("get_social", undefined, (p) => p.view());
+export const setSocialEnabled = (enabled: boolean) => social<SocialView>("set_social_enabled", { enabled }, (p) => p.change((v) => (v.enabled = enabled)));
+export const setSocialProfile = (name: string, face: string | null) => social<SocialView>("set_social_profile", { name, face }, (p) => p.change((v) => (v.profile = { name, face })));
+export const setShareActivity = (share: boolean) => social<SocialView>("set_share_activity", { share }, (p) => p.change((v) => (v.shareActivity = share)));
+export const setAvailability = (availability: Availability) => social<SocialView>("set_availability", { availability }, (p) => p.change((v) => (v.availability = availability)));
+/** The words friends see beside your status (empty takes them away). */
+export const setStatusText = (text: string) => social<SocialView>("set_status_text", { text }, (p) => p.change((v) => (v.statusText = text.trim() || null)));
+export const setReadReceipts = (on: boolean) => social<SocialView>("set_read_receipts", { on }, (p) => p.change((v) => (v.readReceipts = on)));
+/** Who a friend code (or full key) belongs to. */
+export const lookUpFriend = (code: string) => social<FriendLookup>("look_up_friend", { code }, (p) => p.lookUp(code));
+export const findFriendsByName = (name: string) => social<FriendLookup[]>("find_friends_by_name", { name }, (p) => p.findByName(name));
+export const setFindableByName = (on: boolean) => social<SocialView>("set_findable_by_name", { on }, (p) => p.change((v) => (v.findableByName = on)));
+/** Sends a friend request to a friend code or key (someone who already asked you is accepted). */
+export const addFriend = (code: string, note: string | null) => social<SocialView>("add_friend", { code, note }, (p) => p.add(code));
+export const acceptFriend = (code: string) => social<SocialView>("accept_friend", { code }, (p) => p.accept(code));
+export const declineFriend = (code: string) => social<SocialView>("decline_friend", { code }, (p) => p.change((v) => (v.incoming = v.incoming.filter((r) => r.code !== code))));
 /** Removes a friend, or takes back a request. */
-export const removeFriend = (code: string) => call<SocialView>("remove_friend", { code }, friendsNeedDesktop);
-export const createParty = (name: string) => call<SocialView>("create_party", { name }, friendsNeedDesktop);
-export const inviteToParty = (code: string) => call<SocialView>("invite_to_party", { code }, friendsNeedDesktop);
-export const joinParty = (partyId: string) => call<SocialView>("join_party", { partyId }, friendsNeedDesktop);
-export const declineParty = (partyId: string) => call<SocialView>("decline_party", { partyId }, friendsNeedDesktop);
-export const leaveParty = () => call<SocialView>("leave_party", undefined, friendsNeedDesktop);
-export const declineServerInvite = (from: string, serverId: string) => call<SocialView>("decline_server_invite", { from, serverId }, friendsNeedDesktop);
+export const removeFriend = (code: string) => social<SocialView>("remove_friend", { code }, (p) => p.remove(code));
+export const blockFriend = (code: string) => social<SocialView>("block_friend", { code }, (p) => p.block(code));
+export const unblockFriend = (code: string) => social<SocialView>("unblock_friend", { code }, (p) => p.change((v) => (v.blocked = v.blocked.filter((b) => b.code !== code))));
+export const setFriendNickname = (code: string, nickname: string) => social<SocialView>("set_friend_nickname", { code, nickname }, (p) => p.edit(code, { nickname: nickname.trim() || undefined }));
+export const setFriendFavorite = (code: string, favorite: boolean) => social<SocialView>("set_friend_favorite", { code, favorite }, (p) => p.edit(code, { favorite }));
+export const setFriendMuted = (code: string, muted: boolean) => social<SocialView>("set_friend_muted", { code, muted }, (p) => p.edit(code, { muted }));
+export const createParty = (name: string) => social<SocialView>("create_party", { name }, (p) => p.createParty(name));
+export const inviteToParty = (code: string) => social<SocialView>("invite_to_party", { code }, (p) => p.view());
+export const joinParty = (partyId: string) => social<SocialView>("join_party", { partyId }, (p) => p.view());
+export const declineParty = (partyId: string) => social<SocialView>("decline_party", { partyId }, (p) => p.change((v) => (v.invites = v.invites.filter((i) => i.party.id !== partyId))));
+export const leaveParty = () => social<SocialView>("leave_party", undefined, (p) => p.change((v) => ((v.party = null), (v.partyChat = null))));
+export const declineServerInvite = (from: string, serverId: string) =>
+  social<SocialView>("decline_server_invite", { from, serverId }, (p) => p.change((v) => (v.serverInvites = v.serverInvites.filter((i) => !(i.from === from && i.server.id === serverId)))));
 /** A conversation's messages, oldest first; reading it marks it read. */
-export const getChat = (conversation: Conversation) => call<ChatMessage[]>("get_chat", { conversation }, () => Promise.resolve([]));
-export const sendChat = (conversation: Conversation, text: string) => call<ChatMessage[]>("send_chat", { conversation, text }, friendsNeedDesktop);
+export const getChat = (conversation: Conversation) => social<ChatMessage[]>("get_chat", { conversation }, (p) => p.chat(conversation));
+/** Sends a message: it comes back at once as sending, and its ticks move as it goes. */
+export const sendChat = (conversation: Conversation, text: string, replyTo: string | null = null) => social<ChatMessage[]>("send_chat", { conversation, text, replyTo }, (p) => p.send(conversation, text, replyTo));
+export const retryChat = (conversation: Conversation, id: string) => social<ChatMessage[]>("retry_chat", { conversation, id }, (p) => p.chat(conversation));
+/** Takes one of your messages out of the conversation here. */
+export const deleteChatMessage = (conversation: Conversation, id: string) => social<ChatMessage[]>("delete_chat_message", { conversation, id }, (p) => p.deleteMessage(conversation, id));
+/** Says you're writing (Wisp sends it at most every few seconds). */
+export const sendTyping = (conversation: Conversation) => social<void>("send_typing", { conversation }, () => undefined);
+/** The conversation on screen (null when you look elsewhere): its messages are read as they come. */
+export const setOpenConversation = (conversation: Conversation | null) => social<void>("set_open_conversation", { conversation }, () => undefined);
 /** Joins a friend's server: matches their instance, connects, and starts the game. Resolves with the instance playing it. */
-export const joinFriendServer = (code: string, serverId: string) => call<string>("join_friend_server", { code, serverId }, friendsNeedDesktop);
+export const joinFriendServer = (code: string, serverId: string) => social<string>("join_friend_server", { code, serverId }, () => Promise.reject(new Error("Joining needs the desktop app.")));
+/** The last steps of joins, for "Copy details" when one fails. */
+export const getJoinLog = () => call<string[]>("get_join_log", undefined, () => Promise.resolve([]));
 
-/** Calls `handler` with each chat message's conversation as it arrives. */
+/** Calls `handler` with each chat message's conversation as it arrives (or a receipt moves its ticks). */
 export function onChat(handler: (conversation: Conversation) => void): () => void {
   if (!isDesktop) return () => {};
   const stop = listen<Conversation>("chat", (event) => handler(event.payload));
+  return () => void stop.then((unlisten) => unlisten());
+}
+
+/** Calls `handler` while a friend writes. */
+export function onTyping(handler: (typing: TypingEvent) => void): () => void {
+  if (!isDesktop) return () => {};
+  const stop = listen<TypingEvent>("typing", (event) => handler(event.payload));
+  return () => void stop.then((unlisten) => unlisten());
+}
+
+// ── Notifications (src-tauri/src/notifications.rs) ──
+
+const noNotifications = (): Promise<NotificationList> => (typeof location !== "undefined" && new URLSearchParams(location.search).has("friends") ? friendsPreview((p) => p.notifications()) : Promise.resolve({ items: [], unread: 0 }));
+export const getNotifications = () => call<NotificationList>("get_notifications", undefined, noNotifications);
+export const markNotificationRead = (id: string) => call<NotificationList>("mark_notification_read", { id }, () => friendsPreview((p) => p.markRead(id)).catch(noNotifications));
+export const markAllNotificationsRead = () => call<NotificationList>("mark_all_notifications_read", undefined, () => friendsPreview((p) => p.markAllRead()).catch(noNotifications));
+export const dismissNotification = (id: string) => call<NotificationList>("dismiss_notification", { id }, () => friendsPreview((p) => p.dismiss(id)).catch(noNotifications));
+export const clearNotifications = () => call<NotificationList>("clear_notifications", undefined, () => friendsPreview((p) => p.clear()).catch(noNotifications));
+/** A desktop notification, to check they show. */
+export const testDesktopNotification = () => call<void>("test_desktop_notification", undefined, () => Promise.reject(new Error("Desktop notifications need the desktop app.")));
+
+/** Calls `handler` with each new notification, and whenever the list changes. */
+export function onNotification(handler: (event: NotificationEvent) => void): () => void {
+  if (!isDesktop) return () => {};
+  const stop = listen<NotificationEvent>("notification", (event) => handler(event.payload));
   return () => void stop.then((unlisten) => unlisten());
 }
 
@@ -364,7 +428,10 @@ export const searchServerContent = (id: string, query: string, offset = 0, sort:
 export const getServerContentUpdates = (id: string) => call<ServerContentUpdate[]>("get_server_content_updates", { id }, () => Promise.resolve([]));
 /** Installs newer builds: of these files, or of everything. */
 export const updateServerContent = (id: string, files: string[] | null = null) => call<ServerContentView>("update_server_content", { id, files }, hostingNeedsDesktop);
-export const installServerContent = (id: string, projectId: string) => call<ServerContentView>("install_server_content", { id, projectId }, hostingNeedsDesktop);
+/** Adds a plugin or mod (with what it needs): to the server, or to its instance so players get it too. */
+export const installServerContent = (id: string, projectId: string) => call<ContentAdded>("install_server_content", { id, projectId }, hostingNeedsDesktop);
+/** Changes what a stopped server runs: Paper and its kin for plugins, a loader for mods, or plain Minecraft. */
+export const setServerPlatform = (id: string, platform: ServerPlatform) => call<HostedView>("set_server_platform", { id, platform }, hostingNeedsDesktop);
 export const setServerContentEnabled = (id: string, file: string, enabled: boolean) => call<ServerContentView>("set_server_content_enabled", { id, file, enabled }, hostingNeedsDesktop);
 export const removeServerContent = (id: string, file: string) => call<ServerContentView>("remove_server_content", { id, file }, hostingNeedsDesktop);
 /** A playit tunnel and address for the server (builds that run playit's agent). */
@@ -390,10 +457,10 @@ export function onHostingChange(handler: (change: HostingChange) => void): () =>
   return () => void stop.then((unlisten) => unlisten());
 }
 
-/** Calls `handler` whenever friends change, with a notice worth showing if there is one. */
-export function onSocialChange(handler: (notice: SocialNotice | null) => void): () => void {
+/** Calls `handler` whenever friends change. */
+export function onSocialChange(handler: () => void): () => void {
   if (!isDesktop) return () => {};
-  const stop = listen<SocialNotice | null>("social", (event) => handler(event.payload));
+  const stop = listen<null>("social", () => handler());
   return () => void stop.then((unlisten) => unlisten());
 }
 

@@ -4,6 +4,7 @@
 // size, colour, fade) and a fixed budget, so they stay cheap.
 
 import { AdditiveBlending, BufferAttribute, BufferGeometry, CanvasTexture, NearestFilter, NormalBlending, Points, ShaderMaterial, type Object3D } from "three";
+import { CANOPIES } from "./shrine";
 
 interface Particle {
   x: number;
@@ -61,10 +62,12 @@ const EMBERS: RGB[] = [
   [1, 0.78, 0.3],
   [0.95, 0.3, 0.2],
 ];
+// Cherry petals, in the blossom's pinks.
 const LEAVES: RGB[] = [
-  [0.58, 0.17, 0.15],
-  [0.79, 0.33, 0.19],
-  [0.89, 0.6, 0.25],
+  [0.98, 0.78, 0.86],
+  [0.95, 0.66, 0.78],
+  [1, 0.88, 0.92],
+  [0.9, 0.56, 0.7],
 ];
 const pick = <T>(random: () => number, list: T[]) => list[Math.floor(random() * list.length)];
 
@@ -98,7 +101,7 @@ const PRESETS: Record<ParticleKind, Preset> = {
     size: (f) => 1 - f * 0.4,
     alpha: (f) => (1 - f) * 0.9,
   },
-  // Sparks flung out (a throne completing, an aura bursting).
+  // Sparks flung out (an aura bursting).
   spark: {
     sprite: "spark",
     additive: true,
@@ -153,17 +156,17 @@ const PRESETS: Record<ParticleKind, Preset> = {
     size: (f) => 1 - f * 0.6,
     alpha: (f) => Math.min(1, f * 8) * (1 - f),
   },
-  // Autumn leaves letting go of the ember and gold trees.
+  // Petals letting go of the cherry trees.
   leaves: {
     sprite: "leaf",
     additive: false,
     rate: 2.2,
     max: 40,
     spawn: (p, random) => {
-      const [tx, tz] = random() < 0.6 ? [-96, -96] : [96, -112];
-      p.x = tx + (random() - 0.5) * 70;
-      p.y = 40 + random() * 30;
-      p.z = tz + (random() - 0.5) * 60;
+      const [cx, cy, cz] = CANOPIES.length ? pick(random, CANOPIES) : [0, 6, -8];
+      p.x = cx * 16 + (random() - 0.5) * 110;
+      p.y = -24 + cy * 16 + (random() - 0.5) * 30;
+      p.z = cz * 16 + (random() - 0.5) * 90;
       p.vx = 3 + random() * 4;
       p.vy = -(6 + random() * 4);
       p.vz = 2 + random() * 3;

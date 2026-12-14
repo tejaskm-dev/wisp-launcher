@@ -135,8 +135,8 @@ class StageViewer extends SkinViewer {
 }
 
 /**
- * The player in 3D: standing on a little island at night (or in free roam's void), emoting, or
- * sitting on a throne. One WebGL view: it stops drawing while Wisp is in the background and is
+ * The player in 3D: standing at a shrine on a little island at night (or in free roam's void),
+ * emoting. One WebGL view: it stops drawing while Wisp is in the background and is
  * freed when it leaves the page.
  */
 export function SkinStage({ skin, model, emote, autoRotate = false, nameTag = null, onViewer, className, zoom = 0.86, setting = "plain", replay = 0, recenter = 0, onReady }: SkinStageProps) {
@@ -206,10 +206,8 @@ export function SkinStage({ skin, model, emote, autoRotate = false, nameTag = nu
       const scene = stageRef.current;
       if (!run.still) {
         run.time += dt;
-        // The turntable turns the player on the spot, so the scene behind stays as it's framed; it
-        // comes round to face front for a throne.
-        if (run.emote?.prop === "throne") run.spin += (Math.round(run.spin / TAU) * TAU - run.spin) * Math.min(1, dt * 3);
-        else if (run.spinning) run.spin = (run.spin + dt * SPIN) % (TAU * 64);
+        // The turntable turns the player on the spot, so the scene behind stays as it's framed.
+        if (run.spinning) run.spin = (run.spin + dt * SPIN) % (TAU * 64);
         const aim = run.emote ? run.emote.pose(run.time) : idlePose(run.time);
         let pose = run.from && run.time < BLEND ? blendPose(run.from, aim, smooth(run.time / BLEND)) : aim;
         if (run.time >= BLEND) run.from = null;

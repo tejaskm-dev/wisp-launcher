@@ -1,9 +1,10 @@
-import { Coffee, Gamepad2, HardDrive, Info, NotebookPen, Paintbrush, Plug, Settings2, ShieldCheck, SquareTerminal, type LucideIcon } from "lucide-react";
+import { Bell, Coffee, Gamepad2, HardDrive, Info, NotebookPen, Paintbrush, Plug, Settings2, ShieldCheck, SquareTerminal, type LucideIcon } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
 import { useState, type ComponentType } from "react";
 import { GameSection, HooksSection, JavaSection } from "../components/settings/GameSections";
 import { AppearanceSection, GeneralSection } from "../components/settings/GeneralSections";
 import { JournalSection } from "../components/settings/JournalSection";
+import { NotificationsSection } from "../components/settings/NotificationsSection";
 import type { SectionProps } from "../components/settings/parts";
 import { SourcesSection } from "../components/settings/SourcesSection";
 import { AboutSection, PrivacySection, StorageSection } from "../components/settings/SystemSections";
@@ -17,7 +18,7 @@ import { useCurseforge } from "../state/curseforge";
 import { takeRequestedSettingsSection } from "../state/settingsSection";
 import { Sparkle } from "../components/brand/Sparkle";
 
-type SectionId = "general" | "appearance" | "game" | "java" | "hooks" | "journal" | "sources" | "storage" | "privacy" | "about";
+type SectionId = "general" | "appearance" | "notifications" | "game" | "java" | "hooks" | "journal" | "sources" | "storage" | "privacy" | "about";
 
 interface Section {
   id: SectionId;
@@ -32,6 +33,7 @@ const GROUPS: { title: string; sections: Section[] }[] = [
     sections: [
       { id: "general", label: "General", icon: Settings2, view: GeneralSection },
       { id: "appearance", label: "Appearance", icon: Paintbrush, view: AppearanceSection },
+      { id: "notifications", label: "Notifications", icon: Bell, view: NotificationsSection },
     ],
   },
   {
@@ -99,7 +101,7 @@ export function SettingsPage() {
                         aria-current={active ? "page" : undefined}
                         onClick={() => open(id)}
                         className={cn(
-                          "flex h-10 w-full items-center gap-3 rounded-xl px-3 text-left text-sm font-semibold transition-colors duration-150",
+                          "ui-subnav-item flex h-10 w-full items-center gap-3 rounded-xl px-3 text-left text-sm font-semibold transition-colors duration-150",
                           active ? "bg-cream/10 text-cream" : "lit text-mute hover:bg-cream/5 hover:text-cream",
                         )}
                       >
@@ -118,7 +120,7 @@ export function SettingsPage() {
         {settings === null ? (
           <Loading label="Loading settings" className="flex flex-col gap-5">
             {[0, 1].map((index) => (
-              <div key={index} className="flex flex-col gap-4 rounded-[24px] border border-cream/8 bg-ink-800 p-6">
+              <div key={index} className="ui-panel flex flex-col gap-4 rounded-[24px] border border-cream/8 bg-ink-800 p-6">
                 <div className="flex items-center gap-3.5">
                   <Skeleton className="size-10 rounded-[13px]" />
                   <Skeleton className="h-4 w-32 rounded-full" />

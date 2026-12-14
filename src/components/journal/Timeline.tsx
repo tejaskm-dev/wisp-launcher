@@ -658,7 +658,7 @@ export function NoteComposer({
     }
   };
   return (
-    <div className="flex flex-col gap-2 rounded-2xl border border-cream/12 bg-ink-900/50 p-2.5 focus-within:border-cream/30">
+    <div className="ui-field flex flex-col gap-2 rounded-2xl border border-cream/12 bg-ink-900/50 p-2.5 focus-within:border-cream/30">
       <textarea
         autoFocus={autoFocus}
         value={text}

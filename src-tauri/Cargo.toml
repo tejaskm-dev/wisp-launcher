@@ -20,6 +20,8 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1"
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-dialog = "2"
+# Friend requests, messages and invites while Wisp is in the background.
+tauri-plugin-notification = "2"
 tauri-plugin-opener = "2"
 tauri-plugin-process = "2"
 # Opening Wisp again brings up the copy already running (two would share one data folder).
@@ -28,6 +30,12 @@ tauri-plugin-updater = "2"
 tokio = { version = "1.54.1", features = ["sync", "macros", "time"] }
 trash = "5"
 wisp-core = { path = "../crates/wisp-core" }
+
+# The Dock icon follows the look (app_icon.rs). Tauri already builds these on macOS.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSImage", "NSResponder"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData"] }
 
 [features]
 # playit.gg's agent inside Wisp, for a public address per server (tester builds; see

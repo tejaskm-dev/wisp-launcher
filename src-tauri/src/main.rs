@@ -1,6 +1,7 @@
 // Prevents an extra console window on Windows in release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod app_icon;
 mod away;
 mod fixes;
 mod hosting;
@@ -8,6 +9,7 @@ mod imports;
 mod instance_page;
 mod library;
 mod multiplayer;
+mod notifications;
 mod playit;
 mod protocol;
 mod shared_options;
@@ -286,6 +288,10 @@ async fn set_settings(
     // What syncs changed: sync now, so what was just switched on goes up.
     if previous.sync != next.sync {
         sync::wake(&app);
+    }
+    // A new look (or Native button style) brings its own icon.
+    if app_icon::changes(&previous, &next) {
+        app_icon::show(&app);
     }
     Ok(next)
 }
@@ -701,6 +707,9 @@ async fn play(
     // unless this game signs in through a friend's server already (joined through Wisp).
     let brings_skin = options.skin_server.is_some()
         && !app.state::<SkinServerState>().2.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).contains_key(&id);
+    if brings_skin {
+        learn_skin_keys(&app, &id, &options.game_dir).await;
+    }
     // When the game window came up (0 until it does), for the journal.
     let started_at = AtomicI64::new(0);
     let report = |update: LaunchUpdate| {
@@ -982,25 +991,30 @@ async fn get_launches(launches: State<'_, Launches>) -> Result<Vec<LaunchEvent>,
 /// can make them. Release builds will allow them once a Microsoft account owning Minecraft has
 /// signed in, as other launchers do.
 #[tauri::command]
-async fn add_offline_account(name: String, paths: State<'_, Paths>) -> Result<Account, String> {
+async fn add_offline_account(name: String, paths: State<'_, Paths>, app: AppHandle) -> Result<Account, String> {
     if !OFFLINE_ACCOUNTS {
         return Err(
             "Offline accounts unlock after you sign in with a Microsoft account that owns Minecraft."
                 .into(),
         );
     }
-    paths
+    let account = paths
         .accounts()
         .add_offline(&name)
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+    // Friends find you by the name you play as now.
+    social::file_card_soon(&app);
+    Ok(account)
 }
 
 #[tauri::command]
-async fn remove_account(id: String, paths: State<'_, Paths>) -> Result<(), String> {
+async fn remove_account(id: String, paths: State<'_, Paths>, app: AppHandle) -> Result<(), String> {
     paths
         .accounts()
         .remove(&id)
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+    social::file_card_soon(&app);
+    Ok(())
 }
 
 /// Minecraft versions a loader supports (`None`: all of them).
@@ -1585,6 +1599,30 @@ pub(crate) fn trust_skin_key(app: &AppHandle, key: &str) {
     }
 }
 
+/// Asks the servers in a game's own list which key their skins are signed with, before the game
+/// starts (it reads the keys it trusts once, as it starts). Wisp-hosted ones answer; others are
+/// left alone. A few seconds at most.
+async fn learn_skin_keys(app: &AppHandle, instance_id: &str, game_dir: &Path) {
+    let addresses: Vec<String> = wisp_core::servers::list(game_dir).into_iter().map(|server| server.address).take(24).collect();
+    if addresses.is_empty() {
+        return;
+    }
+    let Ok(answers) = tokio::time::timeout(std::time::Duration::from_secs(4), wisp_core::servers::statuses(addresses)).await else {
+        return;
+    };
+    let mut doors = Vec::new();
+    for status in answers {
+        if let Some(key) = &status.wisp_skin_key {
+            trust_skin_key(app, key);
+        }
+        if status.online && status.wisp {
+            doors.push(status.address);
+        }
+    }
+    // And hands this player's skin to each of them now, so joining any is instant and skinned.
+    hosting::bring_skins_ahead(app, instance_id, doors);
+}
+
 /// The skin worn in Wisp, read fresh.
 fn worn_skin(data: &Path) -> Option<wisp_core::skin_server::Skin> {
     // The worn skin with the worn cosmetic over it, as players see it.
@@ -1731,6 +1769,7 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_notification::init())
         .register_asynchronous_uri_scheme_protocol(protocol::SCHEME, protocol::handle)
         .manage(network)
         .manage(Launches::default())
@@ -1749,10 +1788,12 @@ fn main() {
                 &settings_path,
             ))));
             app.manage(social::Social::new(data.join("social")));
+            app.manage(notifications::Notifications::new(data.clone()));
             app.manage(Paths {
                 data,
                 settings: settings_path,
             });
+            app_icon::show(app.handle());
             playit::manage(app);
             hosting::start_with_wisp(app.handle());
             social::start_if_enabled(app.handle());
@@ -1883,7 +1924,30 @@ fn main() {
             social::decline_server_invite,
             social::get_chat,
             social::send_chat,
+            social::retry_chat,
+            social::delete_chat_message,
+            social::send_typing,
+            social::set_open_conversation,
+            social::set_availability,
+            social::set_status_text,
+            social::set_read_receipts,
+            social::find_friends_by_name,
+            social::set_findable_by_name,
+            social::look_up_friend,
+            social::block_friend,
+            social::unblock_friend,
+            social::set_friend_nickname,
+            social::set_friend_favorite,
+            social::set_friend_muted,
+            notifications::get_notifications,
+            notifications::mark_notification_read,
+            notifications::mark_all_notifications_read,
+            notifications::dismiss_notification,
+            notifications::clear_notifications,
+            notifications::test_desktop_notification,
             hosting::get_hosted_servers,
+            hosting::get_join_log,
+            hosting::set_server_platform,
             hosting::put_back_server_mod,
             hosting::set_up_server_address,
             hosting::get_server_software_versions,

@@ -12,7 +12,7 @@ use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewWindowBuilder};
 
 pub const MAIN: &str = "main";
-const TRAY: &str = "wisp-away";
+pub(crate) const TRAY: &str = "wisp-away";
 
 /// Where the window was when it closed for a game (nothing while it's open), whether the window
 /// has just been closed for one, whether it's only hidden (while a server Wisp hosts runs), and
@@ -160,8 +160,9 @@ fn show_tray(app: &AppHandle, tooltip: &'static str) {
                 "quit" => app.exit(0),
                 _ => {}
             });
-        if let Some(icon) = app.default_window_icon() {
-            tray = tray.icon(icon.clone());
+        // The look's own icon (app_icon), like the Dock's.
+        if let Some(icon) = crate::app_icon::image(app) {
+            tray = tray.icon(icon);
         }
         let _ = tray.build(app);
     });

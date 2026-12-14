@@ -1,4 +1,4 @@
-import { Check, ChevronsDown, Crown, Download, FolderInput, Info, LocateFixed, MoreHorizontal, MoveHorizontal, Music2, Orbit, Pencil, PersonStanding, Plus, Rotate3d, Shirt, Trash2, Type, Upload, UserRound, Wand2, Zap, type LucideIcon } from "lucide-react";
+import { Check, ChevronsDown, Download, FolderInput, Info, LocateFixed, MoreHorizontal, MoveHorizontal, Music2, Orbit, Pencil, PersonStanding, Plus, Rotate3d, Shirt, Trash2, Type, Upload, UserRound, Wand2, Zap, type LucideIcon } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Ghost } from "../components/brand/Ghost";
@@ -25,7 +25,7 @@ import { fadeUp } from "../lib/motion";
 import { useApp } from "../state/AppContext";
 
 const PREFS_KEY = "wisp.skinStage";
-const EMOTE_ICONS: Record<EmoteId, LucideIcon> = { throne: Crown, dance: Music2, aura: Zap, tpose: MoveHorizontal, crouch: ChevronsDown };
+const EMOTE_ICONS: Record<EmoteId, LucideIcon> = { dance: Music2, aura: Zap, tpose: MoveHorizontal, crouch: ChevronsDown };
 
 interface StagePrefs {
   emote: EmoteId | "idle";
@@ -69,7 +69,7 @@ export function SkinsPage() {
   const [library, setLibrary] = useState<SkinLibrary | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [prefs, setPrefs] = useState(readPrefs);
-  // Pressing the playing emote again plays it from the start (the throne gathers again).
+  // Pressing the playing emote again plays it from the start.
   const [take, setTake] = useState(0);
   // Free roam: the island drops away and the camera can go anywhere, underneath included.
   const [roam, setRoam] = useState(false);
@@ -252,7 +252,7 @@ export function SkinsPage() {
     <Page>
       <PageHeader
         title="Skins"
-        subtitle="Your skin in 3D. Strike a pose, take a throne, edit it pixel by pixel, or bring one in from a file or any player's name."
+        subtitle="Your skin in 3D. Strike a pose, edit it pixel by pixel, or bring one in from a file or any player's name."
         actions={
           <>
             <Button variant="secondary" icon={UserRound} onClick={() => setLookup(true)}>
@@ -272,9 +272,9 @@ export function SkinsPage() {
       />
       <input ref={browserInput} type="file" accept="image/png" multiple hidden onChange={(event) => void onBrowserFiles(event.target.files)} />
 
-      <m.div variants={fadeUp} className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_320px]">
+      <m.div variants={fadeUp} className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_290px] xl:grid-cols-[minmax(0,1fr)_320px]">
         <section aria-label="Preview" className="flex min-w-0 flex-col gap-3">
-          <div aria-busy={!stageReady} className="relative aspect-[3/2] w-full overflow-hidden rounded-[26px] border border-cream/8 bg-[#0c0b14]">
+          <div aria-busy={!stageReady} className="ui-stage relative aspect-[3/2] w-full overflow-hidden rounded-[26px] border border-cream/8 bg-[#0c0b14] lg:aspect-auto lg:h-[clamp(380px,calc(100vh-330px),820px)]">
             <StageLoading done={stageReady} />
             {shownSkin && (
               <SkinStage
@@ -293,7 +293,7 @@ export function SkinsPage() {
             <div className="pointer-events-none absolute inset-x-4 top-4 flex items-start gap-3">
               <div className="min-w-0 rounded-2xl bg-ink-950/45 px-3.5 py-2 backdrop-blur-sm">
                 <p className="truncate font-display text-lg font-bold leading-tight">{selected?.name ?? "Wisp"}</p>
-                <p className="text-xs text-cream-300">{selected ? `${selected.model === "slim" ? "Slim" : "Classic"} arms` : "Wisp's own skin, until you add yours"}</p>
+                <p className="truncate text-xs text-cream-300">{selected ? `${selected.model === "slim" ? "Slim" : "Classic"} arms` : "Wisp's own skin, until you add yours"}</p>
               </div>
               <div className="pointer-events-auto ml-auto flex items-center gap-2">
                 <StageToggle icon={Rotate3d} label="Turntable" pressed={prefs.spin} onClick={() => setPrefs((current) => ({ ...current, spin: !current.spin }))} />
@@ -339,7 +339,7 @@ export function SkinsPage() {
               ))}
             </Loading>
           ) : skins.length === 0 ? (
-            <div className="flex flex-col items-center gap-3 rounded-[22px] border border-dashed border-cream/15 bg-cream/2 px-5 py-8 text-center">
+            <div className="ui-empty flex flex-col items-center gap-3 rounded-[22px] border border-dashed border-cream/15 bg-cream/2 px-5 py-8 text-center">
               <Shirt size={30} className="text-mute" aria-hidden="true" />
               <p className="text-sm leading-relaxed text-mute">No skins yet. Import a PNG (or drop it here), grab any player's current skin by name, or paint your own from Wisp's.</p>
               <div className="flex flex-wrap justify-center gap-2">
@@ -384,7 +384,7 @@ export function SkinsPage() {
                 <button
                   type="button"
                   onClick={importFiles}
-                  className="flex h-full min-h-[150px] w-full flex-col items-center justify-center gap-2 rounded-2xl border-[1.5px] border-dashed border-cream/18 text-xs font-bold text-cream-300 transition-colors hover:border-cream/40 hover:text-cream"
+                  className="ui-card flex h-full min-h-[150px] w-full flex-col items-center justify-center gap-2 rounded-2xl border-[1.5px] border-dashed border-cream/18 text-xs font-bold text-cream-300 transition-colors hover:border-cream/40 hover:text-cream"
                 >
                   <Plus size={18} aria-hidden="true" />
                   Add
@@ -428,7 +428,7 @@ export function SkinsPage() {
             announceSkinsChanged();
             setSelectedId(skin.id);
             setLookup(false);
-            notify({ tone: "success", title: `Added ${found.name}'s skin`, body: "Wear it, edit it, or take it to the throne." });
+            notify({ tone: "success", title: `Added ${found.name}'s skin`, body: "Wear it, edit it, or strike a pose in it." });
           } catch (failure: unknown) {
             fail("Couldn't add it")(failure);
           }
@@ -475,13 +475,15 @@ function StageToggle({ icon: Icon, label, pressed, onClick }: { icon: LucideIcon
       type="button"
       aria-pressed={pressed}
       onClick={onClick}
+      title={label}
       className={cn(
-        "flex h-9 items-center gap-2 rounded-full border px-3.5 text-xs font-bold backdrop-blur-sm transition-colors",
+        // Narrow windows keep just the icon, so the stage's top row never wraps.
+        "flex h-9 items-center gap-2 whitespace-nowrap rounded-full border px-3.5 text-xs font-bold backdrop-blur-sm transition-colors max-xl:w-9 max-xl:justify-center max-xl:px-0",
         pressed ? "border-cream/60 bg-cream text-ink-900" : "border-cream/15 bg-ink-950/45 text-cream-300 hover:border-cream/35 hover:text-cream",
       )}
     >
       <Icon size={14} aria-hidden="true" />
-      {label}
+      <span className="max-xl:sr-only">{label}</span>
     </button>
   );
 }
@@ -563,7 +565,7 @@ function SkinCard({ skin, selected, active, onSelect, onWear, onEdit, onRename, 
           Wearing
         </span>
       ) : (
-        <button type="button" onClick={onWear} className="relative z-10 rounded-full bg-cream/10 px-2.5 py-0.5 text-[10px] font-bold text-cream-300 transition-colors hover:bg-cream hover:text-ink-900">
+        <button type="button" onClick={onWear} className="ui-btn-secondary relative z-10 rounded-full bg-cream/10 px-2.5 py-0.5 text-[10px] font-bold text-cream-300 transition-colors hover:bg-cream hover:text-ink-900">
           Wear
         </button>
       )}
@@ -664,7 +666,7 @@ function PlayerSkinDialog({ open, onClose, onAdd }: { open: boolean; onClose: ()
         }}
         className="flex gap-2"
       >
-        <label className="flex h-11 flex-1 items-center gap-2 rounded-xl border border-cream/12 bg-ink-900/60 px-3.5 focus-within:border-cream/35">
+        <label className="flex h-11 flex-1 items-center gap-2 ui-field rounded-xl border border-cream/12 bg-ink-900/60 px-3.5 focus-within:border-cream/35">
           <UserRound size={16} className="text-mute" aria-hidden="true" />
           <span className="sr-only">Player name</span>
           <input autoFocus value={name} maxLength={16} spellCheck={false} onChange={(event) => setName(event.target.value)} placeholder="Player name" className="min-w-0 flex-1 bg-transparent text-sm text-cream outline-none placeholder:text-mute" />

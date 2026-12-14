@@ -1,8 +1,7 @@
-// The Skins page's stage: "the Wisp Hollow", a floating island at night built block by block in
-// Minecraft's style. A giant Wisp statue carved from calcite stands in a horseshoe of stratified
-// stone, the ember sparkle from the logo turning beside it; ember and gold trees hang wisp
-// lanterns; will-o'-wisps drift over a sea of clouds under a pixel moon; and the little Wisp lives
-// here, playing with the player. Everything is made here from code: no models, no borrowed art.
+// The Skins page's stage: "Lantern Shrine", a floating island at night built block by block in
+// Minecraft's style (the build itself is in shrine.ts, the block engine in blocks.ts). Around it:
+// a night sky with square stars and a pixel moon, will-o'-wisps drifting, a sea of clouds below,
+// cherry petals falling, and the little Wisp, who lives here and plays with the player.
 // Free roam swaps it all for a lit void, so every side of a skin can be seen up close.
 
 import {
@@ -15,6 +14,7 @@ import {
   DirectionalLight,
   DoubleSide,
   Fog,
+  FrontSide,
   Group,
   HemisphereLight,
   InstancedMesh,
@@ -34,9 +34,12 @@ import {
   type Texture,
 } from "three";
 import type { SkinViewer } from "skinview3d";
+import { meshBuild, type Layer, type Lighting } from "./blocks";
+import { makeBlockTextures } from "./blockTextures";
 import { WispGhost, type Playmate } from "./ghost";
 import { ParticleSystem } from "./particles";
-import { BLOCK, GROUND, World, at, blobShadow, blockMaterial, box, cross, cutoutMaterial, glowMaterial, halo, makeTextures, paint, seeded } from "./voxel";
+import { TURN, buildIslet, buildShrine } from "./shrine";
+import { BLOCK, GROUND, at, blobShadow, halo, paint, seeded } from "./voxel";
 
 export { BLOCK, GROUND };
 export type StageMode = "scene" | "void";
@@ -68,229 +71,15 @@ function noise(x: number, y: number, z: number, seed = 1): number {
   );
 }
 
-// ── The build ──
-
-/** The statue: where it stands and how big (in blocks). */
-const STATUE = { x: 0, z: -11, rx: 3.1, rz: 2.6, height: 7 };
-/** The ember sparkle at the statue's upper left, where it sits on the logo. */
-const SPARKLE = { x: -4.6, y: 6.6, z: -11 };
 /** How strongly the moon glows at night (the glow fades out with the island). */
 const MOON_GLOW = 0.5;
 
-/** Everything that isn't a full block: plants, chains, slabs, hanging lights. */
-interface Decor {
-  plants: { kind: "tallGrass" | "fern" | "moonBlossom" | "emberFlower"; x: number; y: number; z: number; turn: number }[];
-  vines: { x: number; y: number; z: number; length: number; turn: number }[];
-  chains: { x: number; y: number; z: number }[];
-  hanging: { x: number; y: number; z: number }[];
-  slabs: { x: number; y: number; z: number }[];
-}
-
-function buildHollow(world: World, decor: Decor) {
-  const random = seeded(2208);
-  const top = new Map<string, number>();
-  const surface = (x: number, z: number) => top.get(`${x},${z}`);
-
-  // The island: an organic oval, deepest under the middle, layered stone below.
-  for (let x = -10; x <= 10; x += 1) {
-    for (let z = -19; z <= 5; z += 1) {
-      const dx = x / 7.6;
-      const dz = (z + 7.5) / 10.2;
-      const edge = Math.hypot(dx, dz) + (noise(x * 0.3, 0, z * 0.3, 3) - 0.5) * 0.24;
-      if (edge > 1) continue;
-      const depth = Math.round((1 - edge) * 10 + noise(x * 0.4, 1, z * 0.4, 5) * 3) + 1;
-      // A gentle rise towards the back.
-      const height = z < -4 && edge > 0.5 ? Math.round(noise(x * 0.25, 2, z * 0.25, 7) * 1.1) : 0;
-      top.set(`${x},${z}`, height);
-      for (let y = -depth; y <= height; y += 1) {
-        const below = height - y;
-        let kind = "stone";
-        if (below === 0) kind = "grass";
-        else if (below <= 2) kind = "dirt";
-        else if (y < -6) kind = "deepslate";
-        else if (noise(x * 0.5, y * 0.5, z * 0.5, 11) > 0.62) kind = "andesite";
-        else if (y < -3 && noise(x * 0.6, y * 0.6, z * 0.6, 13) > 0.7) kind = "mossyCobble";
-        world.set(x, y, z, kind);
-      }
-      // Vines hanging from the underside's rim.
-      if (edge > 0.82 && random() < 0.35) decor.vines.push({ x, y: -depth, z, length: 1 + Math.floor(random() * 3), turn: Math.atan2(x, z + 7.5) });
-    }
-  }
-
-  // The horseshoe of stone round the statue: stratified, mossy on top, open towards the plaza.
-  for (let x = -10; x <= 10; x += 1) {
-    for (let z = -19; z <= 2; z += 1) {
-      const base = surface(x, z);
-      if (base === undefined) continue;
-      const rx = x - STATUE.x;
-      const rz = z - STATUE.z;
-      const r = Math.hypot(rx, rz);
-      const angle = Math.abs(Math.atan2(rx, rz));
-      if (angle < 0.95) continue;
-      const along = Math.min(1, (angle - 0.95) / 0.7);
-      const peak = (2.6 + noise(x * 0.3, 3, z * 0.3, 17) * 2.2) * (0.35 + 0.65 * along);
-      const thickness = 1.7 + noise(x * 0.4, 4, z * 0.4, 19) * 0.6;
-      const across = 1 - Math.abs(r - 7) / thickness;
-      if (across <= 0) continue;
-      const rise = Math.round(peak * Math.sqrt(across));
-      for (let y = base + 1; y <= base + rise; y += 1) {
-        const band = y + Math.round(noise(x * 0.3, y * 0.2, z * 0.3, 23) * 1.4);
-        const kind = y === base + rise ? (noise(x, y, z, 29) > 0.35 ? "moss" : "mossyCobble") : band <= 1 ? "deepslate" : band === 2 ? "stone" : band === 3 ? "andesite" : "stone";
-        world.set(x, y, z, kind);
-      }
-      if (rise > 0) top.set(`${x},${z}`, base + rise);
-    }
-  }
-
-  // The plaza the player stands on: moonstone in a ring of deepslate tiles.
-  for (let x = -3; x <= 3; x += 1) {
-    for (let z = -3; z <= 3; z += 1) {
-      const r = Math.hypot(x, z);
-      if (r <= 2.45) world.set(x, 0, z, "moonstone");
-      else if (r <= 3.2) world.set(x, 0, z, "deepslateTiles");
-    }
-  }
-  // A path of moonstone back to the statue, its edges going to moss.
-  for (let z = -4; z >= -7; z -= 1) {
-    for (const x of [-1, 0, 1]) {
-      if (surface(x, z) !== 0) continue;
-      world.set(x, 0, z, x === 0 || random() < 0.6 ? "moonstone" : "moss");
-    }
-  }
-
-  // A moon pool beside the path.
-  for (const [x, z] of [
-    [3, -5],
-    [4, -5],
-    [3, -6],
-    [4, -6],
-    [5, -6],
-    [4, -7],
-  ]) {
-    if (surface(x, z) !== 0) continue;
-    world.set(x, 0, z, "water");
-    world.set(x, -1, z, "mossyCobble");
-  }
-
-  // The statue: Wisp, carved from calcite. A dome, a body, a wavy hem of three tails.
-  const S = STATUE;
-  for (let y = 1; y <= S.height; y += 1) {
-    for (let x = Math.floor(S.x - S.rx - 1); x <= Math.ceil(S.x + S.rx + 1); x += 1) {
-      for (let z = Math.floor(S.z - S.rz - 1); z <= Math.ceil(S.z + S.rz + 1); z += 1) {
-        const lx = (x - S.x) / S.rx;
-        const lz = (z - S.z) / S.rz;
-        const flat = Math.hypot(lx, lz);
-        const domeFrom = S.height - S.rx * 0.95;
-        let inside: boolean;
-        if (y > domeFrom) {
-          const k = (y - domeFrom) / (S.height + 0.5 - domeFrom);
-          inside = flat <= Math.sqrt(Math.max(0, 1 - k * k)) * 1.02;
-        } else if (y <= 2) {
-          // The hem: three tails reaching the ground, gaps between them.
-          const around = Math.atan2(lx, lz);
-          const tail = 0.5 + 0.5 * Math.cos(around * 3);
-          inside = flat <= 1 && (y === 2 || tail > 0.45 || flat < 0.55);
-        } else inside = flat <= 1;
-        if (!inside) continue;
-        const front = z >= S.z + S.rz - 1.2;
-        // Eyes: two dark ovals on the face.
-        const eyeRow = y === S.height - 3 || y === S.height - 2;
-        const eye = front && eyeRow && (Math.abs(x - S.x - 1.3) < 0.8 || Math.abs(x - S.x + 1.3) < 0.8);
-        const mossy = y <= 2 && noise(x * 0.8, y, z * 0.8, 31) > 0.4;
-        const rough = noise(x * 0.7, y * 0.7, z * 0.7, 43) > 0.62;
-        world.set(x, y, z, eye ? "deepslate" : mossy ? "calciteMossy" : rough ? "calcite" : "calcitePolished");
-      }
-    }
-  }
-
-  // Trees: ember on the left, gold on the right, each hung with wisp lanterns.
-  const tree = (bx: number, bz: number, lean: number, palette: string[], height: number) => {
-    let x = bx;
-    const z = bz;
-    for (let y = 1; y <= height; y += 1) {
-      world.set(x, y, z, "log");
-      if (y === 1) world.set(x + Math.sign(lean), y, z, "log");
-      if (y === Math.floor(height / 2) + 1) x += Math.sign(lean);
-    }
-    const cx = x;
-    const cy = height + 1;
-    const cz = z;
-    // Two branches out to the sides.
-    for (const side of [-1, 1]) {
-      world.set(cx + side, cy - 1, cz, "log");
-      world.set(cx + side * 2, cy, cz + side, "log");
-    }
-    // The canopy: overlapping blobs, darker inside and below, brighter on top.
-    const blobs: [number, number, number, number][] = [
-      [cx, cy + 0.6, cz, 2.6],
-      [cx - 1.6, cy, cz + 0.6, 1.9],
-      [cx + 1.8, cy + 0.2, cz - 0.5, 2],
-      [cx + 0.4, cy + 1.8, cz - 0.6, 1.7],
-    ];
-    for (const [ox, oy, oz, radius] of blobs) {
-      for (let y = Math.floor(oy - radius); y <= Math.ceil(oy + radius); y += 1) {
-        for (let lx = Math.floor(ox - radius); lx <= Math.ceil(ox + radius); lx += 1) {
-          for (let lz = Math.floor(oz - radius); lz <= Math.ceil(oz + radius); lz += 1) {
-            const d = Math.hypot(lx - ox, (y - oy) * 1.25, lz - oz) + (noise(lx * 0.7, y * 0.7, lz * 0.7, 37) - 0.5) * 0.9;
-            if (d > radius) continue;
-            const shade = y - (oy - radius) + noise(lx, y, lz, 41) * 1.5;
-            world.fill(lx, y, lz, palette[Math.max(0, Math.min(palette.length - 1, Math.floor((shade / (radius * 2)) * palette.length)))]);
-          }
-        }
-      }
-    }
-    // Lanterns on chains under the canopy.
-    for (const [ox, oz] of [
-      [cx - 2, cz + 1],
-      [cx + 2, cz - 1],
-    ]) {
-      let y = cy + 3;
-      while (y > cy - 3 && !world.get(ox, y, oz)) y -= 1;
-      while (y > 2 && world.get(ox, y, oz)) y -= 1;
-      if (y <= 2) continue;
-      decor.chains.push({ x: ox, y, z: oz });
-      decor.hanging.push({ x: ox, y: y - 1, z: oz });
-    }
-  };
-  tree(-6, -6, -1, ["leavesCrimson", "leavesCrimson", "leavesEmber", "leavesEmber", "leavesGold"], 4);
-  tree(6, -7, 1, ["leavesEmber", "leavesGold", "leavesGold"], 3);
-
-  // Stone lanterns at the plaza's back corners: tiles, an ember light, a dark roof.
-  for (const side of [-1, 1]) {
-    const x = side * 3;
-    const z = -2;
-    world.set(x, 1, z, "deepslateTiles");
-    world.set(x, 2, z, "lantern");
-    decor.slabs.push({ x, y: 3, z });
-  }
-
-  // Plants on open grass.
-  for (const [key, height] of top) {
-    const [x, z] = key.split(",").map(Number);
-    if (world.get(x, height, z) !== "grass" || world.get(x, height + 1, z)) continue;
-    const roll = random();
-    const kind = roll < 0.3 ? "tallGrass" : roll < 0.4 ? "fern" : roll < 0.47 ? "moonBlossom" : roll < 0.51 ? "emberFlower" : null;
-    if (kind) decor.plants.push({ kind, x, y: height + 1, z, turn: random() * Math.PI });
-  }
-}
-
-/** A small floating islet far off: a tapered rock, grass on top, a tree or a tiny Wisp. */
-function buildIslet(world: World, ox: number, oy: number, oz: number, size: number, seed: number, statue: boolean) {
-  for (let x = -size; x <= size; x += 1) {
-    for (let z = -size; z <= size; z += 1) {
-      const edge = Math.hypot(x, z) / size + (noise(x * 0.5 + seed, 0, z * 0.5, seed) - 0.5) * 0.3;
-      if (edge > 1) continue;
-      const depth = Math.round((1 - edge) * size * 1.4) + 1;
-      for (let y = -depth; y <= 0; y += 1) world.set(ox + x, oy + y, oz + z, y === 0 ? "grass" : y > -2 ? "dirt" : y < -3 ? "deepslate" : "stone");
-    }
-  }
-  if (statue) {
-    for (let x = 0; x <= 1; x += 1) for (let z = 0; z <= 1; z += 1) for (let y = 1; y <= 2; y += 1) world.set(ox + x, oy + y, oz + z, "calcite");
-  } else {
-    for (let y = 1; y <= 3; y += 1) world.set(ox, oy + y, oz, "log");
-    for (let x = -1; x <= 1; x += 1) for (let z = -1; z <= 1; z += 1) for (let y = 3; y <= 4; y += 1) world.fill(ox + x, oy + y, oz + z, seed % 2 ? "leavesEmber" : "leavesCrimson");
-  }
-}
+/** Moonlight, lantern light and the dark between, baked into the build. */
+const LIGHT: Lighting = {
+  sky: [0.44, 0.48, 0.7],
+  warm: [1.6, 0.96, 0.5],
+  ambient: [0.05, 0.05, 0.085],
+};
 
 const SKY_VERTEX = /* glsl */ `varying vec3 vDir; void main() { vDir = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`;
 
@@ -298,6 +87,8 @@ const SKY_VERTEX = /* glsl */ `varying vec3 vDir; void main() { vDir = normalize
 export class StageScene {
   readonly root = new Group();
   private readonly island = new Group();
+  /** The build itself, turned so the first view sees it three-quarters on. */
+  private readonly turned = new Group();
   private readonly sky = new Group();
   private readonly materials: Material[] = [];
   private readonly textures: Texture[] = [];
@@ -305,7 +96,8 @@ export class StageScene {
   private readonly starMaterial: ShaderMaterial;
   private readonly moonMaterial: MeshBasicMaterial;
   private readonly floorMaterial: ShaderMaterial;
-  private readonly sparkle = new Group();
+  private readonly waterFlow: Texture;
+  private readonly water: Texture;
   private readonly wisps: { mesh: Mesh; seed: number; radius: number; height: number; speed: number }[] = [];
   private readonly clouds: InstancedMesh;
   private readonly leaves = new ParticleSystem("leaves");
@@ -325,121 +117,50 @@ export class StageScene {
   readonly effectLight = new PointLight("#ff6a3d", 0, 160, 2);
 
   constructor(private readonly viewer: SkinViewer) {
-    const t = makeTextures();
+    const t = makeBlockTextures();
     this.textures.push(...Object.values(t));
+    this.waterFlow = t.waterFlow;
+    this.water = t.water;
     const keep = <T extends Material>(material: T) => {
       this.materials.push(material);
       return material;
     };
-    const plain = (texture: Texture) => keep(blockMaterial(texture));
-    const grassSide = plain(t.grassSide);
-    const logSide = plain(t.logSide);
-    const logTop = plain(t.logTop);
-    const materials: Record<string, Material | Material[]> = {
-      grass: [grassSide, grassSide, plain(t.grassTop), plain(t.dirt), grassSide, grassSide],
-      dirt: plain(t.dirt),
-      moss: plain(t.moss),
-      stone: plain(t.stone),
-      andesite: plain(t.andesite),
-      deepslate: plain(t.deepslate),
-      deepslateTiles: plain(t.deepslateTiles),
-      mossyCobble: plain(t.mossyCobble),
-      calcite: plain(t.calcite),
-      calcitePolished: plain(t.calcitePolished),
-      calciteMossy: plain(t.calciteMossy),
-      moonstone: plain(t.moonstone),
-      log: [logSide, logSide, logTop, logTop, logSide, logSide],
-      leavesCrimson: keep(cutoutMaterial(t.leavesCrimson)),
-      leavesEmber: keep(cutoutMaterial(t.leavesEmber)),
-      leavesGold: keep(cutoutMaterial(t.leavesGold)),
-      lantern: keep(glowMaterial(t.lanternEmber, 1.25)),
-      water: keep(new MeshLambertMaterial({ map: t.water, transparent: true, opacity: 0.82 })),
+    // Every block material is unlit: the build's light is baked into its vertex colours, the way
+    // the game lights its world, so only the player and the ghost take the scene's lights.
+    const made = new Map<string, Material>();
+    const material = (layer: Layer, texture: string) => {
+      const key = `${layer}|${texture}`;
+      let found = made.get(key);
+      if (found) return found;
+      const map = t[texture];
+      if (layer === "glow") found = new MeshBasicMaterial({ map });
+      else if (layer === "water") found = new MeshBasicMaterial({ map, vertexColors: true, transparent: true, opacity: 0.84, depthWrite: false });
+      else found = new MeshBasicMaterial({ map, vertexColors: true, alphaTest: layer === "solid" ? 0 : 0.5, side: layer === "plant" ? DoubleSide : FrontSide });
+      made.set(key, keep(found));
+      return found;
     };
 
-    // ── The island, and three islets far off ──
-    const world = new World();
-    const decor: Decor = { plants: [], vines: [], chains: [], hanging: [], slabs: [] };
-    buildHollow(world, decor);
-    const far = new World();
-    buildIslet(far, -34, 2, -40, 4, 51, true);
-    buildIslet(far, 38, -3, -52, 5, 52, false);
-    buildIslet(far, 26, 6, -30, 3, 53, false);
-    const see = new Set(["leavesCrimson", "leavesEmber", "leavesGold", "water"]);
-    world.build(this.island, materials, { see });
-    far.build(this.island, materials, { see });
+    // ── The shrine, and three islets far off ──
+    const { build, glows } = buildShrine();
+    this.turned.rotation.y = TURN;
+    this.island.add(this.turned);
+    meshBuild(build, this.turned, material, LIGHT);
+    meshBuild(buildIslet(-36, 3, -44, 4, 51, "torii"), this.turned, material, LIGHT);
+    meshBuild(buildIslet(40, -3, -54, 5, 52, "tree"), this.turned, material, LIGHT);
+    meshBuild(buildIslet(27, 7, -32, 3, 53, "tree"), this.turned, material, LIGHT);
 
-    // ── Decor: plants, vines, chains, hanging lights, lantern roofs ──
-    const instanced = (geometry: BufferGeometry, material: Material, list: { x: number; y: number; z: number; turn?: number }[], offset: [number, number, number]) => {
-      if (list.length === 0) return;
-      const mesh = new InstancedMesh(geometry, material, list.length);
-      const matrix = new Matrix4();
-      list.forEach((item, index) => {
-        const [x, y, z] = at(item.x, item.y, item.z);
-        matrix.makeRotationY(item.turn ?? 0).setPosition(x + offset[0], y + offset[1], z + offset[2]);
-        mesh.setMatrixAt(index, matrix);
-      });
-      this.island.add(mesh);
-    };
-    const plantShape = cross(BLOCK);
-    for (const kind of ["tallGrass", "fern", "moonBlossom", "emberFlower"] as const) {
-      instanced(plantShape, keep(cutoutMaterial(t[kind])), decor.plants.filter((plant) => plant.kind === kind), [0, -BLOCK / 2, 0]);
+    // Soft light round everything that glows, in place of bloom.
+    for (const glow of glows) {
+      const [x, y, z] = at(glow.x, glow.y, glow.z);
+      this.turned.add(this.glow(glow.color, glow.size, 0.42, x, y, z));
     }
-    const vineMaterial = keep(cutoutMaterial(t.vines));
-    for (const length of [1, 2, 3]) {
-      const shape = new PlaneGeometry(BLOCK, BLOCK * length);
-      instanced(shape, vineMaterial, decor.vines.filter((vine) => vine.length === length), [0, -BLOCK / 2 - (BLOCK * length) / 2, 0]);
-    }
-    instanced(cross(4, BLOCK), keep(cutoutMaterial(t.chain)), decor.chains, [0, -BLOCK / 2, 0]);
-    instanced(box(BLOCK + 4, 6, BLOCK + 4), keep(blockMaterial(t.darkPlanks)), decor.slabs, [0, -BLOCK / 2 + 3, 0]);
-    // The hanging lights, each glowing. There are only a couple, so they're plain meshes: those
-    // share the glowing blocks' shader, where an instanced pair would need one of its own.
-    const lightShape = box(8, 9, 8);
-    const lightMaterial = keep(glowMaterial(t.wispLight, 1.15));
-    for (const light of decor.hanging) {
-      const [x, y, z] = at(light.x, light.y, light.z);
-      const lamp = new Mesh(lightShape, lightMaterial);
-      lamp.position.set(x, y + 3, z);
-      this.island.add(lamp, this.glow("#fff1dc", 54, 0.42, x, y + 3, z));
-    }
-
-    // ── The ember sparkle beside the statue: a four-point star of glowing blocks ──
-    const emberMaterial = keep(glowMaterial(t.ember, 1.15));
-    const cube = new BoxGeometry(BLOCK * 0.8, BLOCK * 0.8, BLOCK * 0.8);
-    const arms: [number, number][] = [
-      [0, 0],
-      [0, 1],
-      [0, 2],
-      [0, -1],
-      [0, -2],
-      [1, 0],
-      [2, 0],
-      [-1, 0],
-      [-2, 0],
-    ];
-    for (const [ax, ay] of arms) {
-      const piece = new Mesh(cube, emberMaterial);
-      const scale = ax === 0 && ay === 0 ? 1.35 : Math.abs(ax) === 2 || Math.abs(ay) === 2 ? 0.65 : 1;
-      piece.scale.setScalar(scale);
-      piece.position.set(ax * BLOCK * 0.8, ay * BLOCK * 0.8, 0);
-      this.sparkle.add(piece);
-    }
-    this.sparkle.add(this.glow("#ff5a4a", 150, 0.42));
-    const [sx, sy, sz] = at(SPARKLE.x, SPARKLE.y, SPARKLE.z);
-    this.sparkle.position.set(sx, sy, sz);
-    this.island.add(this.sparkle);
-    const sparkleLight = new PointLight("#ff5a4a", 0, 260, 2);
-    // Between the sparkle and the statue, so the statue's face catches its glow.
-    sparkleLight.position.set(sx - Math.sign(sx) * 20, sy - 10, sz + 30);
-    this.island.add(sparkleLight);
-    this.lights.push({ light: sparkleLight, scene: 2600, void: 0 });
-
-    // The stone lanterns cast a little warmth.
+    // The front lanterns light the player a little, warm from either side.
     for (const side of [-1, 1]) {
-      const glow = new PointLight("#ff8a5c", 0, 140, 2);
-      const [lx, ly, lz] = at(side * 3, 2, -2);
-      glow.position.set(lx, ly, lz + 10);
-      this.island.add(glow, this.glow("#ff8a5c", 78, 0.5, lx, ly, lz + 2));
-      this.lights.push({ light: glow, scene: 700, void: 0 });
+      const warm = new PointLight("#ffb070", 0, 200, 2);
+      const [lx, ly, lz] = at(side * 7, 3, -1);
+      warm.position.set(lx, ly, lz + 8);
+      this.turned.add(warm);
+      this.lights.push({ light: warm, scene: 900, void: 0 });
     }
 
     // ── Will-o'-wisps drifting over the island ──
@@ -451,7 +172,7 @@ export class StageScene {
       const ember = index % 4 === 3;
       const mesh = new Mesh(wispShape, ember ? emberGlow : wispGlow);
       mesh.add(this.glow(ember ? "#ff7a5c" : "#fff2dc", 30, 0.6));
-      this.wisps.push({ mesh, seed: drift() * 100, radius: 50 + drift() * 110, height: 10 + drift() * 70, speed: 0.08 + drift() * 0.12 });
+      this.wisps.push({ mesh, seed: drift() * 100, radius: 70 + drift() * 150, height: 30 + drift() * 110, speed: 0.06 + drift() * 0.1 });
       this.island.add(mesh);
     }
 
@@ -593,10 +314,15 @@ export class StageScene {
     moonlight.position.set(-160, 280, 200);
     moonlight.target.position.set(0, GROUND, -80);
     this.root.add(moonlight, moonlight.target);
-    this.lights.push({ light: moonlight, scene: 1.25, void: 0 });
+    this.lights.push({ light: moonlight, scene: 1.5, void: 0 });
     const night = new HemisphereLight("#7380c8", "#2c2430", 0);
     this.root.add(night);
-    this.lights.push({ light: night, scene: 1.0, void: 0 });
+    this.lights.push({ light: night, scene: 1.2, void: 0 });
+    // Lantern glow from the front, so a skin reads in its own colours at night.
+    const lanternFill = new DirectionalLight("#ffd2a6", 0);
+    lanternFill.position.set(70, 60, 200);
+    this.root.add(lanternFill);
+    this.lights.push({ light: lanternFill, scene: 0.5, void: 0 });
     const studio: [string, [number, number, number], number][] = [
       ["#fff4e6", [90, 120, 140], 1.6],
       ["#d6e4ff", [-140, 40, 90], 0.8],
@@ -615,7 +341,7 @@ export class StageScene {
     this.root.add(this.ghost.object, this.playerShadow, this.ghostShadow);
     keep(this.playerShadow.material as Material);
     keep(this.ghostShadow.material as Material);
-    this.leaves.attach(this.island);
+    this.leaves.attach(this.turned);
     this.motes.attach(this.island);
 
     this.fog = new Fog("#241a33", 500, 2100);
@@ -649,12 +375,13 @@ export class StageScene {
     this.starMaterial.uniforms.time.value = t;
     this.starMaterial.uniforms.ratio.value = this.viewer.renderer.getPixelRatio();
 
-    // The sparkle turns slowly and bobs; the wisps drift in loose loops; the clouds slide by.
-    this.sparkle.rotation.y = t * 0.6;
-    this.sparkle.position.y = at(0, SPARKLE.y, 0)[1] + Math.sin(t * 1.1) * 3;
+    // The waterfall pours, the pond ripples, the wisps drift in loose loops, the clouds slide by.
+    this.waterFlow.offset.y = (t * 1.6) % 1;
+    this.water.offset.set((t * 0.03) % 1, (t * 0.02) % 1);
     for (const wisp of this.wisps) {
       const a = t * wisp.speed + wisp.seed;
-      wisp.mesh.position.set(Math.sin(a) * wisp.radius, wisp.height + Math.sin(a * 2.3 + wisp.seed) * 12, -90 + Math.cos(a * 0.8) * wisp.radius * 0.7);
+      // Loops round the shrine and the trees, never through where the player stands.
+      wisp.mesh.position.set(Math.sin(a) * wisp.radius, wisp.height + Math.sin(a * 2.3 + wisp.seed) * 12, -300 + Math.cos(a * 0.8) * wisp.radius * 0.6);
       wisp.mesh.rotation.set(t * 0.7 + wisp.seed, t * 0.9, 0);
     }
     this.clouds.position.x = ((t * 3) % 48) - 24;

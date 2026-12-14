@@ -128,10 +128,10 @@ export function Popover({ open, anchorRef, placement, onClose, label, children, 
           style={{ position: "fixed", ...position, transformOrigin: ORIGIN[placement] }}
           initial={{ opacity: 0, scale: 0.95, x: fromSide ? -6 : 0, y: fromSide ? 0 : fromAbove ? 6 : -6 }}
           animate={{ opacity: 1, scale: 1, x: 0, y: 0 }}
-          exit={{ opacity: 0, scale: 0.97, transition: { duration: 0.12 } }}
+          exit={{ opacity: 0, scale: 0.96, x: fromSide ? -4 : 0, y: fromSide ? 0 : fromAbove ? 4 : -4, transition: { duration: 0.14, ease: [0.4, 0, 1, 1] } }}
           transition={{ type: "spring", stiffness: 560, damping: 36 }}
           className={cn(
-            "tail z-[70] rounded-[18px] bg-ink-700 p-1.5 shadow-[inset_0_1px_0_rgba(244,238,228,0.07)] [--tail:26px] [filter:drop-shadow(0_24px_40px_rgba(0,0,0,0.72))]",
+            "ui-popover tail z-[70] rounded-[18px] bg-ink-700 p-1.5 shadow-[inset_0_1px_0_rgba(244,238,228,0.07)] [--tail:26px] [filter:drop-shadow(0_24px_40px_rgba(0,0,0,0.72))]",
             className,
           )}
         >
@@ -169,12 +169,12 @@ export function MenuItem({
       aria-checked={checked}
       disabled={disabled}
       onClick={onSelect}
-      className="group flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left outline-none transition-colors enabled:hover:bg-cream/8 enabled:focus-visible:bg-cream/8 disabled:cursor-not-allowed"
+      className="ui-menu-item group flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left outline-none transition-colors enabled:hover:bg-cream/8 enabled:focus-visible:bg-cream/8 disabled:cursor-not-allowed"
     >
       {icon && <span className={cn("grid size-5 shrink-0 place-items-center text-cream-400", disabled && "opacity-50")}>{icon}</span>}
       <span className="flex min-w-0 flex-1 flex-col">
         <span className={cn("text-sm font-semibold", disabled && "text-mute")}>{label}</span>
-        {hint && <span className="text-xs leading-snug text-mute-2">{hint}</span>}
+        {hint && <span className="ui-menu-hint text-xs leading-snug text-mute-2">{hint}</span>}
       </span>
       {shortcut && <kbd className="shrink-0 font-sans text-xs font-semibold text-mute-2">{shortcut}</kbd>}
       {checked && <Sparkle className="size-3.5 shrink-0 text-ember" />}

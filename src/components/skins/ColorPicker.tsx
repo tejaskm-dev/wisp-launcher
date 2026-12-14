@@ -109,10 +109,10 @@ export function ColorPicker({ color, onChange }: { color: string; onChange: (hex
           }}
           spellCheck={false}
           aria-label="Colour as hex"
-          className="h-9 w-[92px] rounded-lg border border-cream/12 bg-ink-900/60 px-2 font-mono text-xs uppercase text-cream outline-none focus:border-cream/35"
+          className="ui-field h-9 w-[92px] rounded-lg border border-cream/12 bg-ink-900/60 px-2 font-mono text-xs uppercase text-cream outline-none focus:border-cream/35"
         />
         {(["R", "G", "B"] as const).map((label, index) => (
-          <label key={label} className="flex h-9 min-w-0 flex-1 items-center gap-1 rounded-lg border border-cream/12 bg-ink-900/60 px-2 focus-within:border-cream/35">
+          <label key={label} className="ui-field flex h-9 min-w-0 flex-1 items-center gap-1 rounded-lg border border-cream/12 bg-ink-900/60 px-2 focus-within:border-cream/35">
             <span className="text-[10px] font-bold text-mute-2">{label}</span>
             <input
               value={[r, g, b][index]}

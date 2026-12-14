@@ -84,7 +84,7 @@ function TextField({ label, value, onCommit, placeholder, mono = false }: { labe
         onKeyDown={(event) => event.key === "Enter" && (event.currentTarget as HTMLInputElement).blur()}
         placeholder={placeholder}
         spellCheck={false}
-        className={cn("h-10 rounded-xl border border-cream/12 bg-ink-900/50 px-3 text-sm outline-none focus:border-cream/35", mono && "font-mono text-[13px]")}
+        className={cn("ui-field h-10 rounded-xl border border-cream/12 bg-ink-900/50 px-3 text-sm outline-none focus:border-cream/35", mono && "font-mono text-[13px]")}
       />
     </label>
   );

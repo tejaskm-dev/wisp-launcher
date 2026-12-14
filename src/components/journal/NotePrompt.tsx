@@ -68,7 +68,7 @@ export function NotePrompt({ request, onDone }: { request: NoteRequest; onDone: 
         }}
         placeholder="Finish the bridge, then find the village…"
         aria-label="Note"
-        className="w-full resize-none rounded-xl border border-cream/12 bg-ink-900/60 px-3 py-2 font-serif text-[17px] italic leading-snug text-cream placeholder:text-mute-2 focus:border-cream/35 focus:outline-none"
+        className="w-full resize-none ui-field rounded-xl border border-cream/12 bg-ink-900/60 px-3 py-2 font-serif text-[17px] italic leading-snug text-cream placeholder:text-mute-2 focus:border-cream/35 focus:outline-none"
       />
       <div className="flex justify-end gap-2">
         <button type="button" onClick={onDone} className="h-8 rounded-full px-3 text-xs font-bold text-cream-300 transition-colors hover:bg-cream/8 hover:text-cream">
