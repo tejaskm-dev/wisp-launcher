@@ -227,7 +227,7 @@ export function JavaSection({ settings, update }: SectionProps) {
             {runtimes.data.map((runtime) => {
               const key = `${runtime.component}/${runtime.platform}`;
               return (
-                <li key={key} className="flex items-center gap-3 rounded-xl bg-ink-900/50 px-3.5 py-2.5">
+                <li key={key} className="ui-well flex items-center gap-3 rounded-xl bg-ink-900/50 px-3.5 py-2.5">
                   <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-cream/7 font-display text-sm font-bold">{runtime.major ?? "?"}</span>
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-sm font-semibold">
@@ -358,7 +358,7 @@ export function HooksSection({ settings, update }: SectionProps) {
       <Row label="After the game closes" description="Runs on its own; Wisp doesn't wait for it." stacked>
         <TextField label="Post-exit command" value={settings.hooks.postExit} onCommit={(value) => setHook("postExit", value)} placeholder="None" mono />
       </Row>
-      <div className="mt-3 rounded-xl bg-ink-900/50 p-3.5">
+      <div className="ui-well mt-3 rounded-xl bg-ink-900/50 p-3.5">
         <p className="text-xs font-semibold text-mute">Commands can use these variables:</p>
         <ul className="mt-2 flex flex-wrap gap-1.5">
           {HOOK_VARIABLES.map((variable) => (

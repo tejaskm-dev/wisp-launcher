@@ -1,0 +1,842 @@
+/*
+ * Native: chunky voxel blocks over a world picture. It wears Wisp's kit (kit.css, which applies because
+ * the root keeps data-look="modern"), and this sheet re-dresses it, under data-skin="native", in the
+ * button style you pick in Settings (data-material): eleven packs of the same pieces, cut from generated
+ * sheets into src/assets/native/<style>.
+ *
+ *   Block   what you act on first, and what's chosen: the style's own button, which brightens when
+ *           you point at it and presses in when you click.
+ *   Frame   the second choice, fields and what hangs over the page: the style's recessed frame.
+ *   Slate   panels and cards: dark see-through slate with chunky two-pixel edges, so the world shows.
+ *   Light   "on", focus and progress: the style's own glow (--n-lit), green for moss, cyan for
+ *           deepslate, and so on.
+ *
+ * Every rule starts :root[data-skin="native"][data-look], one attribute more than kit.css's
+ * :root[data-look="modern"], so it wins whatever the order. The pieces are named by CSS variables per
+ * style below, so the browser only ever loads the picked style's pictures.
+ *
+ * Guardrails (design/theme-prompts.md, section 3): no centred title logo, no column of grey buttons, no
+ * grey stone lettering; headings in Pixelify Sans, an open pixel font.
+ */
+
+/* ── The eleven button styles: their pieces and their light ── */
+
+:root[data-skin="native"][data-material="moss"] {
+  --n-btn: url("../../assets/native/moss/btn.webp");
+  --n-btn-hover: url("../../assets/native/moss/btn-hover.webp");
+  --n-btn-down: url("../../assets/native/moss/btn-down.webp");
+  --n-btn-off: url("../../assets/native/moss/btn-off.webp");
+  --n-block: url("../../assets/native/moss/block.webp");
+  --n-block-hover: url("../../assets/native/moss/block-hover.webp");
+  --n-block-down: url("../../assets/native/moss/block-down.webp");
+  --n-block-off: url("../../assets/native/moss/block-off.webp");
+  --n-check-off: url("../../assets/native/moss/check-off.webp");
+  --n-check-on: url("../../assets/native/moss/check-on.webp");
+  --n-panel: url("../../assets/native/moss/panel.webp");
+  --n-field: url("../../assets/native/moss/field.webp");
+  --n-tag: url("../../assets/native/moss/tag.webp");
+  --n-knob: url("../../assets/native/moss/knob.webp");
+  --n-handle: url("../../assets/native/moss/handle.webp");
+  --n-slot-off: url("../../assets/native/moss/slot-off.webp");
+  --n-slot-on: url("../../assets/native/moss/slot-on.webp");
+  --n-track: url("../../assets/native/moss/track.webp");
+  --n-track-on: url("../../assets/native/moss/track-on.webp");
+  --n-fill: url("../../assets/native/moss/fill.webp");
+  --n-lit: 108 191 74;
+  --n-on: #fbf8f2;
+  --n-on-shadow: 0 2px 0 rgb(0 0 0 / 0.5);
+}
+:root[data-skin="native"][data-material="oak"] {
+  --n-btn: url("../../assets/native/oak/btn.webp");
+  --n-btn-hover: url("../../assets/native/oak/btn-hover.webp");
+  --n-btn-down: url("../../assets/native/oak/btn-down.webp");
+  --n-btn-off: url("../../assets/native/oak/btn-off.webp");
+  --n-block: url("../../assets/native/oak/block.webp");
+  --n-block-hover: url("../../assets/native/oak/block-hover.webp");
+  --n-block-down: url("../../assets/native/oak/block-down.webp");
+  --n-block-off: url("../../assets/native/oak/block-off.webp");
+  --n-check-off: url("../../assets/native/oak/check-off.webp");
+  --n-check-on: url("../../assets/native/oak/check-on.webp");
+  --n-panel: url("../../assets/native/oak/panel.webp");
+  --n-field: url("../../assets/native/oak/field.webp");
+  --n-tag: url("../../assets/native/oak/tag.webp");
+  --n-knob: url("../../assets/native/oak/knob.webp");
+  --n-handle: url("../../assets/native/oak/handle.webp");
+  --n-slot-off: url("../../assets/native/oak/slot-off.webp");
+  --n-slot-on: url("../../assets/native/oak/slot-on.webp");
+  --n-track: url("../../assets/native/oak/track.webp");
+  --n-track-on: url("../../assets/native/oak/track-on.webp");
+  --n-fill: url("../../assets/native/oak/fill.webp");
+  --n-lit: 236 186 104;
+  --n-on: #fbf8f2;
+  --n-on-shadow: 0 2px 0 rgb(0 0 0 / 0.5);
+}
+:root[data-skin="native"][data-material="birch"] {
+  --n-btn: url("../../assets/native/birch/btn.webp");
+  --n-btn-hover: url("../../assets/native/birch/btn-hover.webp");
+  --n-btn-down: url("../../assets/native/birch/btn-down.webp");
+  --n-btn-off: url("../../assets/native/birch/btn-off.webp");
+  --n-block: url("../../assets/native/birch/block.webp");
+  --n-block-hover: url("../../assets/native/birch/block-hover.webp");
+  --n-block-down: url("../../assets/native/birch/block-down.webp");
+  --n-block-off: url("../../assets/native/birch/block-off.webp");
+  --n-check-off: url("../../assets/native/birch/check-off.webp");
+  --n-check-on: url("../../assets/native/birch/check-on.webp");
+  --n-panel: url("../../assets/native/birch/panel.webp");
+  --n-field: url("../../assets/native/birch/field.webp");
+  --n-tag: url("../../assets/native/birch/tag.webp");
+  --n-knob: url("../../assets/native/birch/knob.webp");
+  --n-handle: url("../../assets/native/birch/handle.webp");
+  --n-slot-off: url("../../assets/native/birch/slot-off.webp");
+  --n-slot-on: url("../../assets/native/birch/slot-on.webp");
+  --n-track: url("../../assets/native/birch/track.webp");
+  --n-track-on: url("../../assets/native/birch/track-on.webp");
+  --n-fill: url("../../assets/native/birch/fill.webp");
+  --n-lit: 236 210 124;
+  --n-on: #2a1d14;
+  --n-on-shadow: 0 1px 0 rgb(255 255 255 / 0.4);
+}
+:root[data-skin="native"][data-material="sakura"] {
+  --n-btn: url("../../assets/native/sakura/btn.webp");
+  --n-btn-hover: url("../../assets/native/sakura/btn-hover.webp");
+  --n-btn-down: url("../../assets/native/sakura/btn-down.webp");
+  --n-btn-off: url("../../assets/native/sakura/btn-off.webp");
+  --n-block: url("../../assets/native/sakura/block.webp");
+  --n-block-hover: url("../../assets/native/sakura/block-hover.webp");
+  --n-block-down: url("../../assets/native/sakura/block-down.webp");
+  --n-block-off: url("../../assets/native/sakura/block-off.webp");
+  --n-check-off: url("../../assets/native/sakura/check-off.webp");
+  --n-check-on: url("../../assets/native/sakura/check-on.webp");
+  --n-panel: url("../../assets/native/sakura/panel.webp");
+  --n-field: url("../../assets/native/sakura/field.webp");
+  --n-tag: url("../../assets/native/sakura/tag.webp");
+  --n-knob: url("../../assets/native/sakura/knob.webp");
+  --n-handle: url("../../assets/native/sakura/handle.webp");
+  --n-slot-off: url("../../assets/native/sakura/slot-off.webp");
+  --n-slot-on: url("../../assets/native/sakura/slot-on.webp");
+  --n-track: url("../../assets/native/sakura/track.webp");
+  --n-track-on: url("../../assets/native/sakura/track-on.webp");
+  --n-fill: url("../../assets/native/sakura/fill.webp");
+  --n-lit: 240 150 176;
+  --n-on: #2a1d14;
+  --n-on-shadow: 0 1px 0 rgb(255 255 255 / 0.4);
+}
+:root[data-skin="native"][data-material="sandstone"] {
+  --n-btn: url("../../assets/native/sandstone/btn.webp");
+  --n-btn-hover: url("../../assets/native/sandstone/btn-hover.webp");
+  --n-btn-down: url("../../assets/native/sandstone/btn-down.webp");
+  --n-btn-off: url("../../assets/native/sandstone/btn-off.webp");
+  --n-block: url("../../assets/native/sandstone/block.webp");
+  --n-block-hover: url("../../assets/native/sandstone/block-hover.webp");
+  --n-block-down: url("../../assets/native/sandstone/block-down.webp");
+  --n-block-off: url("../../assets/native/sandstone/block-off.webp");
+  --n-check-off: url("../../assets/native/sandstone/check-off.webp");
+  --n-check-on: url("../../assets/native/sandstone/check-on.webp");
+  --n-panel: url("../../assets/native/sandstone/panel.webp");
+  --n-field: url("../../assets/native/sandstone/field.webp");
+  --n-tag: url("../../assets/native/sandstone/tag.webp");
+  --n-knob: url("../../assets/native/sandstone/knob.webp");
+  --n-handle: url("../../assets/native/sandstone/handle.webp");
+  --n-slot-off: url("../../assets/native/sandstone/slot-off.webp");
+  --n-slot-on: url("../../assets/native/sandstone/slot-on.webp");
+  --n-track: url("../../assets/native/sandstone/track.webp");
+  --n-track-on: url("../../assets/native/sandstone/track-on.webp");
+  --n-fill: url("../../assets/native/sandstone/fill.webp");
+  --n-lit: 232 196 120;
+  --n-on: #2a1d14;
+  --n-on-shadow: 0 1px 0 rgb(255 255 255 / 0.4);
+}
+:root[data-skin="native"][data-material="snow"] {
+  --n-btn: url("../../assets/native/snow/btn.webp");
+  --n-btn-hover: url("../../assets/native/snow/btn-hover.webp");
+  --n-btn-down: url("../../assets/native/snow/btn-down.webp");
+  --n-btn-off: url("../../assets/native/snow/btn-off.webp");
+  --n-block: url("../../assets/native/snow/block.webp");
+  --n-block-hover: url("../../assets/native/snow/block-hover.webp");
+  --n-block-down: url("../../assets/native/snow/block-down.webp");
+  --n-block-off: url("../../assets/native/snow/block-off.webp");
+  --n-check-off: url("../../assets/native/snow/check-off.webp");
+  --n-check-on: url("../../assets/native/snow/check-on.webp");
+  --n-panel: url("../../assets/native/snow/panel.webp");
+  --n-field: url("../../assets/native/snow/field.webp");
+  --n-tag: url("../../assets/native/snow/tag.webp");
+  --n-knob: url("../../assets/native/snow/knob.webp");
+  --n-handle: url("../../assets/native/snow/handle.webp");
+  --n-slot-off: url("../../assets/native/snow/slot-off.webp");
+  --n-slot-on: url("../../assets/native/snow/slot-on.webp");
+  --n-track: url("../../assets/native/snow/track.webp");
+  --n-track-on: url("../../assets/native/snow/track-on.webp");
+  --n-fill: url("../../assets/native/snow/fill.webp");
+  --n-lit: 110 214 245;
+  --n-on: #2a1d14;
+  --n-on-shadow: 0 1px 0 rgb(255 255 255 / 0.4);
+}
+:root[data-skin="native"][data-material="copper"] {
+  --n-btn: url("../../assets/native/copper/btn.webp");
+  --n-btn-hover: url("../../assets/native/copper/btn-hover.webp");
+  --n-btn-down: url("../../assets/native/copper/btn-down.webp");
+  --n-btn-off: url("../../assets/native/copper/btn-off.webp");
+  --n-block: url("../../assets/native/copper/block.webp");
+  --n-block-hover: url("../../assets/native/copper/block-hover.webp");
+  --n-block-down: url("../../assets/native/copper/block-down.webp");
+  --n-block-off: url("../../assets/native/copper/block-off.webp");
+  --n-check-off: url("../../assets/native/copper/check-off.webp");
+  --n-check-on: url("../../assets/native/copper/check-on.webp");
+  --n-panel: url("../../assets/native/copper/panel.webp");
+  --n-field: url("../../assets/native/copper/field.webp");
+  --n-tag: url("../../assets/native/copper/tag.webp");
+  --n-knob: url("../../assets/native/copper/knob.webp");
+  --n-handle: url("../../assets/native/copper/handle.webp");
+  --n-slot-off: url("../../assets/native/copper/slot-off.webp");
+  --n-slot-on: url("../../assets/native/copper/slot-on.webp");
+  --n-track: url("../../assets/native/copper/track.webp");
+  --n-track-on: url("../../assets/native/copper/track-on.webp");
+  --n-fill: url("../../assets/native/copper/fill.webp");
+  --n-lit: 240 150 98;
+  --n-on: #fbf8f2;
+  --n-on-shadow: 0 2px 0 rgb(0 0 0 / 0.5);
+}
+:root[data-skin="native"][data-material="verdigris"] {
+  --n-btn: url("../../assets/native/verdigris/btn.webp");
+  --n-btn-hover: url("../../assets/native/verdigris/btn-hover.webp");
+  --n-btn-down: url("../../assets/native/verdigris/btn-down.webp");
+  --n-btn-off: url("../../assets/native/verdigris/btn-off.webp");
+  --n-block: url("../../assets/native/verdigris/block.webp");
+  --n-block-hover: url("../../assets/native/verdigris/block-hover.webp");
+  --n-block-down: url("../../assets/native/verdigris/block-down.webp");
+  --n-block-off: url("../../assets/native/verdigris/block-off.webp");
+  --n-check-off: url("../../assets/native/verdigris/check-off.webp");
+  --n-check-on: url("../../assets/native/verdigris/check-on.webp");
+  --n-panel: url("../../assets/native/verdigris/panel.webp");
+  --n-field: url("../../assets/native/verdigris/field.webp");
+  --n-tag: url("../../assets/native/verdigris/tag.webp");
+  --n-knob: url("../../assets/native/verdigris/knob.webp");
+  --n-handle: url("../../assets/native/verdigris/handle.webp");
+  --n-slot-off: url("../../assets/native/verdigris/slot-off.webp");
+  --n-slot-on: url("../../assets/native/verdigris/slot-on.webp");
+  --n-track: url("../../assets/native/verdigris/track.webp");
+  --n-track-on: url("../../assets/native/verdigris/track-on.webp");
+  --n-fill: url("../../assets/native/verdigris/fill.webp");
+  --n-lit: 64 214 182;
+  --n-on: #fbf8f2;
+  --n-on-shadow: 0 2px 0 rgb(0 0 0 / 0.5);
+}
+:root[data-skin="native"][data-material="amethyst"] {
+  --n-btn: url("../../assets/native/amethyst/btn.webp");
+  --n-btn-hover: url("../../assets/native/amethyst/btn-hover.webp");
+  --n-btn-down: url("../../assets/native/amethyst/btn-down.webp");
+  --n-btn-off: url("../../assets/native/amethyst/btn-off.webp");
+  --n-block: url("../../assets/native/amethyst/block.webp");
+  --n-block-hover: url("../../assets/native/amethyst/block-hover.webp");
+  --n-block-down: url("../../assets/native/amethyst/block-down.webp");
+  --n-block-off: url("../../assets/native/amethyst/block-off.webp");
+  --n-check-off: url("../../assets/native/amethyst/check-off.webp");
+  --n-check-on: url("../../assets/native/amethyst/check-on.webp");
+  --n-panel: url("../../assets/native/amethyst/panel.webp");
+  --n-field: url("../../assets/native/amethyst/field.webp");
+  --n-tag: url("../../assets/native/amethyst/tag.webp");
+  --n-knob: url("../../assets/native/amethyst/knob.webp");
+  --n-handle: url("../../assets/native/amethyst/handle.webp");
+  --n-slot-off: url("../../assets/native/amethyst/slot-off.webp");
+  --n-slot-on: url("../../assets/native/amethyst/slot-on.webp");
+  --n-track: url("../../assets/native/amethyst/track.webp");
+  --n-track-on: url("../../assets/native/amethyst/track-on.webp");
+  --n-fill: url("../../assets/native/amethyst/fill.webp");
+  --n-lit: 186 128 246;
+  --n-on: #fbf8f2;
+  --n-on-shadow: 0 2px 0 rgb(0 0 0 / 0.5);
+}
+:root[data-skin="native"][data-material="crimson"] {
+  --n-btn: url("../../assets/native/crimson/btn.webp");
+  --n-btn-hover: url("../../assets/native/crimson/btn-hover.webp");
+  --n-btn-down: url("../../assets/native/crimson/btn-down.webp");
+  --n-btn-off: url("../../assets/native/crimson/btn-off.webp");
+  --n-block: url("../../assets/native/crimson/block.webp");
+  --n-block-hover: url("../../assets/native/crimson/block-hover.webp");
+  --n-block-down: url("../../assets/native/crimson/block-down.webp");
+  --n-block-off: url("../../assets/native/crimson/block-off.webp");
+  --n-check-off: url("../../assets/native/crimson/check-off.webp");
+  --n-check-on: url("../../assets/native/crimson/check-on.webp");
+  --n-panel: url("../../assets/native/crimson/panel.webp");
+  --n-field: url("../../assets/native/crimson/field.webp");
+  --n-tag: url("../../assets/native/crimson/tag.webp");
+  --n-knob: url("../../assets/native/crimson/knob.webp");
+  --n-handle: url("../../assets/native/crimson/handle.webp");
+  --n-slot-off: url("../../assets/native/crimson/slot-off.webp");
+  --n-slot-on: url("../../assets/native/crimson/slot-on.webp");
+  --n-track: url("../../assets/native/crimson/track.webp");
+  --n-track-on: url("../../assets/native/crimson/track-on.webp");
+  --n-fill: url("../../assets/native/crimson/fill.webp");
+  --n-lit: 240 96 70;
+  --n-on: #fbf8f2;
+  --n-on-shadow: 0 2px 0 rgb(0 0 0 / 0.5);
+}
+:root[data-skin="native"][data-material="deepslate"] {
+  --n-btn: url("../../assets/native/deepslate/btn.webp");
+  --n-btn-hover: url("../../assets/native/deepslate/btn-hover.webp");
+  --n-btn-down: url("../../assets/native/deepslate/btn-down.webp");
+  --n-btn-off: url("../../assets/native/deepslate/btn-off.webp");
+  --n-block: url("../../assets/native/deepslate/block.webp");
+  --n-block-hover: url("../../assets/native/deepslate/block-hover.webp");
+  --n-block-down: url("../../assets/native/deepslate/block-down.webp");
+  --n-block-off: url("../../assets/native/deepslate/block-off.webp");
+  --n-check-off: url("../../assets/native/deepslate/check-off.webp");
+  --n-check-on: url("../../assets/native/deepslate/check-on.webp");
+  --n-panel: url("../../assets/native/deepslate/panel.webp");
+  --n-field: url("../../assets/native/deepslate/field.webp");
+  --n-tag: url("../../assets/native/deepslate/tag.webp");
+  --n-knob: url("../../assets/native/deepslate/knob.webp");
+  --n-handle: url("../../assets/native/deepslate/handle.webp");
+  --n-slot-off: url("../../assets/native/deepslate/slot-off.webp");
+  --n-slot-on: url("../../assets/native/deepslate/slot-on.webp");
+  --n-track: url("../../assets/native/deepslate/track.webp");
+  --n-track-on: url("../../assets/native/deepslate/track-on.webp");
+  --n-fill: url("../../assets/native/deepslate/fill.webp");
+  --n-lit: 98 210 236;
+  --n-on: #fbf8f2;
+  --n-on-shadow: 0 2px 0 rgb(0 0 0 / 0.5);
+}
+
+:root[data-skin="native"][data-look] {
+  /* Cool slate, a little see-through over the world; text in warm white. */
+  --color-ink-950: #0b0d10;
+  --color-ink-900: #111418;
+  --color-ink-850: rgb(20 23 28 / 0.9);
+  --color-ink-800: rgb(28 32 38 / 0.82);
+  --color-ink-750: rgb(36 41 48 / 0.86);
+  --color-ink-700: rgb(46 52 60 / 0.94);
+  --color-cream: #f7f4ee;
+  --color-cream-200: #ebe7df;
+  --color-cream-300: #dbd6cc;
+  --color-cream-400: #c4beb2;
+  --color-mute: #aba79e;
+  --color-mute-2: #8e8a81;
+  /* The warm accent becomes the style's own light. */
+  --color-amber: rgb(var(--n-lit));
+  --color-amber-soft: rgb(var(--n-lit) / 0.85);
+  --n-edge: rgb(255 255 255 / 0.13);
+  --n-slate: rgb(17 20 25 / 0.78);
+  --top-shade: 11 13 16;
+  scrollbar-color: rgb(247 244 238 / 0.2) transparent;
+}
+:root[data-skin="native"][data-look] ::selection {
+  background: rgb(var(--n-lit) / 0.35);
+}
+:root[data-skin="native"][data-look] :focus-visible {
+  outline-color: rgb(var(--n-lit) / 0.9);
+}
+:root[data-skin="native"][data-look] .ui-page-title {
+  text-shadow: 3px 3px 0 rgb(0 0 0 / 0.45);
+}
+
+/* ── The window (NativeWorld.tsx) ── */
+
+/* The world drifts from its left edge to its right and back, slowly enough to feel like looking round. */
+.native-drift {
+  min-width: 112%;
+  object-fit: cover;
+  animation: native-drift 80s ease-in-out infinite alternate;
+  will-change: transform;
+}
+@keyframes native-drift {
+  from {
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    transform: translate3d(calc(100vw - 100%), 0, 0);
+  }
+}
+[data-idle] .native-drift {
+  animation-play-state: paused;
+}
+@media (prefers-reduced-motion: reduce) {
+  .native-drift {
+    animation: none;
+    transform: translate3d(calc((100vw - 100%) / 2), 0, 0);
+  }
+}
+/* Behind Home, only a light vignette so the world reads; behind other pages, a shade so they do. */
+.native-shade {
+  background:
+    linear-gradient(to bottom, rgb(8 10 13 / 0.55), rgb(8 10 13 / 0.82) 40%, rgb(8 10 13 / 0.9)),
+    radial-gradient(ellipse at 50% 0%, transparent 40%, rgb(4 5 7 / 0.5));
+  transition: opacity 0.5s ease;
+}
+.native-shade[data-home] {
+  background:
+    linear-gradient(to bottom, rgb(8 10 13 / 0.45), rgb(8 10 13 / 0) 110px),
+    linear-gradient(to top, rgb(8 10 13 / 0.85), rgb(8 10 13 / 0.35) 22%, rgb(8 10 13 / 0) 45%),
+    linear-gradient(to right, rgb(8 10 13 / 0.5), rgb(8 10 13 / 0) 220px);
+}
+:root[data-skin="native"][data-look] .home-sheet {
+  background: linear-gradient(180deg, rgb(20 23 28 / 0.93), rgb(12 14 18 / 0.97) 220px);
+  border-radius: 0;
+  box-shadow:
+    inset 0 2px 0 var(--n-edge),
+    0 -30px 60px rgb(0 0 0 / 0.35);
+}
+
+/* ── The block column (BlockColumn.tsx) ── */
+
+.native-block {
+  border: 0 solid transparent;
+  border-image: var(--n-block) 18 fill / 7px stretch;
+  filter: drop-shadow(0 4px 0 rgb(0 0 0 / 0.35));
+  transition: filter 0.2s ease;
+}
+.native-block:hover,
+.native-block:focus-visible {
+  border-image-source: var(--n-block-hover);
+  filter: drop-shadow(0 4px 0 rgb(0 0 0 / 0.35)) brightness(1.06);
+}
+.native-block-down,
+.native-block-down:hover {
+  border-image-source: var(--n-block-down);
+  filter: drop-shadow(0 1px 0 rgb(0 0 0 / 0.35));
+}
+/* The ring of light round the pressed block, which slides to the page you open. */
+.native-ring {
+  box-shadow:
+    0 0 0 2px rgb(var(--n-lit) / 0.9),
+    0 0 14px 2px rgb(var(--n-lit) / 0.45);
+}
+
+/* ── Home: the bottom dock ── */
+
+/* The hero drops to the foot of the world as a dock: what you'll play on the left, Play on the right. */
+:root[data-skin="native"][data-look] .home-stage {
+  align-items: flex-end;
+  justify-content: center;
+  padding-bottom: 12px;
+}
+:root[data-skin="native"][data-look] .home-hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 28px;
+  align-items: center;
+  width: min(900px, 94%);
+  margin: 0;
+  padding: 20px 22px 20px 26px;
+  text-align: left;
+  position: relative;
+  background: rgb(14 16 20 / 0.8);
+  backdrop-filter: blur(6px);
+}
+:root[data-skin="native"][data-look] .home-hero::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border: 0 solid transparent;
+  border-image: var(--n-panel) 24 / 12px stretch;
+}
+:root[data-skin="native"][data-look] .home-hero > * {
+  grid-column: 1;
+  margin-inline: 0;
+  justify-self: start;
+}
+:root[data-skin="native"][data-look] .home-hero > :nth-child(3) {
+  grid-column: 2;
+  grid-row: 1 / span 3;
+  margin: 0;
+  align-self: center;
+}
+:root[data-skin="native"][data-look] .home-hero > :nth-child(4) {
+  justify-content: flex-start;
+  margin-top: 14px;
+}
+:root[data-skin="native"][data-look] .home-hero :is(h1, h2, p) {
+  margin-inline: 0;
+  text-align: left;
+}
+:root[data-skin="native"][data-look] .home-hero .justify-center {
+  justify-content: flex-start;
+}
+/* The headline's own padding would push it off the line the rest starts on. */
+:root[data-skin="native"][data-look] .home-hero h1 {
+  padding-inline: 0;
+}
+/* The eyebrow's lines frame it when centred; in the dock they'd point at nothing. */
+:root[data-skin="native"][data-look] .home-hero > :first-child p > span[aria-hidden="true"] {
+  display: none;
+}
+:root[data-skin="native"][data-look] .home-hero h1 {
+  font-size: clamp(34px, 4.2vw, 58px);
+}
+
+/* ── The Play button (ParchmentButton.tsx) ── */
+
+:root[data-skin="native"][data-look] .parchment-play {
+  border-image-source: var(--n-btn);
+  border-image-slice: 18 fill;
+  border-image-width: 12px;
+  color: var(--n-on);
+  text-shadow: var(--n-on-shadow);
+  filter: drop-shadow(0 6px 0 rgb(0 0 0 / 0.4));
+}
+:root[data-skin="native"][data-look] .parchment-play:hover {
+  border-image-source: var(--n-btn-hover);
+}
+:root[data-skin="native"][data-look] .parchment-play:active {
+  border-image-source: var(--n-btn-down);
+  filter: drop-shadow(0 2px 0 rgb(0 0 0 / 0.4));
+}
+:root[data-skin="native"][data-look] .parchment-play[aria-disabled="true"] {
+  border-image-source: var(--n-btn-off);
+}
+:root[data-skin="native"][data-look] .parchment-play svg.lucide-play {
+  color: transparent;
+  background: var(--px-play) center / contain no-repeat;
+  filter: drop-shadow(0 2px 0 rgb(0 0 0 / 0.35));
+}
+:root[data-skin="native"][data-look] .parchment-play > span:first-child {
+  background: radial-gradient(closest-side, rgb(var(--n-lit) / 0.4), rgb(var(--n-lit) / 0));
+}
+:root[data-skin="native"][data-look] .parchment-moss {
+  display: none;
+}
+
+/* ── Slate: panels, cards and empty states ── */
+
+:root[data-skin="native"][data-look] :is(.wisp-surface, .ui-panel, .wisp-card, .ui-card, .ui-empty) {
+  background:
+    radial-gradient(260px circle at var(--mx, -999px) var(--my, -999px), rgb(var(--n-lit) / 0.06), transparent 70%),
+    var(--n-slate);
+  box-shadow: 0 24px 48px -32px rgb(0 0 0 / 0.9);
+}
+/* Panels and the empty page: the style's thick frame round the slate. */
+:root[data-skin="native"][data-look] :is(.wisp-surface, .ui-panel, .ui-empty)::before {
+  border-image: var(--n-panel) 24 / 11px stretch;
+}
+:root[data-skin="native"][data-look] :is(.wisp-surface, .ui-panel, .ui-empty)::after {
+  background: none;
+}
+/* Cards: a chunky two-pixel bevel, lit in the style's light when you point at one or pick it. */
+:root[data-skin="native"][data-look] :is(.wisp-card, .ui-card)::before {
+  border: 2px solid var(--n-edge);
+  border-image: none;
+  box-shadow:
+    inset 2px 2px 0 rgb(255 255 255 / 0.05),
+    inset -2px -2px 0 rgb(0 0 0 / 0.3);
+}
+:root[data-skin="native"][data-look] :is(.wisp-card, .ui-card):is(:hover, :focus-within) {
+  background:
+    radial-gradient(260px circle at var(--mx, -999px) var(--my, -999px), rgb(var(--n-lit) / 0.09), transparent 70%),
+    rgb(26 30 37 / 0.86);
+  box-shadow: 0 6px 0 rgb(0 0 0 / 0.35);
+}
+:root[data-skin="native"][data-look] :is(.wisp-card, .ui-card):is(:hover, :focus-within, [aria-pressed="true"])::before {
+  border-color: rgb(var(--n-lit) / 0.85);
+  border-image: none;
+  filter: drop-shadow(0 0 6px rgb(var(--n-lit) / 0.35));
+}
+:root[data-skin="native"][data-look] .ui-empty {
+  background: radial-gradient(ellipse at 50% 0%, rgb(var(--n-lit) / 0.08), transparent 65%), var(--n-slate);
+}
+:root[data-skin="native"][data-look] .ui-stage::before {
+  border-image: var(--n-panel) 24 / 12px stretch;
+}
+:root[data-skin="native"][data-look] .ui-stage::after {
+  background: none;
+}
+:root[data-skin="native"][data-look] .ui-panel-icon {
+  border-image: var(--n-block) 18 fill / 6px stretch;
+  background: none;
+  color: var(--n-on);
+}
+:root[data-skin="native"][data-look] .ui-subnav-item[aria-current="page"] {
+  border-image: var(--n-btn) 18 fill / 7px stretch;
+  color: var(--n-on);
+  text-shadow: var(--n-on-shadow);
+  filter: drop-shadow(0 3px 0 rgb(0 0 0 / 0.35));
+}
+
+/* ── Block: primary buttons and every "chosen" mark ── */
+
+:root[data-skin="native"][data-look] :is(.ui-btn-primary, .ui-seg-on, .ui-chip-on, .ui-tab-pill, .ui-menu-item[aria-checked="true"], .ui-tooltip, :is(button, a).bg-cream, span.tail.bg-cream) {
+  border-image: var(--n-btn) 18 fill / 7px stretch;
+  color: var(--n-on);
+  text-shadow: var(--n-on-shadow);
+}
+:root[data-skin="native"][data-look] .ui-btn-primary {
+  border-image-width: 8px;
+  filter: drop-shadow(0 4px 0 rgb(0 0 0 / 0.38));
+}
+:root[data-skin="native"][data-look] .ui-btn-primary:enabled:hover {
+  border-image-source: var(--n-btn-hover);
+  filter: drop-shadow(0 5px 0 rgb(0 0 0 / 0.38)) drop-shadow(0 0 12px rgb(var(--n-lit) / 0.25));
+}
+:root[data-skin="native"][data-look] .ui-btn-primary:enabled:active {
+  border-image-source: var(--n-btn-down);
+  filter: drop-shadow(0 1px 0 rgb(0 0 0 / 0.38));
+}
+:root[data-skin="native"][data-look] .ui-btn-primary:disabled {
+  border-image-source: var(--n-btn-off);
+}
+:root[data-skin="native"][data-look] :is(.ui-menu-item[aria-checked="true"] .ui-menu-hint, .ui-tooltip kbd) {
+  color: inherit;
+  opacity: 0.7;
+}
+:root[data-skin="native"][data-look] .ui-menu-item {
+  border-radius: 0;
+}
+
+/* ── Frame: secondary buttons ── */
+
+:root[data-skin="native"][data-look] .ui-btn-secondary {
+  border-image: var(--n-field) 20 fill / 8px stretch;
+  color: var(--color-cream);
+  filter: drop-shadow(0 3px 0 rgb(0 0 0 / 0.3));
+}
+:root[data-skin="native"][data-look] .ui-btn-secondary:enabled:hover {
+  filter: brightness(1.15) drop-shadow(0 4px 0 rgb(0 0 0 / 0.3));
+}
+
+/* ── Chips and choice tracks: slate with chunky edges ── */
+
+:root[data-skin="native"][data-look] .ui-chip {
+  border-radius: 0;
+  border-width: 2px;
+  background-color: rgb(12 14 18 / 0.6);
+  border-color: var(--n-edge);
+}
+:root[data-skin="native"][data-look] .ui-chip:hover {
+  background-color: rgb(30 34 41 / 0.8);
+  border-color: rgb(var(--n-lit) / 0.6);
+}
+:root[data-skin="native"][data-look] :is(.ui-seg, .ui-tabs) {
+  border-radius: 0;
+  background-color: rgb(0 0 0 / 0.35);
+  border-color: var(--n-edge);
+}
+:root[data-skin="native"][data-look] :is(.ui-seg, .ui-tabs, .ui-seg-on, .ui-tab-pill, .ui-tabs button, .ui-seg button) {
+  border-radius: 0;
+}
+
+/* ── Frame: popovers, menus, dialogs, notes ── */
+
+:root[data-skin="native"][data-look] :is(.ui-popover, .ui-dialog, .ui-toast) {
+  border-image: var(--n-panel) 24 fill / 12px stretch;
+}
+:root[data-skin="native"][data-look] :is(.ui-rod-top, .ui-rod-bottom, .ui-rod-pin) {
+  display: none;
+}
+:root[data-skin="native"][data-look] .ui-dialog-backdrop {
+  background: radial-gradient(ellipse at 50% 40%, rgb(8 10 13 / 0.6), rgb(4 5 7 / 0.86));
+}
+
+/* ── Light: toggles, sliders, progress ── */
+
+:root[data-skin="native"][data-look] .ui-toggle {
+  border-image: var(--n-slot-off) 22 fill / 13px stretch;
+}
+:root[data-skin="native"][data-look] .ui-toggle[aria-checked="true"] {
+  border-image-source: var(--n-slot-on);
+}
+:root[data-skin="native"][data-look] .toggle-slot-glow {
+  background: radial-gradient(ellipse 60% 90% at 68% 50%, rgb(var(--n-lit) / 0.5), rgb(var(--n-lit) / 0.15) 70%, transparent);
+}
+/* The knob is the style's own small block, drawn over the toggle's two lantern pictures. */
+:root[data-skin="native"][data-look] .toggle-knob {
+  left: 4px;
+  top: 4px;
+  width: 22px;
+  height: 22px;
+  background: var(--n-knob) center / 100% 100% no-repeat;
+  filter: drop-shadow(0 2px 0 rgb(0 0 0 / 0.35));
+}
+:root[data-skin="native"][data-look] .toggle-knob img {
+  object-position: -999px 0;
+  filter: none;
+}
+:root[data-skin="native"][data-look] .wisp-range {
+  background:
+    var(--n-track-on) left center / var(--fill, 0%) 12px no-repeat,
+    var(--n-track) left center / 100% 12px no-repeat;
+}
+:root[data-skin="native"][data-look] .wisp-range::-webkit-slider-thumb {
+  width: 14px;
+  height: 22px;
+  background: var(--n-handle) center / 100% 100% no-repeat;
+  filter: drop-shadow(0 2px 0 rgb(0 0 0 / 0.45));
+}
+:root[data-skin="native"][data-look] .wisp-range::-moz-range-thumb {
+  width: 14px;
+  height: 22px;
+  background: var(--n-handle) center / 100% 100% no-repeat;
+  filter: drop-shadow(0 2px 0 rgb(0 0 0 / 0.45));
+}
+:root[data-skin="native"][data-look] .wisp-range:active::-webkit-slider-thumb {
+  transform: scale(1.1);
+}
+:root[data-skin="native"][data-look] .ui-progress {
+  border-radius: 0;
+  background: rgb(0 0 0 / 0.5);
+  box-shadow: inset 0 0 0 1px var(--n-edge);
+}
+:root[data-skin="native"][data-look] .ui-progress-fill.bg-cream {
+  border-radius: 0;
+  background: var(--n-fill) left center / auto 100% repeat-x;
+  box-shadow: 0 0 10px rgb(var(--n-lit) / 0.45);
+}
+:root[data-skin="native"][data-look] .press-ring {
+  box-shadow:
+    0 0 0 2px rgb(var(--n-lit) / 0.6),
+    0 0 18px rgb(var(--n-lit) / 0.3);
+}
+
+/* ── Fields, wells and rows ── */
+
+:root[data-skin="native"][data-look] :is(.ui-field, .ui-select) {
+  border-image: var(--n-field) 20 fill / 8px stretch;
+}
+:root[data-skin="native"][data-look] :is(.ui-field:focus, .ui-field:focus-within, .ui-select[aria-expanded="true"]) {
+  border-image-source: var(--n-field);
+  filter: drop-shadow(0 0 6px rgb(var(--n-lit) / 0.45));
+}
+/* Wells and rows: recessed slate, shaded like a hole cut one pixel deep. */
+:root[data-skin="native"][data-look] :is(.ui-well, .ui-row) {
+  border: 0;
+  border-image: none;
+  background: rgb(0 0 0 / 0.3);
+  box-shadow:
+    inset 2px 2px 0 rgb(0 0 0 / 0.35),
+    inset -2px -2px 0 rgb(255 255 255 / 0.06);
+}
+:root[data-skin="native"][data-look] :is(.ui-row:enabled:hover, a.ui-row:hover) {
+  filter: none;
+  background: rgb(var(--n-lit) / 0.09);
+}
+:root[data-skin="native"][data-look] .ui-note {
+  border: 0;
+  border-image: none;
+  background: linear-gradient(90deg, rgb(var(--n-lit) / 0.14), rgb(0 0 0 / 0.3) 60%);
+  box-shadow:
+    inset 3px 0 0 rgb(var(--n-lit) / 0.8),
+    inset -2px -2px 0 rgb(255 255 255 / 0.05);
+}
+:root[data-skin="native"][data-look] .ui-divider {
+  box-shadow:
+    inset 0 1px 0 rgb(0 0 0 / 0.5),
+    inset 0 -1px 0 rgb(255 255 255 / 0.07);
+}
+:root[data-skin="native"][data-look] .ui-divider-b {
+  box-shadow: 0 1px 0 rgb(255 255 255 / 0.06);
+}
+:root[data-skin="native"][data-look] input[type="checkbox"] {
+  background-image: var(--n-check-off);
+}
+:root[data-skin="native"][data-look] input[type="checkbox"]:checked {
+  background-image: var(--n-check-on);
+}
+:root[data-skin="native"][data-look] kbd {
+  border-image: var(--n-tag) 18 fill / 4px stretch;
+  color: var(--n-on);
+}
+
+/* ── Smaller pieces ── */
+
+:root[data-skin="native"][data-look] .ui-count {
+  border-image: var(--n-tag) 18 fill / 5px stretch;
+  color: var(--n-on);
+}
+/* A section heading's cord is a strip of the style's progress fill; its knot, the small tag block. */
+:root[data-skin="native"][data-look] .ui-rope {
+  height: 6px;
+  background: var(--n-fill) left center / auto 100% repeat-x;
+  opacity: 0.85;
+}
+:root[data-skin="native"][data-look] .ui-knot {
+  object-position: -999px 0;
+  background: var(--n-tag) center / contain no-repeat;
+}
+
+/* ── Descriptions (mods, packs, changelogs) ── */
+
+:root[data-skin="native"][data-look] .prose-wisp {
+  --prose-accent: rgb(var(--n-lit));
+  --prose-link-line: rgb(var(--n-lit) / 0.5);
+  --prose-line: rgb(255 255 255 / 0.12);
+  --prose-card: rgb(0 0 0 / 0.28);
+  --prose-card-line: var(--n-edge);
+  --prose-card-line-hover: rgb(var(--n-lit) / 0.6);
+  --prose-radius: 0px;
+  --prose-q: var(--n-on);
+  --prose-q-bg: rgb(var(--n-lit) / 0.85);
+  --prose-a: rgb(var(--n-lit));
+  --prose-a-bg: rgb(var(--n-lit) / 0.14);
+}
+:root[data-skin="native"][data-look] .prose-wisp hr {
+  height: 6px;
+  border: 0;
+  background: var(--n-fill) left center / auto 100% repeat-x;
+  opacity: 0.6;
+}
+:root[data-skin="native"][data-look] .prose-wisp :is([data-wisp="faq"], details) {
+  border: 2px solid var(--prose-card-line);
+  border-image: none;
+  border-radius: 0;
+  box-shadow:
+    inset 2px 2px 0 rgb(255 255 255 / 0.04),
+    inset -2px -2px 0 rgb(0 0 0 / 0.3);
+}
+:root[data-skin="native"][data-look] .prose-wisp :is([data-wisp="faq"], details):hover {
+  border-color: var(--prose-card-line-hover);
+}
+/* The question is stamped on the style's own tag block; the answer is lit. */
+:root[data-skin="native"][data-look] .prose-wisp [data-wisp="qa-tag"] {
+  border-image: var(--n-tag) 18 fill / 5px stretch;
+  color: var(--n-on);
+  text-shadow: var(--n-on-shadow);
+}
+:root[data-skin="native"][data-look] .prose-wisp [data-wisp="a"] > [data-wisp="qa-tag"] {
+  border-image: none;
+  background: rgb(var(--n-lit) / 0.18);
+  box-shadow: inset 0 0 0 2px rgb(var(--n-lit) / 0.6);
+  color: rgb(var(--n-lit));
+  text-shadow: none;
+}
+:root[data-skin="native"][data-look] .prose-wisp summary::before {
+  filter: grayscale(1) brightness(1.6);
+}
+:root[data-skin="native"][data-look] .prose-wisp :is(blockquote:not([data-wisp="faq"]), pre, [data-wisp="table"]) {
+  border: 0;
+  border-image: none;
+  border-radius: 0;
+  background: rgb(0 0 0 / 0.3);
+  box-shadow:
+    inset 2px 2px 0 rgb(0 0 0 / 0.35),
+    inset -2px -2px 0 rgb(255 255 255 / 0.05);
+}
+:root[data-skin="native"][data-look] .prose-wisp blockquote:not([data-wisp="faq"]) {
+  box-shadow:
+    inset 3px 0 0 rgb(var(--n-lit) / 0.75),
+    inset -2px -2px 0 rgb(255 255 255 / 0.05);
+}
+:root[data-skin="native"][data-look] .prose-wisp [data-wisp="callout"] {
+  background: linear-gradient(90deg, color-mix(in srgb, var(--callout) 16%, transparent), rgb(0 0 0 / 0.3) 60%);
+}
+:root[data-skin="native"][data-look] .prose-wisp code {
+  color: rgb(var(--n-lit));
+}
+:root[data-skin="native"][data-look] .prose-wisp th {
+  background: rgb(var(--n-lit) / 0.08);
+}
+
+/* ── Settings: the button style and world pickers (NativePickers.tsx) ── */
+
+.native-pick {
+  background: rgb(0 0 0 / 0.25);
+  box-shadow:
+    inset 2px 2px 0 rgb(0 0 0 / 0.3),
+    inset -2px -2px 0 rgb(255 255 255 / 0.05);
+}
+.native-pick:hover {
+  background: rgb(255 255 255 / 0.05);
+}
+.native-pick[aria-checked="true"] {
+  background: rgb(var(--n-lit) / 0.12);
+  box-shadow:
+    0 0 0 2px rgb(var(--n-lit) / 0.9),
+    0 0 14px rgb(var(--n-lit) / 0.3);
+}

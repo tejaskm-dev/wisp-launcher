@@ -183,6 +183,12 @@ pub struct Synced {
     pub removed: Vec<String>,
 }
 
+/// The mods Wisp copied into the server from its instance (paths like "mods/x.jar"): the rest of
+/// its mods folder is the server's own.
+pub fn copied_mods(server_dir: &Path) -> HashSet<String> {
+    std::fs::read(server_dir.join(COPIED)).ok().and_then(|bytes| serde_json::from_slice::<HashMap<String, String>>(&bytes).ok()).map(|copied| copied.into_keys().collect()).unwrap_or_default()
+}
+
 /// Brings a server's mods in line with the instance people play it with: copies in the instance's
 /// mods except those that only run in the game, and takes out ones the instance dropped (only
 /// those Wisp copied in before; a jar put in the server's mods folder by hand stays).

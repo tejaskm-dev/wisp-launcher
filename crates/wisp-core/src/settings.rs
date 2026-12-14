@@ -48,6 +48,49 @@ pub enum Motion {
     Full,
 }
 
+/// Which interface Wisp wears. Classic is the dashboard; Modern ("Wisp" in the app) puts the world
+/// you're about to play front and centre over a living scene; Azure is the same shrine in cold
+/// moonlight; Native is chunky voxel materials over a wide world picture.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Look {
+    #[default]
+    Classic,
+    Modern,
+    Azure,
+    Native,
+}
+
+/// The Native look's button style: the material its buttons, panels and fields are made of.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Material {
+    #[default]
+    Moss,
+    Oak,
+    Birch,
+    Sakura,
+    Sandstone,
+    Snow,
+    Copper,
+    Verdigris,
+    Amethyst,
+    Crimson,
+    Deepslate,
+}
+
+/// The wide world picture behind the Native look.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum NativeView {
+    #[default]
+    River,
+    Birch,
+    Mesa,
+    Snow,
+    Coast,
+}
+
 /// Which parts of the home page show.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -186,6 +229,11 @@ pub struct Settings {
     pub start_page: StartPage,
     pub while_playing: WhilePlaying,
     pub motion: Motion,
+    pub look: Look,
+    /// The Native look's button style.
+    pub material: Material,
+    /// The Native look's background picture.
+    pub native_view: NativeView,
     pub home: HomeSections,
     /// Memory given to the game, in megabytes.
     pub memory_mb: u32,
@@ -206,6 +254,7 @@ pub struct Settings {
     pub curseforge_api_key: String,
     pub sync: SyncPrefs,
     pub journal: JournalPrefs,
+    pub notifications: crate::notifications::NotificationPrefs,
 }
 
 impl Default for Settings {
@@ -216,6 +265,9 @@ impl Default for Settings {
             start_page: StartPage::Home,
             while_playing: WhilePlaying::Hide,
             motion: Motion::System,
+            look: Look::Classic,
+            material: Material::Moss,
+            native_view: NativeView::River,
             home: HomeSections::default(),
             memory_mb: 4096,
             game_window: GameWindow::default(),
@@ -229,6 +281,7 @@ impl Default for Settings {
             curseforge_api_key: String::new(),
             sync: SyncPrefs::default(),
             journal: JournalPrefs::default(),
+            notifications: crate::notifications::NotificationPrefs::default(),
         }
     }
 }
@@ -356,7 +409,12 @@ mod tests {
         );
         let partial: Settings = serde_json::from_str(r#"{ "intro": "off" }"#).unwrap();
         assert_eq!(partial.intro, IntroMode::Off);
+        assert_eq!(partial.look, Look::Classic);
         assert_eq!(partial.memory_mb, 4096);
+        let modern: Settings = serde_json::from_str(r#"{ "look": "modern" }"#).unwrap();
+        assert_eq!(modern.look, Look::Modern);
+        let native: Settings = serde_json::from_str(r#"{ "look": "native", "material": "deepslate" }"#).unwrap();
+        assert_eq!((native.look, native.material, native.native_view), (Look::Native, Material::Deepslate, NativeView::River));
         assert!(partial.home.news);
     }
 

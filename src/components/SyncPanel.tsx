@@ -67,7 +67,7 @@ export function SyncPanel({ home, onOpen }: SyncPanelProps) {
           <Icon size={22} strokeWidth={1.8} aria-hidden="true" />
         </span>
         <div className="min-w-0">
-          <h2 id="sync-title" className="font-display text-[19px] font-bold">
+          <h2 id="sync-title" className="ui-panel-title font-display text-[19px] font-bold">
             Cloud sync
           </h2>
           {sync === null ? (
@@ -96,7 +96,7 @@ export function SyncPanel({ home, onOpen }: SyncPanelProps) {
           </p>
           <ThisDevice device={home.device} />
           {!on && joinable && (
-            <div className="flex flex-col gap-2.5 rounded-[14px] border border-ember/25 bg-ember/[0.06] p-3">
+            <div className="ui-note flex flex-col gap-2.5 rounded-[14px] border border-ember/25 bg-ember/[0.06] p-3">
               <p className="text-[13px] leading-relaxed text-cream-300">
                 <span className="font-bold text-cream">{other}</span> already syncs through {joinable.label}
                 {joinable.existing && joinable.existing.worlds + joinable.existing.instances > 0
@@ -117,7 +117,7 @@ export function SyncPanel({ home, onOpen }: SyncPanelProps) {
           <button
             type="button"
             onClick={onOpen}
-            className="group flex w-full items-center gap-3 rounded-[14px] border border-cream/7 px-3 py-2.5 text-left transition-colors duration-200 hover:border-cream/18 hover:bg-cream/4"
+            className="ui-row group flex w-full items-center gap-3 rounded-[14px] border border-cream/7 px-3 py-2.5 text-left transition-colors duration-200 hover:border-cream/18 hover:bg-cream/4"
           >
             <span className="flex min-w-0 flex-1 flex-col">
               <span className="text-sm font-bold">{on ? (on.conflicts > 0 ? "Choose which copies to keep" : "See what's synced") : "Set up sync"}</span>
@@ -134,7 +134,7 @@ export function SyncPanel({ home, onOpen }: SyncPanelProps) {
 function ThisDevice({ device }: { device: DeviceInfo }) {
   const Icon = device.os === "macOS" ? Laptop : Monitor;
   return (
-    <div className="flex items-center gap-3 rounded-[14px] bg-cream/4 px-3 py-2.5">
+    <div className="ui-well flex items-center gap-3 rounded-[14px] bg-cream/4 px-3 py-2.5">
       <Icon size={20} strokeWidth={1.7} className="shrink-0 text-cream-400" aria-hidden="true" />
       <span className="flex min-w-0 flex-1 flex-col">
         <span className="truncate text-sm font-bold">{device.name}</span>

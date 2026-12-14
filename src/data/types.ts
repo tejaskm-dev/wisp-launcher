@@ -329,17 +329,53 @@ export interface SocialProfile {
   face: string | null;
 }
 
+/** How someone wants to come across, whatever they're doing. */
+export type Availability = "online" | "away" | "busy" | "invisible";
+
 export interface Friend {
-  /** Their friend code (npub…). */
+  /** Their friend key (npub…), what everything is sent to. */
   code: string;
   profile: SocialProfile;
   since: number;
   lastSeen: number | null;
+  /** The name you gave them, if any. */
+  nickname?: string;
+  favorite?: boolean;
+  /** Their messages don't alert (they're still kept). */
+  muted?: boolean;
+  /** The nickname if given, else their own name. */
+  name: string;
   status: FriendStatus;
+  availability: Availability;
+  /** Their own words beside their status. */
+  note: string | null;
   /** Their servers you can join right now. */
   hosting: ServerCard[];
   /** Chat messages from them you haven't read. */
   unread: number;
+  /** Their short friend code, to pass on. */
+  friendCode?: string;
+}
+
+/** Someone you blocked: nothing they send gets through. */
+export interface BlockedPerson {
+  code: string;
+  name: string;
+  at: number;
+}
+
+/** Who a friend code belongs to, before sending a request. */
+export interface FriendLookup {
+  /** Their full key, what the request goes to. */
+  key: string;
+  friendCode: string;
+  name: string | null;
+  face: string | null;
+  already: "me" | "friend" | "asked" | "asking" | "blocked" | null;
+  /** Found by Minecraft name: the name as they spell it. */
+  minecraft?: string | null;
+  /** Found by Minecraft name: when their Wisp last filed it. */
+  seen?: number | null;
 }
 
 export interface FriendRequest {
@@ -383,10 +419,20 @@ export interface SocialView {
   enabled: boolean;
   relaysConnected: number;
   relays: string[];
-  /** Your own friend code. */
+  /** Your full friends key (npub…). */
   code: string;
+  /** Your short friend code (XXXX-XXXX-XXXX), what people type to add you. */
+  friendCode: string;
   profile: SocialProfile;
   shareActivity: boolean;
+  availability: Availability;
+  statusText: string | null;
+  /** Friends see when you've read their messages. */
+  readReceipts: boolean;
+  /** Others can find you by your Minecraft name, and which name that is. */
+  findableByName: boolean;
+  minecraftName: string | null;
+  blocked: BlockedPerson[];
   friends: Friend[];
   incoming: FriendRequest[];
   outgoing: FriendRequest[];
@@ -396,6 +442,8 @@ export interface SocialView {
   serverInvites: ServerInvite[];
   /** The party's chat, when you're in a party. */
   partyChat: ChatSummary | null;
+  /** Every conversation with messages, most recent first. */
+  conversations: ChatSummary[];
 }
 
 /** A server a friend hosts, as you see it (crates/wisp-core/src/social.rs). */
@@ -418,6 +466,12 @@ export interface ServerCard {
   software?: string;
 }
 
+/** What a line in a conversation is: a message, or a card for something that happened. */
+export type ChatKind = { type: "server-invite"; server: ServerCard } | { type: "party-invite"; partyId: string; partyName: string } | { type: "notice" };
+
+/** How far one of your own messages has got. */
+export type Delivery = "sending" | "sent" | "failed";
+
 export interface ServerInvite {
   server: ServerCard;
   /** Who invited you (their friend code). */
@@ -427,10 +481,90 @@ export interface ServerInvite {
 
 export interface ChatMessage {
   id: string;
-  /** The sender's friend code. */
+  /** The sender's friend key. */
   from: string;
   text: string;
   at: number;
+  /** Missing for a plain message. */
+  kind?: ChatKind;
+  /** Only on your own messages. */
+  delivery?: Delivery;
+  /** Who it reached (their keys). */
+  deliveredTo?: string[];
+  /** Who read it. */
+  readBy?: string[];
+  /** The message it answers. */
+  replyTo?: string;
+}
+
+/** Someone writing in a conversation, right now. */
+export interface TypingEvent {
+  conversation: Conversation;
+  from: string;
+  name: string;
+}
+
+// ── Notifications (crates/wisp-core/src/notifications.rs) ──
+
+export type NotificationCategory = "friend-requests" | "messages" | "invites" | "friend-activity" | "servers" | "joining" | "system";
+
+/** Where clicking a notification takes you. */
+export type NotificationTarget =
+  | { to: "friends" }
+  | { to: "conversation"; conversation: Conversation }
+  | { to: "requests" }
+  | { to: "hosted-server"; serverId: string }
+  | { to: "page"; page: string };
+
+/** A button on a notification, done without opening anything. */
+export type NotificationAction =
+  | { kind: "accept-friend"; code: string }
+  | { kind: "decline-friend"; code: string }
+  | { kind: "join-party"; partyId: string }
+  | { kind: "join-server"; code: string; serverId: string }
+  | { kind: "open-chat"; conversation: Conversation };
+
+export interface WispNotification {
+  id: string;
+  category: NotificationCategory;
+  title: string;
+  body: string | null;
+  at: number;
+  read: boolean;
+  /** Who it's about (a friend key), for their face. */
+  actor: string | null;
+  target: NotificationTarget | null;
+  actions: NotificationAction[];
+  group: string | null;
+  /** How many folded into this one. */
+  count: number;
+}
+
+export interface NotificationList {
+  items: WispNotification[];
+  unread: number;
+}
+
+/** How a new notification shows itself beyond the list. */
+export type NotificationAlert = "quiet" | "in-app" | "desktop";
+
+export interface NotificationEvent {
+  /** Null when only the list changed (read, cleared). */
+  notification: WispNotification | null;
+  alert: NotificationAlert;
+  unread: number;
+}
+
+export interface NotificationPrefs {
+  /** Desktop notifications while Wisp isn't in front. */
+  desktop: boolean;
+  friendRequests: boolean;
+  messages: boolean;
+  invites: boolean;
+  friendActivity: boolean;
+  servers: boolean;
+  quietWhilePlaying: boolean;
+  sound: boolean;
 }
 
 /** "party:<id>" or "friend:<code>". */
@@ -541,7 +675,18 @@ export interface ServerItem {
   version: string;
   enabled: boolean;
   projectId: string | null;
+  /** Copied in from the server's instance (changed there). */
+  fromInstance: boolean;
 }
+
+/** Where an added plugin or mod went: the server, or its instance (players get it too). */
+export interface ContentAdded {
+  content: ServerContentView;
+  wentTo: "server" | "instance";
+}
+
+/** What a server can run. */
+export type ServerPlatform = "vanilla" | "paper" | "purpur" | "folia" | "spigot" | "fabric" | "quilt" | "forge" | "neoforge";
 
 /** A newer build of something in a server. */
 export interface ServerContentUpdate {
@@ -885,6 +1030,16 @@ export interface SyncPrefs {
 export type StartPage = "home" | "instances" | "discover" | "last";
 export type WhilePlaying = "keep-open" | "minimize" | "hide";
 export type MotionPreference = "system" | "reduced" | "full";
+/**
+ * Classic is the dashboard; Modern ("Wisp" in the app) puts the world you're about to play over a
+ * living scene; Azure is that shrine in cold moonlight; Native is chunky voxel materials over a wide
+ * world picture. Mirrors `Look` in crates/wisp-core/src/settings.rs.
+ */
+export type Look = "classic" | "modern" | "azure" | "native";
+/** The Native look's button style: what its buttons, panels and fields are made of. */
+export type Material = "moss" | "oak" | "birch" | "sakura" | "sandstone" | "snow" | "copper" | "verdigris" | "amethyst" | "crimson" | "deepslate";
+/** The wide world picture behind the Native look. */
+export type NativeView = "river" | "birch" | "mesa" | "snow" | "coast";
 export type WindowMode = "default" | "custom" | "fullscreen";
 
 export interface JournalPrefs {
@@ -925,11 +1080,18 @@ export interface NewInstanceOptions {
 
 /** Mirrors `Settings` in crates/wisp-core/src/settings.rs. */
 export interface Settings {
+  /** Which notifications alert, and how. */
+  notifications: NotificationPrefs;
   intro: IntroMode;
   sidebarCollapsed: boolean;
   startPage: StartPage;
   whilePlaying: WhilePlaying;
   motion: MotionPreference;
+  look: Look;
+  /** The Native look's button style. */
+  material: Material;
+  /** The Native look's background picture. */
+  nativeView: NativeView;
   home: HomeSections;
   memoryMb: number;
   gameWindow: GameWindow;

@@ -71,7 +71,7 @@ export function SkinMakerDialog({ open, onClose, onKeep }: { open: boolean; onCl
             value={name}
             onChange={(event) => setName(event.target.value)}
             aria-label="Skin name"
-            className="h-9 min-w-[140px] flex-1 rounded-xl border border-cream/12 bg-ink-900/60 px-3 text-sm text-cream outline-none focus:border-cream/35"
+            className="h-9 min-w-[140px] flex-1 ui-field rounded-xl border border-cream/12 bg-ink-900/60 px-3 text-sm text-cream outline-none focus:border-cream/35"
           />
         </div>
         <WithTool open={open} build={build} name={name} onKeep={onKeep} onDone={onClose} />
@@ -218,7 +218,7 @@ function WithTool({ open, build, name, onKeep, onDone }: { open: boolean; build:
               readOnly
               value={template?.prompt ?? ""}
               aria-label="The prompt"
-              className="h-[150px] w-full resize-none rounded-xl border border-cream/12 bg-ink-900/60 p-3 text-xs leading-relaxed text-cream-300 outline-none"
+              className="h-[150px] w-full resize-none ui-field rounded-xl border border-cream/12 bg-ink-900/60 p-3 text-xs leading-relaxed text-cream-300 outline-none"
             />
             <Button variant="secondary" icon={ClipboardCopy} onClick={() => void copyText(template?.prompt, "Copied the prompt")} disabled={!template} className="h-9 self-start px-3 text-xs">
               Copy the prompt
@@ -267,7 +267,7 @@ function WithTool({ open, build, name, onKeep, onDone }: { open: boolean; build:
                 readOnly
                 value={template?.outerPrompt ?? ""}
                 aria-label="The follow-up prompt"
-                className="h-[96px] w-full resize-none rounded-xl border border-cream/12 bg-ink-900/60 p-3 text-xs leading-relaxed text-cream-300 outline-none"
+                className="h-[96px] w-full resize-none ui-field rounded-xl border border-cream/12 bg-ink-900/60 p-3 text-xs leading-relaxed text-cream-300 outline-none"
               />
               <Button variant="secondary" icon={ClipboardCopy} onClick={() => void copyText(template?.outerPrompt, "Copied the follow-up")} disabled={!template} className="h-9 self-start px-3 text-xs">
                 Copy the follow-up

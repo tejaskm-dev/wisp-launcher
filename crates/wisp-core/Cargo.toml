@@ -10,6 +10,7 @@ base64 = "0.22"
 flate2 = "1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 futures-core = "0.3"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 md-5 = "0.11.0"
 nostr-sdk = { version = "0.45", default-features = false, features = ["aws_lc_rs", "rustls-tls-webpki-roots"] }
 # Gift wraps (NIP-59) hide who's talking to whom; NIP-44 encrypts them.
@@ -59,4 +60,8 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 
 [[example]]
 name = "playit_check"
+required-features = ["playit"]
+
+[[example]]
+name = "playit_door_check"
 required-features = ["playit"]

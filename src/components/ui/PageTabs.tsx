@@ -46,11 +46,11 @@ export function PageTabs({ tabs, current, label }: { tabs: PageTab[]; current: P
 
   return (
     <m.nav variants={fadeUp} aria-label={label} data-page-tabs className="-mt-1 flex">
-      <div ref={bar} className="relative inline-flex gap-1 rounded-full border border-cream/10 bg-ink-900/60 p-1">
+      <div ref={bar} className="ui-tabs relative inline-flex gap-1 rounded-full border border-cream/10 bg-ink-900/60 p-1">
         <span
           ref={pill}
           aria-hidden="true"
-          className="tail absolute inset-y-1 left-0 rounded-full bg-cream shadow-[0_6px_18px_-8px_rgba(244,238,228,0.6)] transition-[transform,width] duration-300 ease-out-expo [--tail:16px]"
+          className="ui-tab-pill tail absolute inset-y-1 left-0 rounded-full bg-cream shadow-[0_6px_18px_-8px_rgba(244,238,228,0.6)] transition-[transform,width] duration-300 ease-out-expo [--tail:16px]"
         />
         {tabs.map((tab) => {
           const active = tab.id === current;

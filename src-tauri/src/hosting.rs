@@ -33,6 +33,7 @@ use wisp_core::hosting::properties::Properties;
 use wisp_core::hosting::{self as core_hosting, HostedServer, NewServer, ServerStore, world};
 use wisp_core::instances::{GAME_DIR, Loader, NewInstance};
 use wisp_core::launch::{self, Download, LaunchUpdate, Progress};
+use wisp_core::notifications::{Category, Notification, Target};
 use wisp_core::snapshots::{NewSnapshot, SnapshotReason, Snapshots, Summary};
 use wisp_core::social::{Message, Player, ServerCard};
 use wisp_core::tunnel::door::Door;
@@ -88,6 +89,20 @@ struct Joined {
     skins: Option<tokio::task::JoinHandle<()>>,
 }
 
+/// A Wisp server in a game's own list, met as the game started: this player and their skin are
+/// handed in, and its skin server is reachable here, for whenever the player joins it.
+struct Ahead {
+    link: Link,
+    forwarding: tokio::task::JoinHandle<()>,
+}
+
+impl Ahead {
+    fn close(self) {
+        self.forwarding.abort();
+        self.link.close();
+    }
+}
+
 /// What the host said to an ask to join.
 pub struct Answer {
     pub offer: Option<Offer>,
@@ -107,6 +122,8 @@ pub struct Hosting {
     code_said: SyncMutex<HashMap<String, u64>>,
     /// Friends' servers being played, by the instance playing them.
     joined: SyncMutex<HashMap<String, Joined>>,
+    /// Wisp servers in a game's own list, met before it started: by instance, then address.
+    ahead: SyncMutex<HashMap<String, HashMap<String, Ahead>>>,
     /// One link set up at a time.
     opening: tokio::sync::Mutex<()>,
     /// Quitting: servers are stopping, then Wisp exits.
@@ -362,14 +379,125 @@ pub async fn update_server_content(id: String, files: Option<Vec<String>>, app: 
     Ok(content_view(&app, &server))
 }
 
+/// Where an added mod went.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContentAdded {
+    content: ServerContentView,
+    /// "server", or "instance" (the server's instance: players get it too).
+    went_to: &'static str,
+}
+
+/// Adds a plugin or mod from Modrinth, with what it needs. A server played with an instance takes
+/// mods through it (so players get them too), except ones that only run on a server, which go in
+/// the server's own folder.
 #[tauri::command]
-pub async fn install_server_content(id: String, project_id: String, app: AppHandle) -> Result<ServerContentView, String> {
+pub async fn install_server_content(id: String, project_id: String, app: AppHandle) -> Result<ContentAdded, String> {
     let store = store(&app.state::<Paths>());
     let server = store.get(&id).ok_or(GONE)?;
     let dir = store.dir_of(&id).ok_or(GONE)?;
-    content::install(&app.state::<Network>().downloads, &server, &dir, &project_id).await?;
+    let network = app.state::<Network>();
+    let went_to = match &server.instance_id {
+        Some(instance_id) if server.software.is_none() => {
+            let details = wisp_core::modrinth::project(&network.client, &project_id).await.map_err(|error| error.to_string())?;
+            if details.client_side == "unsupported" {
+                content::install(&network.downloads, &server, &dir, &project_id).await?;
+                "server"
+            } else {
+                if crate::library::busy(&app.state::<Launches>(), instance_id) {
+                    return Err("Close the game first: it's playing the instance this server's mods come from.".into());
+                }
+                crate::install_project(instance_id.clone(), project_id.clone(), None, None, app.clone(), app.state(), app.state(), app.state()).await?;
+                // A stopped server takes it now; a running one when it next starts.
+                if !is_live(&app, &id) {
+                    sync_from_instance(&app, &server, &dir).await?;
+                }
+                "instance"
+            }
+        }
+        _ => {
+            content::install(&network.downloads, &server, &dir, &project_id).await?;
+            "server"
+        }
+    };
     emit(&app, &id, Change::Changed);
-    Ok(content_view(&app, &server))
+    Ok(ContentAdded { content: content_view(&app, &server), went_to })
+}
+
+/// What a server can run: plain Minecraft, a plugin server, or a mod loader.
+#[derive(Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum Platform {
+    Vanilla,
+    Paper,
+    Purpur,
+    Folia,
+    Spigot,
+    Fabric,
+    Quilt,
+    Forge,
+    NeoForge,
+}
+
+impl Platform {
+    fn parts(self) -> (Loader, Option<wisp_core::hosting::software::Software>) {
+        use wisp_core::hosting::software::Software;
+        match self {
+            Self::Vanilla => (Loader::Vanilla, None),
+            Self::Paper => (Loader::Vanilla, Some(Software::Paper)),
+            Self::Purpur => (Loader::Vanilla, Some(Software::Purpur)),
+            Self::Folia => (Loader::Vanilla, Some(Software::Folia)),
+            Self::Spigot => (Loader::Vanilla, Some(Software::Spigot)),
+            Self::Fabric => (Loader::Fabric, None),
+            Self::Quilt => (Loader::Quilt, None),
+            Self::Forge => (Loader::Forge, None),
+            Self::NeoForge => (Loader::NeoForge, None),
+        }
+    }
+}
+
+/// Changes what a server runs (its world and settings stay): Paper and its kin for plugins, a mod
+/// loader for mods, or plain Minecraft. Set up for it the next time it starts. Not for a server
+/// played with an instance: it runs what the instance does.
+#[tauri::command]
+pub async fn set_server_platform(id: String, platform: Platform, app: AppHandle) -> Result<HostedView, String> {
+    let store = store(&app.state::<Paths>());
+    let server = store.get(&id).ok_or(GONE)?;
+    if is_live(&app, &id) {
+        return Err(STOP_FIRST.into());
+    }
+    if let Some(instance) = server.instance_id.as_deref().and_then(|instance| app.state::<Paths>().instances().get(instance)) {
+        return Err(format!("It runs what {} does: change the instance's loader instead, and the server follows.", instance.name));
+    }
+    let (loader, software) = platform.parts();
+    let client = &app.state::<Network>().client;
+    if let Some(software) = software {
+        let versions = software.versions(client).await.map_err(|error| format!("Couldn't check {}'s versions: {error}", software.display_name()))?;
+        if !versions.is_empty() && !versions.contains(&server.game_version) {
+            return Err(format!("{} has no build for Minecraft {} yet.", software.display_name(), server.game_version));
+        }
+    }
+    let loader_version = match loader {
+        Loader::Vanilla => None,
+        _ if loader == server.loader && server.software.is_none() => server.loader_version.clone(),
+        _ => Some(
+            wisp_core::loaders::recommended(client, loader, &server.game_version)
+                .await
+                .map_err(|error| error.to_string())?
+                .ok_or(format!("{} has no build for Minecraft {}.", loader.display_name(), server.game_version))?,
+        ),
+    };
+    let server = store
+        .update(&id, |server| {
+            server.loader = loader;
+            server.loader_version = loader_version;
+            server.software = software;
+        })
+        .map_err(|error| error.to_string())?;
+    lock(&app.state::<Hosting>().last_exit).remove(&id);
+    social::announce_soon(&app);
+    emit(&app, &id, Change::Changed);
+    Ok(view(&app, server))
 }
 
 #[tauri::command]
@@ -847,6 +975,28 @@ async fn client_only(network: &Network, shareable: &[wisp_core::inventory::Share
     shareable.iter().filter(|file| file.project_id.as_ref().is_some_and(|id| unsupported.contains(id))).map(|file| file.sha1.clone()).collect()
 }
 
+/// Brings the server's mods in line with its instance's (when it has one): what runs on a server
+/// is copied in, what the instance dropped is taken out, the server's own mods stay.
+async fn sync_from_instance(app: &AppHandle, server: &HostedServer, dir: &std::path::Path) -> Result<(), String> {
+    let paths = app.state::<Paths>();
+    let network = app.state::<Network>();
+    let Some(instance_dir) = server.instance_id.as_deref().and_then(|instance| paths.instances().dir_of(instance)) else {
+        return Ok(());
+    };
+    let scan = crate::instance_page::scanned(&network, &instance_dir).await?;
+    let shareable = scan.shareable();
+    // Left out: what Modrinth says never runs on a server and what crashed this one, but not
+    // what this server turned out to need.
+    let mut client_only = client_only(&network, &shareable).await;
+    client_only.extend(mods::set_aside_hashes(dir));
+    for needed in mods::needed_hashes(dir) {
+        client_only.remove(&needed);
+    }
+    let game_dir = instance_dir.join(GAME_DIR);
+    let target = dir.to_path_buf();
+    blocking(move || pack::sync_server_mods(&game_dir, &target, &shareable, &client_only).map(|_| ()).map_err(|error| format!("Couldn't copy the instance's mods: {error}"))).await
+}
+
 async fn start(app: &AppHandle, id: &str) -> Result<(), String> {
     let paths = app.state::<Paths>();
     let network = app.state::<Network>();
@@ -869,20 +1019,7 @@ async fn start(app: &AppHandle, id: &str) -> Result<(), String> {
         _ => server,
     };
     // The server runs what its instance has (minus what only runs in the game).
-    if let Some(instance_dir) = server.instance_id.as_deref().and_then(|instance| paths.instances().dir_of(instance)) {
-        let scan = crate::instance_page::scanned(&network, &instance_dir).await?;
-        let shareable = scan.shareable();
-        // Left out: what Modrinth says never runs on a server and what crashed this one, but not
-        // what this server turned out to need.
-        let mut client_only = client_only(&network, &shareable).await;
-        client_only.extend(mods::set_aside_hashes(&dir));
-        for needed in mods::needed_hashes(&dir) {
-            client_only.remove(&needed);
-        }
-        let game_dir = instance_dir.join(GAME_DIR);
-        let target = dir.clone();
-        blocking(move || pack::sync_server_mods(&game_dir, &target, &shareable, &client_only).map(|_| ()).map_err(|error| format!("Couldn't copy the instance's mods: {error}"))).await?;
-    }
+    sync_from_instance(app, &server, &dir).await?;
     let settings = crate::current_settings(&app.state::<SettingsState>());
     let java_paths: HashMap<u32, PathBuf> = settings.java_paths.iter().filter_map(|(major, path)| Some((major.parse().ok()?, PathBuf::from(path)))).collect();
     let memory_mb = server.memory_mb.unwrap_or_else(|| core_hosting::automatic_memory_mb(core_hosting::mod_count(&dir), wisp_core::device::total_memory_mb()));
@@ -1039,8 +1176,9 @@ async fn watch(app: AppHandle, id: String, running: Arc<ServerProcess>) {
             }
             let _ = ready_for_joins(&app, &server).await;
             let announcing = tauri::async_runtime::spawn(keep_announcing(app.clone(), id.clone()));
+            let listening = tauri::async_runtime::spawn(listen_for_code_joins(app.clone(), id.clone()));
             if let Some(live) = lock(&app.state::<Hosting>().live).get_mut(&id) {
-                live.tasks.push(announcing);
+                live.tasks.extend([announcing, listening]);
             }
             if server.friends_join || !server.invited.is_empty() {
                 let _ = link_for(&app, &server).await;
@@ -1113,6 +1251,10 @@ async fn watch(app: AppHandle, id: String, running: Arc<ServerProcess>) {
         }),
         _ => None,
     };
+    if let Some(failure) = &failure {
+        let name = store.get(&id).map_or_else(|| "A server".to_string(), |server| server.name);
+        notify(&app, Notification::new(format!("stopped:{id}:{}", now_ms()), Category::Servers, format!("{name} stopped"), now_ms()).body(failure.clone()).target(Target::HostedServer { server_id: id.clone() }));
+    }
     lock(&app.state::<Hosting>().last_exit).insert(id.clone(), (exit, failure));
     announce_code(&app, &id, CodeSays::Stopped);
     if lock(&app.state::<Hosting>().live).is_empty() {
@@ -1637,7 +1779,13 @@ fn card(app: &AppHandle, server: &HostedServer) -> ServerCard {
         max_players: properties.get("max-players").and_then(|value| value.trim().parse().ok()).unwrap_or(20),
         mods: core_hosting::mod_count(&dir) as u32,
         software: server.software.map(|software| software.as_str().to_string()),
+        skin_key: skin_key_of(app, &server.id),
     }
+}
+
+/// The key a running server's skins are signed with, once it's ready for joins.
+fn skin_key_of(app: &AppHandle, id: &str) -> Option<String> {
+    lock(&app.state::<Hosting>().live).get(id).and_then(|live| live.service.skin_key.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone())
 }
 
 /// The servers a friend can join, up or on their way up, for their presence.
@@ -1664,7 +1812,8 @@ pub async fn invite_to_server(id: String, code: String, app: AppHandle) -> Resul
     let store = store(&app.state::<Paths>());
     let server = store.get(&id).ok_or(GONE)?;
     let card = card(&app, &server);
-    social::send(&app, &code, &Message::ServerInvite { server: card }).await?;
+    social::send(&app, &code, &Message::ServerInvite { server: card.clone() }).await?;
+    social::note_server_invite(&app, &code, card);
     let server = store
         .update(&id, |server| {
             if !server.invited.contains(&code) {
@@ -1688,9 +1837,14 @@ pub async fn answer_join(app: &AppHandle, from: String, server_id: String, sessi
     }
     let answer = match let_in(app, &from, &server_id, &offer, player.as_ref()).await {
         Ok((offer, server)) => Message::JoinAnswer { session, offer: Some(offer), server: Some(server), error: None, starting: false },
-        Err(error) => Message::JoinAnswer { session, offer: None, server: None, error: Some(error), starting: false },
+        Err(error) => {
+            trace(app, "host", &format!("turned {} away: {error}", short(&from)));
+            Message::JoinAnswer { session, offer: None, server: None, error: Some(error), starting: false }
+        }
     };
-    let _ = social::send(app, &from, &answer).await;
+    if let Err(error) = social::send(app, &from, &answer).await {
+        trace(app, "host", &format!("couldn't answer {}: {error}", short(&from)));
+    }
 }
 
 /// How long the host holds an ask for a server that's starting before saying so.
@@ -1717,10 +1871,7 @@ async fn let_in(app: &AppHandle, from: &str, server_id: &str, offer: &Offer, pla
         return Err(format!("{} is invite-only.", server.name));
     }
     let process = process_of(app, server_id).filter(|process| process.state() == RunState::Running).ok_or(format!("{} isn't running right now.", server.name))?;
-    let (endpoint, service) = link_for(app, &server).await?;
-    endpoint.allow(&offer.fingerprint);
-    // The skin server answers for them from now on (their skin comes over the link), and they
-    // may hand in only themselves.
+    // The skin server answers for them from now on (their skin comes over the link).
     if signs_in_through_wisp() && let Some(player) = player.filter(|player| wisp_core::accounts::valid_username(&player.name)) {
         let uuid = player.uuid.replace('-', "").to_ascii_lowercase();
         let guests = app.state::<crate::SkinServerState>().1.clone();
@@ -1730,31 +1881,30 @@ async fn let_in(app: &AppHandle, from: &str, server_id: &str, offer: &Offer, pla
             .entry(uuid.clone())
             .and_modify(|guest| guest.name = player.name.clone())
             .or_insert_with(|| wisp_core::skin_server::Player { uuid: uuid.clone(), name: player.name.clone(), skin: None });
-        service.players.write().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(offer.fingerprint.to_ascii_lowercase(), uuid);
     }
     // Let them in by name, when the server keeps a whitelist.
     let whitelist = Properties::read(&store.root().join(server_id)).get("white-list").is_some_and(|value| value.trim() == "true");
     if whitelist && let Some(player) = player.filter(|player| wisp_core::accounts::valid_username(&player.name)) {
         let _ = process.send(&format!("whitelist add {}", player.name)).await;
     }
-    if let Some(live) = lock(&app.state::<Hosting>().live).get_mut(server_id)
-        && !live.friends.iter().any(|friend| friend == from)
-    {
-        live.friends.push(from.to_string());
-    }
-    // Dial them too: a strict router on their side doesn't stop a connection started from here.
-    {
-        let endpoint = endpoint.clone();
-        let offer = offer.clone();
-        tauri::async_runtime::spawn(async move {
-            if let Ok(link) = endpoint.connect(&offer).await {
-                link.serve(service).await;
+    let answer = open_link_to(app, &server, offer, player).await?;
+    let first_time = {
+        let hosting = app.state::<Hosting>();
+        let mut live = lock(&hosting.live);
+        match live.get_mut(server_id) {
+            Some(live) if !live.friends.iter().any(|friend| friend == from) => {
+                live.friends.push(from.to_string());
+                true
             }
-        });
+            _ => false,
+        }
+    };
+    if first_time {
+        let name = social::friend_name(app, from);
+        notify(app, Notification::new(format!("joining:{server_id}:{from}:{}", now_ms()), Category::Servers, format!("{name} is joining {}", server.name), now_ms()).actor(from).target(Target::HostedServer { server_id: server_id.to_string() }));
     }
+    trace(app, "host", &format!("let {} into {}", short(from), server.name));
     emit(app, server_id, Change::Changed);
-    let mut answer = endpoint.offer();
-    answer.doors = doors_of(app, &server);
     Ok((answer, card(app, &server)))
 }
 
@@ -1813,33 +1963,65 @@ async fn ready_for_joins(app: &AppHandle, server: &HostedServer) -> Result<(), S
     {
         let app = app.clone();
         let id = server.id.clone();
-        *service.on_ask.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::new(move |ask: &tunnel::Ask| {
-            if !wisp_core::accounts::valid_username(&ask.name) || ask.uuid.len() != 32 {
-                return false;
-            }
-            let Some(dir) = store(&app.state::<Paths>()).dir_of(&id) else {
-                return false;
-            };
-            let whitelisted = || [List::Whitelist, List::Ops].into_iter().any(|list| players::read(&dir, list).iter().any(|entry| entry.name.eq_ignore_ascii_case(&ask.name)));
-            let whitelist_on = Properties::read(&dir).get("white-list").is_some_and(|value| value.trim() == "true");
-            let banned = players::read(&dir, List::Banned).iter().any(|entry| entry.name.eq_ignore_ascii_case(&ask.name));
-            let yes = !banned && (!whitelist_on || whitelisted());
-            if yes && signs_in_through_wisp() {
-                let guests = app.state::<crate::SkinServerState>().1.clone();
-                guests
-                    .write()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .entry(ask.uuid.clone())
-                    .and_modify(|guest| guest.name = ask.name.clone())
-                    .or_insert_with(|| wisp_core::skin_server::Player { uuid: ask.uuid.clone(), name: ask.name.clone(), skin: None });
-            }
-            yes
-        }));
+        *service.on_ask.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::new(move |ask: &tunnel::Ask| admits(&app, &id, &ask.name, &ask.uuid).is_ok()));
     }
     let (manifest, files) = pack_for(app, server, skin_port).await?;
     *service.files.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = files;
     *service.manifest.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = manifest;
     Ok(())
+}
+
+/// Whether the server lets a player in by name (joining by address or code): not banned, and on
+/// its whitelist when it keeps one. Their skin is taken from then on (builds that sign in through
+/// Wisp).
+fn admits(app: &AppHandle, id: &str, name: &str, uuid: &str) -> Result<(), String> {
+    let uuid = uuid.replace('-', "").to_ascii_lowercase();
+    if !wisp_core::accounts::valid_username(name) || uuid.len() != 32 {
+        return Err("That account's name can't join servers.".into());
+    }
+    let dir = store(&app.state::<Paths>()).dir_of(id).ok_or(GONE)?;
+    if players::read(&dir, List::Banned).iter().any(|entry| entry.name.eq_ignore_ascii_case(name)) {
+        return Err(format!("{name} is banned from this server."));
+    }
+    let whitelist_on = Properties::read(&dir).get("white-list").is_some_and(|value| value.trim() == "true");
+    let whitelisted = || [List::Whitelist, List::Ops].into_iter().any(|list| players::read(&dir, list).iter().any(|entry| entry.name.eq_ignore_ascii_case(name)));
+    if whitelist_on && !whitelisted() {
+        return Err(format!("This server only takes players on its whitelist. Ask whoever runs it to add {name}."));
+    }
+    if signs_in_through_wisp() {
+        let guests = app.state::<crate::SkinServerState>().1.clone();
+        guests
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .entry(uuid.clone())
+            .and_modify(|guest| guest.name = name.to_string())
+            .or_insert_with(|| wisp_core::skin_server::Player { uuid: uuid.clone(), name: name.to_string(), skin: None });
+    }
+    Ok(())
+}
+
+/// Opens the server's link to a player whose ask was let in: their computer may connect (and is
+/// dialled too, past a strict router on their side), and their skin comes over it. The offer to
+/// answer with, doors and all.
+async fn open_link_to(app: &AppHandle, server: &HostedServer, offer: &Offer, player: Option<&Player>) -> Result<Offer, String> {
+    let (endpoint, service) = link_for(app, server).await?;
+    endpoint.allow(&offer.fingerprint);
+    if signs_in_through_wisp() && let Some(player) = player.filter(|player| wisp_core::accounts::valid_username(&player.name)) {
+        let uuid = player.uuid.replace('-', "").to_ascii_lowercase();
+        service.players.write().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(offer.fingerprint.to_ascii_lowercase(), uuid);
+    }
+    {
+        let endpoint = endpoint.clone();
+        let offer = offer.clone();
+        tauri::async_runtime::spawn(async move {
+            if let Ok(link) = endpoint.connect(&offer).await {
+                link.serve(service).await;
+            }
+        });
+    }
+    let mut answer = endpoint.offer();
+    answer.doors = doors_of(app, server);
+    Ok(answer)
 }
 
 /// The server's link, opened the first time a friend asks: the socket, the routers asked, and
@@ -1928,6 +2110,51 @@ async fn pack_for(app: &AppHandle, server: &HostedServer, skin_port: Option<u16>
 
 // ── Joining a friend's server ──
 
+// ── What joins did, for looking into one that failed ──
+
+/// Most kept in the join log before it starts over (the last one is kept beside it).
+const JOIN_LOG_LIMIT: u64 = 512 * 1024;
+
+fn join_log_path(paths: &Paths) -> PathBuf {
+    paths.data.join("logs").join("joins.log")
+}
+
+/// Notes a step of a join (or of letting someone in) in logs/joins.log, one JSON line each.
+fn trace(app: &AppHandle, kind: &str, step: &str) {
+    let Some(paths) = app.try_state::<Paths>() else {
+        return;
+    };
+    let path = join_log_path(&paths);
+    let line = serde_json::json!({ "at": now_ms(), "kind": kind, "step": step }).to_string();
+    let _ = (|| -> std::io::Result<()> {
+        use std::io::Write;
+        std::fs::create_dir_all(path.parent().unwrap_or(&paths.data))?;
+        if std::fs::metadata(&path).is_ok_and(|meta| meta.len() > JOIN_LOG_LIMIT) {
+            let _ = std::fs::rename(&path, path.with_extension("old.log"));
+        }
+        let mut file = std::fs::OpenOptions::new().create(true).append(true).open(&path)?;
+        writeln!(file, "{line}")
+    })();
+}
+
+/// The last steps of joins, newest last, for "Copy details" when a join fails.
+#[tauri::command]
+pub async fn get_join_log(app: AppHandle) -> Result<Vec<String>, String> {
+    let path = join_log_path(&app.state::<Paths>());
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    let lines: Vec<String> = text.lines().map(str::to_string).collect();
+    Ok(lines[lines.len().saturating_sub(60)..].to_vec())
+}
+
+/// A friend code shortened for logs.
+fn short(code: &str) -> String {
+    wisp_core::social::short_code(code)
+}
+
+fn notify(app: &AppHandle, notification: Notification) {
+    crate::notifications::push(app, notification, false);
+}
+
 /// What a join is doing, for the screen.
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1992,31 +2219,27 @@ pub async fn join_friend_server(code: String, server_id: String, app: AppHandle)
 
 async fn join(app: &AppHandle, code: &str, server_id: &str, progress: &(dyn Fn(&'static str, u64, u64, Option<String>) + Send + Sync)) -> Result<String, String> {
     let paths = app.state::<Paths>();
+    let name = social_name(app, code);
+    trace(app, "friend", &format!("joining {name}'s server"));
     progress("asking", 0, 0, None);
+    if social::relays_connected(app).await == 0 {
+        trace(app, "friend", "no relay connected");
+        return Err("Wisp can't reach the friends relays right now. Check your internet connection and try again.".into());
+    }
     let endpoint = Arc::new(Endpoint::open(OpenOptions::default()).await.map_err(|error| error.to_string())?);
-    let session = wisp_core::journal::new_id(now_ms());
-    let (answer_tx, answer_rx) = oneshot::channel();
-    lock(&app.state::<Hosting>().asks).insert(session.clone(), answer_tx);
     let player = paths.accounts().active().map(|account| Player { name: account.name, uuid: account.uuid });
     // A server that's starting answers "starting": ask again until it's up.
     let patience = tokio::time::Instant::now() + STARTING_PATIENCE;
-    let (mut session, mut answer_rx) = (session, answer_rx);
     let answer = loop {
-        let asked = social::send(app, code, &Message::JoinRequest { server_id: server_id.to_string(), session: session.clone(), offer: endpoint.offer(), player: player.clone() }).await;
-        let answer = match asked {
-            Ok(()) => tokio::time::timeout(ANSWER_WITHIN, answer_rx).await,
+        let session = wisp_core::journal::new_id(now_ms());
+        let request = Message::JoinRequest { server_id: server_id.to_string(), session: session.clone(), offer: endpoint.offer(), player: player.clone() };
+        let answer = ask_friend(app, code, &session, &request).await;
+        let answer = match answer {
+            Ok(answer) => answer,
             Err(error) => {
-                lock(&app.state::<Hosting>().asks).remove(&session);
+                trace(app, "friend", &error);
                 endpoint.close().await;
                 return Err(error);
-            }
-        };
-        lock(&app.state::<Hosting>().asks).remove(&session);
-        let answer = match answer {
-            Ok(Ok(answer)) => answer,
-            _ => {
-                endpoint.close().await;
-                return Err("They didn't answer. Their Wisp may be closed, or have Friends turned off.".into());
             }
         };
         if !answer.starting || tokio::time::Instant::now() >= patience {
@@ -2024,45 +2247,111 @@ async fn join(app: &AppHandle, code: &str, server_id: &str, progress: &(dyn Fn(&
         }
         progress("waiting", 0, 0, None);
         tokio::time::sleep(Duration::from_secs(5)).await;
-        session = wisp_core::journal::new_id(now_ms());
-        let (next_tx, next_rx) = oneshot::channel();
-        lock(&app.state::<Hosting>().asks).insert(session.clone(), next_tx);
-        answer_rx = next_rx;
     };
     if let Some(error) = answer.error {
+        trace(app, "friend", &format!("turned away: {error}"));
         endpoint.close().await;
         return Err(error);
     }
     let host = answer.offer.ok_or("They answered without a way to reach them.")?;
+    trace(app, "friend", &format!("answered; {} door(s), connecting", host.doors.len()));
     progress("connecting", 0, 0, None);
     endpoint.allow(&host.fingerprint);
     let link = match endpoint.link_to(&host).await {
         Ok(link) => link,
         Err(error) => {
+            trace(app, "friend", &format!("couldn't connect: {error}"));
             endpoint.close().await;
-            return Err(match error {
-                tunnel::TunnelError::Unreachable if host.doors.iter().any(|door| !door.starts_with("192.168.") && !door.starts_with("10.")) => {
-                    "Couldn't reach their computer, directly or through their server's address. Their tunnel or router may be down: ask them to check the address on their server's page.".to_string()
-                }
-                tunnel::TunnelError::Unreachable => "Couldn't connect to their computer: both routers are strict. They can give the server an address anyone can reach (a playit tunnel) on its page, or you can play on the same network.".to_string(),
-                other => format!("Couldn't connect to their computer: {other}"),
-            });
+            return Err(unreachable_message(&error, &host));
         }
     };
-    let host = JoinedHost { key: code.to_string(), name: social_name(app, code) };
-    let result = set_up_and_play(app, &host, &answer.server, &link, progress).await;
-    match result {
+    trace(app, "friend", "connected");
+    let joined_host = JoinedHost { key: code.to_string(), name };
+    match set_up_and_play(app, &joined_host, &answer.server, &link, progress).await {
         Ok((instance_id, forwarding, skins)) => {
+            trace(app, "friend", "game starting");
             remember_join(app, instance_id.clone(), Joined { link, endpoint: Some(endpoint), forwarding, skins }).await;
             watch_joined_game(app.clone(), instance_id.clone());
             Ok(instance_id)
         }
         Err(error) => {
+            trace(app, "friend", &format!("setting up failed: {error}"));
             link.close();
             endpoint.close().await;
             Err(error)
         }
     }
+}
+
+/// How often an unanswered ask to join goes out again (the same wrap: they take it once).
+const ASK_AGAIN_EVERY: Duration = Duration::from_secs(8);
+
+/// Asks a friend's Wisp to let us in and waits for its answer, sending the same ask again every
+/// few seconds (a relay that drops it, or a friend whose Wisp was reconnecting, still gets it).
+async fn ask_friend(app: &AppHandle, code: &str, session: &str, request: &Message) -> Result<Answer, String> {
+    let (answer_tx, mut answer_rx) = oneshot::channel();
+    lock(&app.state::<Hosting>().asks).insert(session.to_string(), answer_tx);
+    let forget = || {
+        lock(&app.state::<Hosting>().asks).remove(session);
+    };
+    let wrapped = match social::wrap_for(app, code, request).await {
+        Ok(wrapped) => wrapped,
+        Err(error) => {
+            forget();
+            return Err(error);
+        }
+    };
+    let deadline = tokio::time::Instant::now() + ANSWER_WITHIN;
+    let mut delivered = false;
+    loop {
+        match social::publish(app, &wrapped).await {
+            Ok(relays) => {
+                if !delivered {
+                    trace(app, "friend", &format!("ask taken by {relays} relay(s)"));
+                }
+                delivered = true;
+            }
+            Err(error) => trace(app, "friend", &format!("ask not sent: {error}")),
+        }
+        let wait = ASK_AGAIN_EVERY.min(deadline.saturating_duration_since(tokio::time::Instant::now()));
+        match tokio::time::timeout(wait, &mut answer_rx).await {
+            Ok(Ok(answer)) => {
+                forget();
+                return Ok(answer);
+            }
+            Ok(Err(_)) => {
+                forget();
+                return Err("The ask to join was dropped. Try again.".into());
+            }
+            Err(_) if tokio::time::Instant::now() >= deadline => {
+                forget();
+                return Err(if delivered {
+                    let name = social::friend_name(app, code);
+                    format!("{name} didn't answer. Their Wisp may be closed, have Friends turned off, or be offline.")
+                } else {
+                    "Couldn't reach the friends relays to ask. Check your internet connection and try again.".to_string()
+                });
+            }
+            Err(_) => {}
+        }
+    }
+}
+
+/// What to say when the link to a host couldn't form.
+fn unreachable_message(error: &tunnel::TunnelError, host: &Offer) -> String {
+    match error {
+        tunnel::TunnelError::Unreachable if host.doors.iter().any(|door| !is_private_door(door)) => {
+            "Couldn't reach their computer, directly or through their server's address. Their tunnel or router may be down: ask them to check the address on their server's page.".to_string()
+        }
+        tunnel::TunnelError::Unreachable => "Couldn't connect to their computer: both routers are strict. They can give the server an address anyone can reach (a playit tunnel) on its page, or you can play on the same network.".to_string(),
+        other => format!("Couldn't connect to their computer: {other}"),
+    }
+}
+
+/// A door on a home network (reachable only from the same one).
+fn is_private_door(door: &str) -> bool {
+    let host = door.rsplit_once(':').map_or(door, |(host, _)| host);
+    host.parse::<Ipv4Addr>().is_ok_and(|ip| ip.is_private() || ip.is_loopback() || ip.is_link_local())
 }
 
 /// Whose server is being joined: a friend (by friend code and name) or an address.
@@ -2109,7 +2398,8 @@ async fn join_address(app: &AppHandle, address: &str, allow_host_files: bool, pr
 }
 
 /// Joins a Wisp server through the first of its addresses whose door answers (mods, skin and
-/// all). Plain when none does.
+/// all). Every door is knocked on at once, so a dead one doesn't hold up a live one. Plain when
+/// none answers.
 async fn join_through_doors(
     app: &AppHandle,
     host: &JoinedHost,
@@ -2120,40 +2410,112 @@ async fn join_through_doors(
     let paths = app.state::<Paths>();
     let account = paths.accounts().active().ok_or("Add an account to play.")?;
     progress("asking", 0, 0, None);
-    let keys = Keys::new().map_err(|error| error.to_string())?;
     let ask = tunnel::Ask { name: account.name.clone(), uuid: account.uuid.replace('-', "").to_ascii_lowercase() };
-    let mut reached = None;
+    match knock(app, addresses, &ask).await {
+        Knocked::Opened(link) => play_through(app, host, &None, link, None, allow_host_files, progress).await,
+        Knocked::Refused => Err(format!("{} didn't let you in: it only takes players on its whitelist. Ask whoever runs it to add {}.", host.name, account.name)),
+        Knocked::Nobody => Ok(AddressJoin::Plain),
+    }
+}
+
+enum Knocked {
+    Opened(Link),
+    Refused,
+    Nobody,
+}
+
+/// Knocks on up to six doors at once; the first to open wins (the rest are closed).
+async fn knock(app: &AppHandle, addresses: &[String], ask: &tunnel::Ask) -> Knocked {
+    let Ok(keys) = Keys::new() else {
+        return Knocked::Nobody;
+    };
+    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+    let mut knocks = Vec::new();
     for address in addresses.iter().take(6) {
-        match tunnel::ask_door(address, &keys, &ask).await {
+        let (tx, keys, ask, address) = (tx.clone(), keys.clone(), ask.clone(), address.clone());
+        knocks.push(tauri::async_runtime::spawn(async move {
+            let started = std::time::Instant::now();
+            let result = tunnel::ask_door(&address, &keys, &ask).await;
+            let _ = tx.send((address, started.elapsed(), result)).await;
+        }));
+    }
+    drop(tx);
+    let mut refused = false;
+    let mut opened = None;
+    while let Some((address, took, result)) = rx.recv().await {
+        match result {
             Ok((link, _)) => {
-                reached = Some(link);
-                break;
+                trace(app, "address", &format!("door {address} opened in {} ms", took.as_millis()));
+                if opened.is_none() {
+                    opened = Some(link);
+                    break;
+                }
+                link.close();
             }
-            Err(tunnel::TunnelError::Refused) => return Err(format!("{} didn't let you in: it only takes players on its whitelist. Ask whoever runs it to add {}.", host.name, account.name)),
-            Err(_) => {}
+            Err(tunnel::TunnelError::Refused) => {
+                trace(app, "address", &format!("door {address} refused"));
+                refused = true;
+            }
+            Err(error) => trace(app, "address", &format!("door {address}: {error} after {} ms", took.as_millis())),
         }
     }
-    let Some(link) = reached else {
-        return Ok(AddressJoin::Plain);
+    for knock in knocks {
+        knock.abort();
+    }
+    match opened {
+        Some(link) => Knocked::Opened(link),
+        None if refused => Knocked::Refused,
+        None => Knocked::Nobody,
+    }
+}
+
+/// Once a link to a Wisp server is open: asks first about files only it has, then sets up the
+/// instance and starts the game into it.
+async fn play_through(
+    app: &AppHandle,
+    host: &JoinedHost,
+    card: &Option<ServerCard>,
+    link: Link,
+    endpoint: Option<Arc<Endpoint>>,
+    allow_host_files: bool,
+    progress: &(dyn Fn(&'static str, u64, u64, Option<String>) + Send + Sync),
+) -> Result<AddressJoin, String> {
+    let close = |link: &Link, endpoint: Option<Arc<Endpoint>>| {
+        link.close();
+        if let Some(endpoint) = endpoint {
+            tauri::async_runtime::spawn(async move { endpoint.close().await });
+        }
     };
     if !allow_host_files {
-        let manifest = ready_manifest(&link, progress).await?;
-        let pack: Pack = serde_json::from_slice::<Pack>(&manifest).map_err(|_| "The server sent a list this Wisp can't read. Update Wisp.".to_string())?.cleaned();
+        let manifest = match ready_manifest(&link, progress).await {
+            Ok(manifest) => manifest,
+            Err(error) => {
+                close(&link, endpoint);
+                return Err(error);
+            }
+        };
+        let Ok(pack) = serde_json::from_slice::<Pack>(&manifest) else {
+            close(&link, endpoint);
+            return Err("The server sent a list this Wisp can't read. Update Wisp.".to_string());
+        };
+        let pack = pack.cleaned();
         let host_only: Vec<String> = pack.files.iter().filter(|file| file.url.is_none()).map(|file| file.path.trim_start_matches("mods/").to_string()).collect();
         if !host_only.is_empty() {
-            link.close();
+            close(&link, endpoint);
             return Ok(AddressJoin::NeedsConsent { server: pack.name, files: host_only });
         }
     }
     progress("connecting", 0, 0, None);
-    match set_up_and_play(app, host, &None, &link, progress).await {
+    match set_up_and_play(app, host, card, &link, progress).await {
         Ok((instance_id, forwarding, skins)) => {
-            remember_join(app, instance_id.clone(), Joined { link, endpoint: None, forwarding, skins }).await;
+            trace(app, "address", "game starting");
+            remember_join(app, instance_id.clone(), Joined { link, endpoint, forwarding, skins }).await;
             watch_joined_game(app.clone(), instance_id.clone());
             Ok(AddressJoin::Joined { instance_id })
         }
         Err(error) => {
-            link.close();
+            trace(app, "address", &format!("setting up failed: {error}"));
+            close(&link, endpoint);
             Err(error)
         }
     }
@@ -2162,7 +2524,7 @@ async fn join_through_doors(
 // ── Join codes ──
 
 fn relays() -> Vec<String> {
-    wisp_core::social::DEFAULT_RELAYS.iter().map(|relay| relay.to_string()).collect()
+    wisp_core::social::settled_relays(&[])
 }
 
 /// Where a server keeps the key its code comes from.
@@ -2206,6 +2568,7 @@ fn code_card(app: &AppHandle, server: &HostedServer, says: CodeSays) -> wisp_cor
         players: process.as_ref().map_or(0, |process| process.players().len() as u32),
         max_players: properties.get("max-players").and_then(|value| value.trim().parse().ok()).unwrap_or(20),
         mods: core_hosting::mod_count(&dir) as u32,
+        skin_key: skin_key_of(app, &server.id),
         at: now_ms(),
     }
 }
@@ -2270,7 +2633,9 @@ pub async fn look_up_server_code(code: String) -> Result<CodeLookup, String> {
     Ok(CodeLookup { code, server })
 }
 
-/// Joins a server by its code: wherever it can be reached now, mods and skin and all.
+/// Joins a server by its code: wherever it can be reached now, mods and skin and all. Its
+/// addresses are tried first; when none answers (no tunnel, a strict router), the two Wisps meet
+/// over the relays and connect directly, as friends' do.
 #[tauri::command]
 pub async fn join_server_code(code: String, allow_host_files: bool, app: AppHandle) -> Result<AddressJoin, String> {
     let code = wisp_core::codes::normalize(&code).ok_or("That isn't a Wisp code. They look like WISP-7K2M-9QXA-4F2P.")?;
@@ -2278,34 +2643,198 @@ pub async fn join_server_code(code: String, allow_host_files: bool, app: AppHand
         let _ = app.emit(JOIN_EVENT, JoinProgress { code: code.clone(), server_id: String::new(), step, done_bytes, total_bytes, message });
     };
     progress("asking", 0, 0, None);
-    let found = wisp_core::codes::resolve(&code, &relays()).await.map_err(|error| format!("Couldn't look the code up: {error}"));
-    // On its way up: wait for it to say it's up.
-    let found = match found {
-        Ok(Some(server)) if server.starting && !server.online => {
-            progress("waiting", 0, 0, None);
-            Ok(Some(wait_while_starting(&code, server).await))
-        }
-        other => other,
-    };
-    let outcome = match found {
-        Err(error) => Err(error),
-        Ok(None) => Err(format!("No server has {code}. Check it, or ask whoever runs it to start the server.")),
-        Ok(Some(server)) if server.starting && !server.online => Err(format!("{} is taking a long time to start. Try again in a minute.", server.name)),
-        Ok(Some(server)) if !server.online => Err(format!("{} isn't running right now.", server.name)),
-        Ok(Some(server)) => {
-            // Joins by code share an instance per code, wherever the server moves.
-            let host = JoinedHost { key: code.clone(), name: server.name.clone() };
-            match join_through_doors(&app, &host, &server.addresses, allow_host_files, &progress).await {
-                Ok(AddressJoin::Plain) => Err(format!("Couldn't reach {}: its address may have changed, or its tunnel is down. Ask whoever runs it to check the server's page.", server.name)),
-                other => other,
-            }
-        }
-    };
+    trace(&app, "code", &format!("joining {code}"));
+    let outcome = join_code(&app, &code, allow_host_files, &progress).await;
     match &outcome {
         Ok(_) => progress("done", 0, 0, None),
-        Err(error) => progress("failed", 0, 0, Some(error.clone())),
+        Err(error) => {
+            trace(&app, "code", &format!("failed: {error}"));
+            progress("failed", 0, 0, Some(error.clone()));
+        }
     }
     outcome
+}
+
+async fn join_code(app: &AppHandle, code: &str, allow_host_files: bool, progress: &(dyn Fn(&'static str, u64, u64, Option<String>) + Send + Sync)) -> Result<AddressJoin, String> {
+    let found = wisp_core::codes::find(code, &relays()).await.map_err(|error| format!("Couldn't look the code up: {error}"))?;
+    let Some(mut found) = found else {
+        return Err(format!("No server has {code}. Check it, or ask whoever runs it to start the server."));
+    };
+    trace(app, "code", &format!("found {}: online {}, starting {}, {} address(es)", found.card.name, found.card.online, found.card.starting, found.card.addresses.len()));
+    if let Some(key) = &found.card.skin_key {
+        crate::trust_skin_key(app, key);
+    }
+    // On its way up: wait for it to say it's up.
+    if found.card.starting && !found.card.online {
+        progress("waiting", 0, 0, None);
+        found.card = wait_while_starting(code, found.card).await;
+    }
+    let server = &found.card;
+    if server.starting && !server.online {
+        return Err(format!("{} is taking a long time to start. Try again in a minute.", server.name));
+    }
+    if !server.online {
+        return Err(format!("{} isn't running right now.", server.name));
+    }
+    // Joins by code share an instance per code, wherever the server moves.
+    let host = JoinedHost { key: code.to_string(), name: server.name.clone() };
+    match join_through_doors(app, &host, &server.addresses, allow_host_files, progress).await? {
+        AddressJoin::Plain => {}
+        other => return Ok(other),
+    }
+    trace(app, "code", "no door answered; asking over the relays");
+    join_by_signal(app, &host, &found.key, allow_host_files, progress).await
+}
+
+/// Asks the server's Wisp over the relays (to its code's key, from a key made for this join) and
+/// connects to it directly.
+async fn join_by_signal(app: &AppHandle, host: &JoinedHost, server: &wisp_core::social::PublicKey, allow_host_files: bool, progress: &(dyn Fn(&'static str, u64, u64, Option<String>) + Send + Sync)) -> Result<AddressJoin, String> {
+    let account = app.state::<Paths>().accounts().active().ok_or("Add an account to play.")?;
+    let player = Player { name: account.name.clone(), uuid: account.uuid.clone() };
+    let endpoint = Arc::new(Endpoint::open(OpenOptions::default()).await.map_err(|error| error.to_string())?);
+    let asking = match wisp_core::codes::Asking::open(&relays()).await {
+        Ok(asking) => asking,
+        Err(error) => {
+            endpoint.close().await;
+            return Err(format!("Couldn't reach {}: its address isn't answering, and the relays couldn't be reached ({error}).", host.name));
+        }
+    };
+    let patience = tokio::time::Instant::now() + STARTING_PATIENCE;
+    let answer = loop {
+        let session = wisp_core::journal::new_id(now_ms());
+        let request = Message::JoinRequest { server_id: String::new(), session: session.clone(), offer: endpoint.offer(), player: Some(player.clone()) };
+        let answer = ask_server(app, &asking, server, &session, &request).await;
+        match answer {
+            Some(Message::JoinAnswer { starting: true, .. }) if tokio::time::Instant::now() < patience => {
+                progress("waiting", 0, 0, None);
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+            other => break other,
+        }
+    };
+    asking.close().await;
+    let (offer, card) = match answer {
+        Some(Message::JoinAnswer { error: Some(error), .. }) => {
+            endpoint.close().await;
+            return Err(error);
+        }
+        Some(Message::JoinAnswer { offer: Some(offer), server, .. }) => (offer, server),
+        _ => {
+            endpoint.close().await;
+            return Err(format!("Couldn't reach {}: its address isn't answering, and its Wisp didn't answer over the relays. Ask whoever runs it to check the server's page.", host.name));
+        }
+    };
+    trace(app, "code", &format!("answered over the relays; {} door(s), connecting", offer.doors.len()));
+    progress("connecting", 0, 0, None);
+    endpoint.allow(&offer.fingerprint);
+    let link = match endpoint.link_to(&offer).await {
+        Ok(link) => link,
+        Err(error) => {
+            trace(app, "code", &format!("couldn't connect: {error}"));
+            endpoint.close().await;
+            return Err(unreachable_message(&error, &offer));
+        }
+    };
+    trace(app, "code", "connected");
+    play_through(app, host, &card, link, Some(endpoint), allow_host_files, progress).await
+}
+
+/// Sends an ask to a server's code key, again every few seconds, until its answer for `session`.
+async fn ask_server(app: &AppHandle, asking: &wisp_core::codes::Asking, server: &wisp_core::social::PublicKey, session: &str, request: &Message) -> Option<Message> {
+    let event = match asking.send(server, request).await {
+        Ok(event) => event,
+        Err(error) => {
+            trace(app, "code", &format!("ask not sent: {error}"));
+            return None;
+        }
+    };
+    let deadline = tokio::time::Instant::now() + ANSWER_WITHIN;
+    while tokio::time::Instant::now() < deadline {
+        let wait = ASK_AGAIN_EVERY.min(deadline.saturating_duration_since(tokio::time::Instant::now()));
+        let waited_until = tokio::time::Instant::now() + wait;
+        while let Some(message) = asking.next_from(server, waited_until.saturating_duration_since(tokio::time::Instant::now())).await {
+            if matches!(&message, Message::JoinAnswer { session: answered, .. } if answered == session) {
+                return Some(message);
+            }
+        }
+        let _ = asking.resend(&event).await;
+    }
+    None
+}
+
+/// The host's side of joining by code: listens for asks to the server's code key while it runs,
+/// and answers each one the server would let in with the way to reach this computer.
+async fn listen_for_code_joins(app: AppHandle, id: String) {
+    use wisp_core::social::StreamExt as _;
+    let Some(dir) = store(&app.state::<Paths>()).dir_of(&id) else {
+        return;
+    };
+    let Ok(code) = wisp_core::codes::ServerCode::load_or_make(&dir.join(CODE_FILE)) else {
+        return;
+    };
+    let relays = relays();
+    // Relays come and go: listen again after a quiet failure.
+    loop {
+        let Ok((client, mut notifications)) = wisp_core::codes::listen(code.keys(), &relays).await else {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            continue;
+        };
+        let mut answered = HashSet::new();
+        while let Some(notification) = notifications.next().await {
+            let wisp_core::social::ClientNotification::Event { event, .. } = notification else {
+                if matches!(notification, wisp_core::social::ClientNotification::Shutdown) {
+                    break;
+                }
+                continue;
+            };
+            let Some(received) = wisp_core::social::unwrap(code.keys(), &event) else {
+                continue;
+            };
+            let Message::JoinRequest { session, offer, player, .. } = received.message else {
+                continue;
+            };
+            if now_ms() - received.at.min(now_ms()) > wisp_core::social::JOIN_FRESH_MS || !answered.insert(session.clone()) {
+                continue;
+            }
+            let (app, id, client, relays, keys, asker) = (app.clone(), id.clone(), client.clone(), relays.clone(), code.keys().clone(), received.from);
+            tauri::async_runtime::spawn(async move {
+                let answer = answer_code_join(&app, &id, &session, &offer, player.as_ref()).await;
+                if let Ok(event) = wisp_core::social::wrap(&keys, &asker, &answer) {
+                    let _ = wisp_core::social::publish_on(&client, &relays, &event).await;
+                }
+            });
+        }
+        client.shutdown().await;
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
+}
+
+async fn answer_code_join(app: &AppHandle, id: &str, session: &str, offer: &Offer, player: Option<&Player>) -> Message {
+    let refuse = |error: String| Message::JoinAnswer { session: session.to_string(), offer: None, server: None, error: Some(error), starting: false };
+    let Some(server) = store(&app.state::<Paths>()).get(id) else {
+        return refuse("That server isn't there anymore.".into());
+    };
+    if !up_within(app, id, STARTING_WAIT).await {
+        return Message::JoinAnswer { session: session.to_string(), offer: None, server: None, error: Some(format!("{} is still starting. Try again in a minute.", server.name)), starting: true };
+    }
+    if process_of(app, id).is_none_or(|process| process.state() != RunState::Running) {
+        return refuse(format!("{} isn't running right now.", server.name));
+    }
+    let Some(player) = player else {
+        return refuse("Update Wisp to join this server.".into());
+    };
+    if let Err(error) = admits(app, id, &player.name, &player.uuid) {
+        trace(app, "host", &format!("turned {} away from {} (code): {error}", player.name, server.name));
+        return refuse(error);
+    }
+    match open_link_to(app, &server, offer, Some(player)).await {
+        Ok(answer) => {
+            trace(app, "host", &format!("let {} into {} (code)", player.name, server.name));
+            emit(app, id, Change::Changed);
+            Message::JoinAnswer { session: session.to_string(), offer: Some(answer), server: Some(card(app, &server)), error: None, starting: false }
+        }
+        Err(error) => refuse(error),
+    }
 }
 
 /// The host's mod list. A host whose server is still starting (or just up and still listing its
@@ -2535,6 +3064,11 @@ async fn bring(app: &AppHandle, instance_id: &str, address: &str) -> Result<(), 
     if hosted_here(app, address) {
         return Ok(());
     }
+    // Met as the game started: the host has this player's skin, and its skin server is here.
+    let key = door_key(address);
+    if lock(&app.state::<Hosting>().ahead).get(instance_id).is_some_and(|met| met.contains_key(&key)) {
+        return Ok(());
+    }
     // Only Wisp's doors (their server list answer carries its mark): nobody else's server is
     // knocked on.
     let status = wisp_core::servers::status(address).await;
@@ -2553,41 +3087,119 @@ async fn bring(app: &AppHandle, instance_id: &str, address: &str) -> Result<(), 
         }
         previous.link.close();
     }
+    let Some(ahead) = meet_door(app, address).await? else {
+        return Ok(());
+    };
+    trace(app, "minecraft", &format!("{}: skin handed in as the game connected", short(address)));
+    remember_join(app, instance_id.to_string(), Joined { link: ahead.link, endpoint: None, forwarding: ahead.forwarding, skins: None }).await;
+    watch_joined_game(app.clone(), instance_id.to_string());
+    Ok(())
+}
+
+/// Knocks on a Wisp server's door as this player, hands in who they are and their skin, and opens
+/// the way to its skin server here (on the port its skin addresses name). None when the server
+/// has no skin server (builds where players sign in with Microsoft).
+async fn meet_door(app: &AppHandle, address: &str) -> Result<Option<Ahead>, String> {
     let paths = app.state::<Paths>();
     let account = paths.accounts().active().ok_or("No account")?;
     let keys = Keys::new().map_err(|error| error.to_string())?;
     let ask = tunnel::Ask { name: account.name.clone(), uuid: account.uuid.replace('-', "").to_ascii_lowercase() };
     let (link, _) = tunnel::ask_door(address, &keys, &ask).await.map_err(|error| error.to_string())?;
-    // Its skin server's port is in its list, which is ready by the time anyone can join.
-    let manifest = link.manifest().await.map_err(|error| error.to_string())?;
-    let Some(host_port) = serde_json::from_slice::<Pack>(&manifest).ok().and_then(|pack| pack.skin_port) else {
-        link.close();
-        return Ok(());
-    };
     use base64::Engine;
     let worn = crate::worn_skin(&paths.data);
     let upload = Upload {
         name: account.name.clone(),
-        uuid: account.uuid.replace('-', "").to_ascii_lowercase(),
+        uuid: ask.uuid.clone(),
         slim: worn.as_ref().is_some_and(|skin| skin.slim),
         png: worn.map(|skin| base64::engine::general_purpose::STANDARD.encode(skin.png)),
     };
-    if let Err(error) = link.hand_in(&upload).await {
+    // The skin first (the host's login waits for it), the list beside it: through a tunnel each
+    // is a connection of its own, and every round trip counts.
+    let (handed, manifest) = tokio::join!(link.hand_in(&upload), link.manifest());
+    if let Err(error) = handed {
         link.close();
         return Err(error.to_string());
     }
-    // Skin addresses in the host's answers name its own port on 127.0.0.1: the same port here
-    // leads to it, through the link.
-    let forwarding = match link.forward_skins(host_port).await {
-        Ok((_, task)) => task,
+    let manifest = match manifest {
+        Ok(manifest) => manifest,
         Err(error) => {
             link.close();
             return Err(error.to_string());
         }
     };
-    remember_join(app, instance_id.to_string(), Joined { link, endpoint: None, forwarding, skins: None }).await;
-    watch_joined_game(app.clone(), instance_id.to_string());
-    Ok(())
+    let Some(host_port) = serde_json::from_slice::<Pack>(&manifest).ok().and_then(|pack| pack.skin_port) else {
+        link.close();
+        return Ok(None);
+    };
+    // Skin addresses in the host's answers name its own port on 127.0.0.1: the same port here
+    // leads to it, through the link.
+    match link.forward_skins(host_port).await {
+        Ok((_, forwarding)) => Ok(Some(Ahead { link, forwarding })),
+        Err(error) => {
+            link.close();
+            Err(error.to_string())
+        }
+    }
+}
+
+/// An address as the game's list and its "Connecting to" line may each write it.
+fn door_key(address: &str) -> String {
+    let address = address.trim().to_ascii_lowercase();
+    address.strip_suffix(&format!(":{}", core_hosting::DEFAULT_PORT)).map(str::to_string).unwrap_or(address)
+}
+
+/// Before a game starts: meets every Wisp server in its own list (`doors`, already pinged), so
+/// whichever the player joins, the host has their skin before the login asks for it, and the
+/// other players' skins come through from the first moment. Closed when the game closes.
+pub fn bring_skins_ahead(app: &AppHandle, instance_id: &str, doors: Vec<String>) {
+    if !signs_in_through_wisp() || doors.is_empty() {
+        return;
+    }
+    let (app, instance_id) = (app.clone(), instance_id.to_string());
+    tauri::async_runtime::spawn(async move {
+        let doors: Vec<String> = doors.into_iter().filter(|address| !hosted_here(&app, address)).take(6).collect();
+        let meetings: Vec<_> = doors
+            .into_iter()
+            .map(|address| {
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let met = tokio::time::timeout(Duration::from_secs(20), meet_door(&app, &address)).await;
+                    (address, met)
+                })
+            })
+            .collect();
+        let mut kept = HashMap::new();
+        for meeting in meetings {
+            let Ok((address, met)) = meeting.await else {
+                continue;
+            };
+            match met {
+                Ok(Ok(Some(ahead))) => {
+                    trace(&app, "minecraft", &format!("{}: skin handed in before the game started", short(&address)));
+                    kept.insert(door_key(&address), ahead);
+                }
+                Ok(Ok(None)) => {}
+                Ok(Err(error)) => trace(&app, "minecraft", &format!("{}: couldn't hand in the skin ahead: {error}", short(&address))),
+                Err(_) => trace(&app, "minecraft", &format!("{}: the door didn't answer in 20 s", short(&address))),
+            }
+        }
+        if kept.is_empty() {
+            return;
+        }
+        let previous = lock(&app.state::<Hosting>().ahead).insert(instance_id.clone(), kept);
+        for (_, ahead) in previous.into_iter().flatten() {
+            ahead.close();
+        }
+        // Kept while the game is getting ready and playing; closed after.
+        let playing = |app: &AppHandle| crate::library::busy(&app.state::<Launches>(), &instance_id);
+        while playing(&app) {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+        let ended = lock(&app.state::<Hosting>().ahead).remove(&instance_id);
+        for (_, ahead) in ended.into_iter().flatten() {
+            ahead.close();
+        }
+    });
 }
 
 /// Whether `address` is one of the servers running here (playing on your own server).
@@ -2622,5 +3234,17 @@ async fn remember_join(app: &AppHandle, instance_id: String, joined: Joined) {
         if let Some(endpoint) = previous.endpoint {
             endpoint.close().await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_address_reads_the_same_from_the_list_and_the_connecting_line() {
+        assert_eq!(door_key("Wap-Pea.tun.ply.gg"), "wap-pea.tun.ply.gg");
+        assert_eq!(door_key(" play.example.net:25565 "), "play.example.net");
+        assert_eq!(door_key("play.example.net:25566"), "play.example.net:25566");
     }
 }

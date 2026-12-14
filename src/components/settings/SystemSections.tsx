@@ -146,7 +146,7 @@ export function PrivacySection({ settings, update }: SectionProps) {
       <Row label="Who Wisp talks to" stacked>
         <ul className="flex flex-col gap-2">
           {CONNECTIONS.map((connection) => (
-            <li key={connection.who} className="rounded-xl bg-ink-900/50 px-3.5 py-2.5 text-[13px]">
+            <li key={connection.who} className="ui-well rounded-xl bg-ink-900/50 px-3.5 py-2.5 text-[13px]">
               <span className="font-bold">{connection.who}</span> <span className="text-mute">· {connection.why}</span>
             </li>
           ))}
@@ -164,7 +164,7 @@ function ThirdPartyNotices() {
   return (
     <details className="mt-2 text-mute-2">
       <summary className="cursor-pointer font-semibold text-cream-300 hover:text-cream">Third-party notices</summary>
-      <pre className="mt-2 max-h-48 overflow-y-auto whitespace-pre-wrap rounded-xl bg-ink-900/60 p-3 font-mono text-[11px] leading-relaxed">{notice}</pre>
+      <pre className="ui-well mt-2 max-h-48 overflow-y-auto whitespace-pre-wrap rounded-xl bg-ink-900/60 p-3 font-mono text-[11px] leading-relaxed">{notice}</pre>
     </details>
   );
 }
@@ -292,7 +292,7 @@ function InviteTesterRow() {
   };
   return (
     <Row label="Invite a tester" description="Send this code to a friend who owns Minecraft. Pasted into Settings, About in their Wisp, it switches their copy to tester builds too." stacked>
-      <div className="flex max-w-md items-center gap-2 rounded-xl bg-ink-900/60 py-1.5 pl-3.5 pr-1.5">
+      <div className="ui-well flex max-w-md items-center gap-2 rounded-xl bg-ink-900/60 py-1.5 pl-3.5 pr-1.5">
         <code className="min-w-0 flex-1 truncate font-mono text-[13px] tracking-wide text-cream-300" title={value}>
           {value}
         </code>
@@ -356,7 +356,7 @@ function JoinTesterRow() {
             setCode(event.target.value);
             if (joining.phase === "idle" && joining.error) setJoining({ phase: "idle", error: null });
           }}
-          className="h-11 min-w-0 flex-1 basis-64 rounded-xl border border-cream/12 bg-ink-900/60 px-3.5 font-mono text-[13px] tracking-wide text-cream placeholder:text-mute-2 transition-colors hover:border-cream/25 focus:border-cream/40 focus:outline-none disabled:opacity-60"
+          className="h-11 min-w-0 flex-1 basis-64 ui-field rounded-xl border border-cream/12 bg-ink-900/60 px-3.5 font-mono text-[13px] tracking-wide text-cream placeholder:text-mute-2 transition-colors hover:border-cream/25 focus:border-cream/40 focus:outline-none disabled:opacity-60"
         />
         <Button type="submit" icon={busy ? LoaderCircle : KeyRound} disabled={!ready || busy} className={busy ? "[&>svg]:animate-spin" : undefined}>
           {label}

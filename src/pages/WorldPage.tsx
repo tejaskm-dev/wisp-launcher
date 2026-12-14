@@ -101,7 +101,7 @@ export function WorldPage({ worldId, backTo, onBack }: { worldId: string; backTo
     return (
       <Page>
         <BackButton label={BACK_LABELS[backTo] ?? "Back"} onBack={onBack} />
-        <EmptyState title="That world isn't here anymore" body="It may have been deleted or moved. Its restore points are still in the Journal." actions={<Button onClick={onBack}>Go back</Button>} />
+        <EmptyState pose="map" title="That world isn't here anymore" body="It may have been deleted or moved. Its restore points are still in the Journal." actions={<Button onClick={onBack}>Go back</Button>} />
       </Page>
     );
   }
@@ -196,7 +196,7 @@ export function WorldPage({ worldId, backTo, onBack }: { worldId: string; backTo
 
       <m.dl variants={fadeUp} className="grid grid-cols-2 gap-3 md:grid-cols-4">
         {stats.map((stat) => (
-          <div key={stat.label} className="rounded-2xl border border-cream/7 bg-ink-800 px-4 py-3.5">
+          <div key={stat.label} className="ui-well rounded-2xl border border-cream/7 bg-ink-800 px-4 py-3.5">
             <dt className="flex items-center gap-1.5 text-xs font-semibold text-mute">
               {stat.icon}
               {stat.label}
@@ -255,7 +255,7 @@ export function WorldPage({ worldId, backTo, onBack }: { worldId: string; backTo
             ) : (
               <ul className="flex flex-col gap-2">
                 {restorePoints.map((point) => (
-                  <li key={point.id} className="group flex items-center gap-3 rounded-2xl border border-cream/7 bg-ink-800 px-3.5 py-2.5">
+                  <li key={point.id} className="ui-card group flex items-center gap-3 rounded-2xl border border-cream/7 bg-ink-800 px-3.5 py-2.5">
                     <code className="rounded-md bg-cream/8 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-cream-300">{point.id.slice(0, 7)}</code>
                     <div className="min-w-0 flex-1">
                       <p className="truncate text-[13px] font-bold">{point.label ?? (point.reason === "auto" ? "After playing" : point.reason === "manual" ? "Made by you" : point.reason === "sync" ? "When it synced" : "Before a restore")}</p>

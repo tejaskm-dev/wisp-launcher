@@ -7,6 +7,8 @@ pub mod curseforge;
 pub mod device;
 pub mod doctor;
 pub mod feeds;
+pub mod friend_codes;
+pub mod friend_names;
 pub mod game_logs;
 pub mod game_options;
 pub mod home;
@@ -20,6 +22,7 @@ pub mod loaders;
 pub mod modpack;
 pub mod modrinth;
 pub mod nbt;
+pub mod notifications;
 pub mod performance;
 #[cfg(feature = "playit")]
 pub mod playit;

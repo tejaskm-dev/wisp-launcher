@@ -63,7 +63,7 @@ export function InstancesPage() {
           ))}
         </Loading>
       ) : instances.length === 0 ? (
-        <EmptyState
+        <EmptyState pose="crate"
           art={<BlockStack />}
           title="No instances yet"
           body="Make one to pick a Minecraft version and, if you like, a mod loader. Keep as many as you want, each with its own mods."

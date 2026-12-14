@@ -65,7 +65,7 @@ export function FilterPanel(props: FilterPanelProps) {
   return (
     <aside
       aria-label="Filters"
-      className="flex flex-col overflow-hidden rounded-[22px] border border-cream/8 bg-ink-800/70 lg:sticky lg:top-24 lg:max-h-[calc(100vh-7.5rem)]"
+      className="ui-panel flex flex-col overflow-hidden rounded-[22px] border border-cream/8 bg-ink-800/70 lg:sticky lg:top-24 lg:max-h-[calc(100vh-7.5rem)]"
     >
       <div className="flex items-center gap-2 border-b border-cream/7 px-4 py-3.5">
         <Filter size={15} className="text-mute" aria-hidden="true" />

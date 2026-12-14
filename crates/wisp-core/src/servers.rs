@@ -356,7 +356,7 @@ pub async fn statuses(addresses: Vec<String>) -> Vec<ServerStatus> {
 
 /// Where to connect: an address without a port may point elsewhere through an SRV record, the
 /// way the game looks it up.
-pub(crate) async fn resolve(address: &ServerAddress) -> (String, u16) {
+pub async fn resolve(address: &ServerAddress) -> (String, u16) {
     if let Some(port) = address.port {
         return (address.host.clone(), port);
     }

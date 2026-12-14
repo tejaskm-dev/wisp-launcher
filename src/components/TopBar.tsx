@@ -1,9 +1,11 @@
-import { Bell, CloudAlert, CloudCheck, CloudOff, Hourglass, Search, TriangleAlert, X, type LucideIcon } from "lucide-react";
+import { CloudAlert, CloudCheck, CloudOff, Hourglass, Search, TriangleAlert, X, type LucideIcon } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
 import { useEffect, useRef, useState } from "react";
 import type { SyncStatus } from "../data/types";
 import { modKey } from "../lib/platform";
-import { Ghost } from "./brand/Ghost";
+import { useApp } from "../state/AppContext";
+import { BellIcon, NotificationCenter } from "./notifications/NotificationCenter";
+import { useNotifications } from "./notifications/useNotifications";
 import { Popover } from "./ui/Popover";
 
 interface TopBarProps {
@@ -21,6 +23,8 @@ export function TopBar({ sync, onOpenSync, revealed, query, onQueryChange }: Top
   const searchRef = useRef<HTMLInputElement>(null);
   const bellRef = useRef<HTMLButtonElement>(null);
   const [inboxOpen, setInboxOpen] = useState(false);
+  const { now } = useApp();
+  const inbox = useNotifications();
 
   // ⌘K / Ctrl+K jumps to search from anywhere.
   useEffect(() => {
@@ -88,31 +92,46 @@ export function TopBar({ sync, onOpenSync, revealed, query, onQueryChange }: Top
         <button
           ref={bellRef}
           type="button"
-          aria-label="Notifications"
+          aria-label={inbox.list.unread > 0 ? `Notifications, ${inbox.list.unread} new` : "Notifications"}
           aria-expanded={inboxOpen}
           onClick={() => setInboxOpen((open) => !open)}
           className="grid size-10 place-items-center rounded-xl text-cream-400 transition-colors hover:bg-cream/5 hover:text-cream aria-expanded:bg-cream/8 aria-expanded:text-cream"
         >
-          <Bell size={20} aria-hidden="true" />
+          <BellIcon unread={inbox.list.unread} />
         </button>
-        <Popover open={inboxOpen} anchorRef={bellRef} placement="bottom-end" onClose={() => setInboxOpen(false)} label="Notifications" className="w-[300px]">
-          <div className="flex flex-col items-center gap-1.5 px-5 pb-6 pt-5 text-center">
-            <Ghost size={46} sleeping floating className="mb-2" />
-            <p className="font-display text-[17px] font-bold">All quiet</p>
-            <p className="text-[13px] leading-relaxed text-mute">Downloads, sync and update news will show up here.</p>
-          </div>
+        <Popover open={inboxOpen} anchorRef={bellRef} placement="bottom-end" onClose={() => setInboxOpen(false)} label="Notifications">
+          <NotificationCenter
+            list={inbox.list}
+            now={now}
+            onOpen={(item) => {
+              inbox.open(item);
+              if (item.target) setInboxOpen(false);
+            }}
+            onRead={inbox.read}
+            onReadAll={inbox.readAll}
+            onDismiss={inbox.dismiss}
+            onClear={inbox.clear}
+            onAction={async (item, action) => {
+              await inbox.act(item, action);
+              if (action.kind !== "accept-friend" && action.kind !== "decline-friend") setInboxOpen(false);
+            }}
+            onSettings={() => {
+              setInboxOpen(false);
+              inbox.openSettings();
+            }}
+          />
         </Popover>
       </div>
     </m.header>
   );
 }
 
-function chipKey(sync: SyncStatus): string {
+export function chipKey(sync: SyncStatus): string {
   return sync.state === "off" ? "off" : sync.conflicts > 0 ? "choose" : sync.phase;
 }
 
 /** Where sync stands, in a word, and the way to its page. */
-function SyncChip({ sync, onOpen }: { sync: SyncStatus; onOpen: () => void }) {
+export function SyncChip({ sync, onOpen, className }: { sync: SyncStatus; onOpen: () => void; className?: string }) {
   let Icon: LucideIcon = CloudOff;
   let label = "Sync off";
   let tone = "text-cream-400";
@@ -135,7 +154,10 @@ function SyncChip({ sync, onOpen }: { sync: SyncStatus; onOpen: () => void }) {
       animate={{ opacity: 1, y: 0 }}
       exit={{ opacity: 0, y: -6 }}
       title={sync.state === "on" ? (sync.message ?? `Syncing with ${sync.label}`) : "Cloud sync is off"}
-      className="flex h-9 items-center gap-2 rounded-full border border-cream/10 px-3.5 text-[13px] font-semibold text-cream-400 transition-colors hover:border-cream/25 hover:text-cream"
+      className={
+        className ??
+        "flex h-9 items-center gap-2 rounded-full border border-cream/10 px-3.5 text-[13px] font-semibold text-cream-400 transition-colors hover:border-cream/25 hover:text-cream"
+      }
     >
       <Icon size={14} className={tone} aria-hidden="true" />
       {label}

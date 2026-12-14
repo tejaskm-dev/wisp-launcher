@@ -1,0 +1,390 @@
+/*
+ * Azure: Wisp's shrine in cold moonlight. It wears Wisp's kit (kit.css, which applies because the root
+ * keeps data-look="modern"), and this sheet re-dresses it with Azure's own pieces from
+ * src/assets/azure/kit, under data-skin="azure".
+ *
+ *   Moon paper  what you act on first, and what's chosen: torn moon-white paper.
+ *   Plank       the second choice: deep indigo lacquer with a silver trim line.
+ *   Frost       panels, cards and fields: frosted indigo glass with a fine silver hairline.
+ *   Cloth       what hangs over the page (menus, dialogs, notes): indigo weave with a stitched
+ *               silver and lavender trim, hung from indigo scroll rods.
+ *   Spirit      "on", focus and progress: a cyan spirit flame, and its cold light.
+ *
+ * Every rule starts :root[data-skin="azure"][data-look], one attribute more than kit.css's
+ * :root[data-look="modern"], so it wins whatever the order. When kit.css gains a piece, this sheet
+ * may want its own version of it.
+ */
+
+:root[data-skin="azure"][data-look] {
+  /* Deep night, indigo and slate blue; surfaces a little see-through over the blurred scene. */
+  --color-ink-950: #070a1f;
+  --color-ink-900: #0b1030;
+  --color-ink-850: rgb(14 20 52 / 0.9);
+  --color-ink-800: rgb(22 31 74 / 0.8);
+  --color-ink-750: rgb(30 40 90 / 0.86);
+  --color-ink-700: rgb(42 53 102 / 0.94);
+  /* Moon silver for text. */
+  --color-cream: #e6ebf7;
+  --color-cream-200: #d5ddef;
+  --color-cream-300: #c3cde5;
+  --color-cream-400: #aab6d4;
+  --color-mute: #929dbd;
+  --color-mute-2: #7883a6;
+  --azure-cyan: 127 211 255;
+  --azure-lavender: 185 163 227;
+  --top-shade: 9 13 38;
+  scrollbar-color: rgb(227 233 246 / 0.2) transparent;
+}
+:root[data-skin="azure"][data-look] ::selection {
+  background: rgb(var(--azure-cyan) / 0.3);
+}
+:root[data-skin="azure"][data-look] :focus-visible {
+  outline-color: rgb(var(--azure-cyan) / 0.8);
+}
+
+/* ── The window: the scene's shade and scrims go from warm black to night blue ── */
+
+:root[data-skin="azure"][data-look] .frame-shade {
+  background:
+    linear-gradient(to bottom, rgb(9 12 34 / 0.45), rgb(9 12 34 / 0.8) 42%, rgb(7 9 26 / 0.92)),
+    radial-gradient(ellipse at 50% 0%, transparent 40%, rgb(5 7 20 / 0.5));
+}
+:root[data-skin="azure"][data-look] .scene-scrims {
+  background:
+    linear-gradient(to bottom, rgb(7 10 28 / 0.6), rgb(7 10 28 / 0) 120px),
+    linear-gradient(to top, rgb(7 10 28 / 0.94), rgb(7 10 28 / 0.6) 15%, rgb(7 10 28 / 0) 36%),
+    linear-gradient(to right, rgb(7 10 28 / 0.55), rgb(7 10 28 / 0) 300px);
+}
+/* The moon's glow is cold; the lanterns stay warm, the one warm note in the scene. */
+:root[data-skin="azure"][data-look] .lantern-glow.moon-breathe {
+  background: radial-gradient(closest-side, rgb(214 228 255 / 0.4), rgb(150 180 255 / 0.14) 45%, rgb(120 150 255 / 0) 100%);
+}
+:root[data-skin="azure"][data-look] .ghost-halo {
+  background: radial-gradient(closest-side, rgb(190 215 255 / 0.18), rgb(190 215 255 / 0) 100%);
+}
+:root[data-skin="azure"][data-look] .home-sheet {
+  background: linear-gradient(180deg, rgb(16 22 56 / 0.93), rgb(9 13 36 / 0.97) 220px);
+}
+
+/* ── The washi banner (PaperStrip.tsx) ── */
+
+/* The page you're on: pinned on moon paper, its icon lit with spirit light. */
+.strip-marker {
+  filter: drop-shadow(0 0 7px rgb(127 211 255 / 0.55)) drop-shadow(0 3px 3px rgb(4 6 20 / 0.45));
+}
+.strip-lit {
+  filter: drop-shadow(0 0 4px rgb(127 211 255 / 0.8));
+}
+.strip-icon {
+  filter: drop-shadow(0 1px 0 rgb(4 6 20 / 0.5));
+}
+.strip-cord {
+  height: 6px;
+  background: url("../../assets/azure/kit/rope.webp") left center / auto 100% repeat-x;
+  opacity: 0.8;
+}
+
+/* ── The torn-paper Play (ParchmentButton.tsx) ── */
+
+:root[data-skin="azure"][data-look] .parchment-play {
+  border-image-slice: 30 40 fill;
+  border-image-width: 18px 26px;
+  color: #161f4a;
+}
+.torn-ribbon {
+  transform-origin: 0% 50%;
+  animation: ribbon-sway 5.5s ease-in-out infinite;
+}
+@keyframes ribbon-sway {
+  0%,
+  100% {
+    transform: rotate(0deg);
+  }
+  50% {
+    transform: rotate(-5deg);
+  }
+}
+.torn-flame {
+  filter: drop-shadow(0 0 6px rgb(127 211 255 / 0.85));
+  animation: spirit-flicker 2.4s ease-in-out infinite;
+}
+@keyframes spirit-flicker {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 1;
+  }
+  35% {
+    transform: translate3d(1px, -3px, 0) scale(1.08);
+    opacity: 0.85;
+  }
+  70% {
+    transform: translate3d(-1px, -1px, 0) scale(0.95);
+    opacity: 0.95;
+  }
+}
+[data-idle] :is(.torn-ribbon, .torn-flame) {
+  animation-play-state: paused;
+}
+
+/* ── Frost: panels, cards and empty states ── */
+
+:root[data-skin="azure"][data-look] :is(.wisp-surface, .ui-panel, .wisp-card, .ui-card) {
+  background:
+    radial-gradient(260px circle at var(--mx, -999px) var(--my, -999px), rgb(var(--azure-cyan) / 0.07), transparent 70%),
+    linear-gradient(180deg, rgb(26 36 86 / 0.72), rgb(14 20 54 / 0.82));
+  box-shadow: 0 28px 56px -36px rgb(0 0 0 / 0.9);
+}
+:root[data-skin="azure"][data-look] :is(.wisp-card, .ui-card):is(:hover, :focus-within) {
+  background:
+    radial-gradient(260px circle at var(--mx, -999px) var(--my, -999px), rgb(var(--azure-cyan) / 0.1), transparent 70%),
+    linear-gradient(180deg, rgb(32 44 102 / 0.8), rgb(17 24 62 / 0.88));
+  box-shadow: 0 26px 50px -30px rgb(var(--azure-cyan) / 0.22);
+}
+/* The frame is a silver hairline with a faint lavender edge below, in place of the walnut. */
+:root[data-skin="azure"][data-look] :is(.wisp-surface, .ui-panel, .wisp-card, .ui-card, .ui-empty)::before {
+  border: 1px solid rgb(227 233 246 / 0.16);
+  border-image: none;
+  box-shadow:
+    inset 0 1px 0 rgb(227 233 246 / 0.1),
+    inset 0 -1px 0 rgb(var(--azure-lavender) / 0.12);
+}
+:root[data-skin="azure"][data-look] :is(.wisp-surface, .ui-panel, .ui-empty)::after {
+  background: none;
+}
+:root[data-skin="azure"][data-look] :is(.wisp-card, .ui-card):is(:hover, :focus-within, [aria-pressed="true"])::before {
+  border-color: rgb(var(--azure-cyan) / 0.55);
+  border-image: none;
+  filter: drop-shadow(0 0 6px rgb(var(--azure-cyan) / 0.35));
+}
+:root[data-skin="azure"][data-look] :is(.wisp-surface, .ui-panel, .wisp-card, .ui-card, .ui-empty, .ui-stage) {
+  border-radius: 4px;
+}
+:root[data-skin="azure"][data-look] .ui-empty {
+  background: radial-gradient(ellipse at 50% 0%, rgb(var(--azure-cyan) / 0.08), transparent 65%), rgb(14 20 54 / 0.6);
+}
+:root[data-skin="azure"][data-look] .ui-stage::before {
+  border: 1px solid rgb(227 233 246 / 0.2);
+  border-image: none;
+}
+:root[data-skin="azure"][data-look] .ui-stage::after {
+  background: none;
+}
+:root[data-skin="azure"][data-look] .ui-panel-icon {
+  border: 1px solid rgb(227 233 246 / 0.14);
+  border-image: none;
+  border-radius: 6px;
+  background: radial-gradient(closest-side, rgb(var(--azure-cyan) / 0.18), transparent), rgb(7 10 31 / 0.5);
+  color: rgb(var(--azure-cyan));
+}
+:root[data-skin="azure"][data-look] .ui-subnav-item[aria-current="page"] {
+  border-image: url("../../assets/azure/kit/paper.webp") 30 40 fill / 9px 13px stretch;
+  color: #161f4a;
+  filter: drop-shadow(0 0 8px rgb(var(--azure-cyan) / 0.2));
+}
+
+/* ── Moon paper: primary buttons and every "chosen" mark ── */
+
+:root[data-skin="azure"][data-look] :is(.ui-btn-primary, .ui-seg-on, .ui-chip-on, .ui-tab-pill, .ui-menu-item[aria-checked="true"], .ui-tooltip, :is(button, a).bg-cream, span.tail.bg-cream) {
+  border-image: url("../../assets/azure/kit/paper.webp") 30 40 fill / 9px 13px stretch;
+  color: #161f4a;
+}
+:root[data-skin="azure"][data-look] .ui-btn-primary {
+  border-image-width: 11px 16px;
+}
+:root[data-skin="azure"][data-look] .ui-btn-primary:enabled:hover {
+  filter: drop-shadow(0 8px 16px rgb(var(--azure-cyan) / 0.24));
+}
+:root[data-skin="azure"][data-look] :is(.ui-menu-item[aria-checked="true"] .ui-menu-hint, .ui-tooltip kbd) {
+  color: rgb(22 31 74 / 0.6);
+}
+
+/* ── Plank: secondary buttons ── */
+
+:root[data-skin="azure"][data-look] .ui-btn-secondary {
+  border-image: url("../../assets/azure/kit/plank.webp") 16 22 fill / 9px 12px stretch;
+}
+
+/* ── Glass tracks and chips at rest ── */
+
+:root[data-skin="azure"][data-look] .ui-chip {
+  background-color: rgb(9 13 40 / 0.55);
+  border-color: rgb(227 233 246 / 0.15);
+}
+:root[data-skin="azure"][data-look] .ui-chip:hover {
+  background-color: rgb(26 36 86 / 0.75);
+  border-color: rgb(227 233 246 / 0.34);
+}
+:root[data-skin="azure"][data-look] :is(.ui-seg, .ui-tabs) {
+  background-color: rgb(7 10 31 / 0.5);
+  border-color: rgb(227 233 246 / 0.1);
+}
+
+/* ── Cloth: popovers, menus, dialogs, notes ── */
+
+:root[data-skin="azure"][data-look] :is(.ui-popover, .ui-dialog, .ui-toast) {
+  border-image: url("../../assets/azure/kit/cloth.webp") 24 fill / 14px round;
+}
+:root[data-skin="azure"][data-look] .ui-rod-top {
+  top: -46px;
+  height: 56px;
+  border-image: url("../../assets/azure/kit/rod-top.webp") 0 40 fill / 0 30px stretch;
+}
+:root[data-skin="azure"][data-look] .ui-rod-pin {
+  display: none;
+}
+:root[data-skin="azure"][data-look] .ui-rod-bottom {
+  bottom: -10px;
+  height: 20px;
+  border-image: url("../../assets/azure/kit/rod-bottom.webp") 0 40 fill / 0 30px stretch;
+}
+:root[data-skin="azure"][data-look] .ui-dialog-backdrop {
+  background: radial-gradient(ellipse at 50% 40%, rgb(8 11 32 / 0.6), rgb(4 6 20 / 0.86));
+}
+
+/* ── Spirit: toggles, sliders, progress ── */
+
+:root[data-skin="azure"][data-look] .ui-toggle {
+  border-image: url("../../assets/azure/kit/track.webp") 22 26 fill / 10px 12px stretch;
+}
+:root[data-skin="azure"][data-look] .toggle-slot-glow {
+  background: radial-gradient(ellipse 60% 90% at 72% 50%, rgb(150 225 255 / 0.55), rgb(var(--azure-cyan) / 0.18) 70%, transparent);
+}
+:root[data-skin="azure"][data-look] .lantern-lit {
+  filter: drop-shadow(0 0 5px rgb(var(--azure-cyan) / 0.8));
+}
+:root[data-skin="azure"][data-look] .wisp-range {
+  background:
+    linear-gradient(to right, transparent var(--fill, 0%), rgb(7 10 31 / 0.62) var(--fill, 0%)) left center / 100% 7px no-repeat,
+    url("../../assets/azure/kit/rope.webp") left center / auto 7px repeat-x;
+}
+:root[data-skin="azure"][data-look] .wisp-range::-webkit-slider-thumb {
+  width: 16px;
+  height: 24px;
+  background-image: url("../../assets/azure/kit/flame-on.webp");
+  filter: drop-shadow(0 0 5px rgb(var(--azure-cyan) / 0.7));
+}
+:root[data-skin="azure"][data-look] .wisp-range::-moz-range-thumb {
+  width: 16px;
+  height: 24px;
+  background-image: url("../../assets/azure/kit/flame-on.webp");
+  filter: drop-shadow(0 0 5px rgb(var(--azure-cyan) / 0.7));
+}
+:root[data-skin="azure"][data-look] .ui-progress {
+  background: rgb(7 10 31 / 0.65);
+}
+:root[data-skin="azure"][data-look] .ui-progress-fill.bg-cream {
+  background: linear-gradient(90deg, #c9eeff, rgb(var(--azure-cyan)));
+  box-shadow: 0 0 10px rgb(var(--azure-cyan) / 0.5);
+}
+:root[data-skin="azure"][data-look] .press-ring {
+  box-shadow:
+    0 0 0 1.5px rgb(var(--azure-cyan) / 0.5),
+    0 0 20px rgb(var(--azure-cyan) / 0.3);
+}
+
+/* ── Fields, wells and rows: frosted slots ── */
+
+:root[data-skin="azure"][data-look] :is(.ui-field, .ui-select) {
+  border: 1px solid rgb(227 233 246 / 0.16);
+  border-image: none;
+  border-radius: 5px;
+  background: rgb(7 10 31 / 0.55);
+  box-shadow: inset 0 1px 3px rgb(0 0 0 / 0.45);
+}
+:root[data-skin="azure"][data-look] :is(.ui-field:focus, .ui-field:focus-within, .ui-select[aria-expanded="true"]) {
+  border-color: rgb(var(--azure-cyan) / 0.6);
+  filter: drop-shadow(0 0 6px rgb(var(--azure-cyan) / 0.3));
+}
+:root[data-skin="azure"][data-look] :is(.ui-well, .ui-row) {
+  border: 1px solid rgb(227 233 246 / 0.09);
+  border-image: none;
+  border-radius: 5px;
+  background: rgb(7 10 31 / 0.4);
+}
+:root[data-skin="azure"][data-look] :is(.ui-row:enabled:hover, a.ui-row:hover) {
+  filter: brightness(1.2) drop-shadow(0 0 6px rgb(var(--azure-cyan) / 0.16));
+}
+:root[data-skin="azure"][data-look] .ui-note {
+  border: 1px solid rgb(var(--azure-lavender) / 0.25);
+  border-image: none;
+  border-radius: 5px;
+  background: radial-gradient(ellipse at 0% 0%, rgb(var(--azure-lavender) / 0.14), transparent 70%), rgb(7 10 31 / 0.55);
+}
+:root[data-skin="azure"][data-look] .ui-divider {
+  box-shadow:
+    inset 0 1px 0 rgb(0 0 0 / 0.45),
+    inset 0 -1px 0 rgb(190 205 255 / 0.08);
+}
+
+/* Small pieces drawn for Wisp, turned from warm wood and red to indigo and cyan. */
+:root[data-skin="azure"][data-look] :is(input[type="checkbox"], kbd) {
+  filter: hue-rotate(195deg) saturate(0.85);
+}
+:root[data-skin="azure"][data-look] .ui-count {
+  border-image: url("../../assets/azure/kit/seal.webp") 18 fill / 5px stretch;
+}
+:root[data-skin="azure"][data-look] .ui-rope {
+  background-image: url("../../assets/azure/kit/rope.webp");
+}
+
+/* ── Descriptions (mods, packs, changelogs) ── */
+
+:root[data-skin="azure"][data-look] .prose-wisp {
+  --prose-accent: rgb(var(--azure-cyan));
+  --prose-link-line: rgb(var(--azure-cyan) / 0.45);
+  --prose-line: rgb(227 233 246 / 0.12);
+  --prose-card: linear-gradient(180deg, rgb(26 36 86 / 0.62), rgb(14 20 54 / 0.74));
+  --prose-card-line: rgb(227 233 246 / 0.14);
+  --prose-card-line-hover: rgb(var(--azure-cyan) / 0.5);
+  --prose-radius: 5px;
+  --prose-q: #e6ebf7;
+  --prose-q-bg: rgb(var(--azure-lavender) / 0.3);
+  --prose-a: rgb(var(--azure-cyan));
+  --prose-a-bg: rgb(var(--azure-cyan) / 0.14);
+}
+:root[data-skin="azure"][data-look] .prose-wisp a:hover {
+  color: #bfe9ff;
+}
+:root[data-skin="azure"][data-look] .prose-wisp hr {
+  background:
+    url("../../assets/azure/kit/knot.webp") center / auto 100% no-repeat,
+    url("../../assets/azure/kit/rope.webp") left center / auto 6px repeat-x;
+}
+:root[data-skin="azure"][data-look] .prose-wisp :is([data-wisp="faq"], details) {
+  border: 1px solid var(--prose-card-line);
+  border-image: none;
+  border-radius: var(--prose-radius);
+}
+:root[data-skin="azure"][data-look] .prose-wisp :is([data-wisp="faq"], details):hover {
+  border-color: var(--prose-card-line-hover);
+}
+/* The question is stamped on the lavender seal; the answer on a scrap of moon paper. */
+:root[data-skin="azure"][data-look] .prose-wisp [data-wisp="qa-tag"] {
+  border-image: url("../../assets/azure/kit/seal.webp") 18 fill / 5px stretch;
+}
+:root[data-skin="azure"][data-look] .prose-wisp [data-wisp="a"] > [data-wisp="qa-tag"] {
+  border-image: url("../../assets/azure/kit/paper.webp") 30 40 fill / 5px 7px stretch;
+  color: #161f4a;
+}
+:root[data-skin="azure"][data-look] .prose-wisp summary::before {
+  filter: hue-rotate(195deg) saturate(0.8) brightness(1.1);
+}
+:root[data-skin="azure"][data-look] .prose-wisp :is(blockquote:not([data-wisp="faq"]), pre, [data-wisp="table"]) {
+  border: 1px solid rgb(227 233 246 / 0.1);
+  border-image: none;
+  border-radius: 5px;
+  background: rgb(7 10 31 / 0.5);
+}
+:root[data-skin="azure"][data-look] .prose-wisp blockquote:not([data-wisp="faq"]) {
+  background: radial-gradient(ellipse at 0% 0%, rgb(var(--azure-cyan) / 0.08), transparent 70%), rgb(7 10 31 / 0.5);
+}
+:root[data-skin="azure"][data-look] .prose-wisp [data-wisp="callout"] {
+  background: radial-gradient(ellipse at 0% 0%, color-mix(in srgb, var(--callout) 16%, transparent), transparent 70%), rgb(7 10 31 / 0.5);
+}
+:root[data-skin="azure"][data-look] .prose-wisp code {
+  color: #bfe9ff;
+}
+:root[data-skin="azure"][data-look] .prose-wisp th {
+  background: rgb(var(--azure-cyan) / 0.07);
+}

@@ -21,6 +21,8 @@ const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 /// How long a server's word lasts on the relays without being said again.
 const LASTS: Duration = Duration::from_secs(2 * 24 * 60 * 60);
 const ASK_WITHIN: Duration = Duration::from_secs(8);
+/// How long looking up or publishing waits for the relays to connect first.
+const CONNECT_WITHIN: Duration = Duration::from_secs(5);
 
 #[derive(Debug, thiserror::Error)]
 pub enum CodeError {
@@ -28,6 +30,14 @@ pub enum CodeError {
     Nostr(String),
     #[error("the relays couldn't be reached")]
     Offline,
+}
+
+/// A code looked up: what the server last said, and the server's own key (joining by code asks it
+/// through the relays, so a server with no public address can still be reached).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Found {
+    pub card: CodeCard,
+    pub key: PublicKey,
 }
 
 /// What a code tells whoever has it.
@@ -53,6 +63,10 @@ pub struct CodeCard {
     pub max_players: u32,
     #[serde(default)]
     pub mods: u32,
+    /// The key the server's skins are signed with (base64 DER), so a game joining it from its
+    /// own list trusts everyone's skins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skin_key: Option<String>,
     /// Unix milliseconds, when the server said it.
     pub at: i64,
 }
@@ -175,6 +189,11 @@ impl ServerCode {
     pub async fn publish(&self, card: &CodeCard, relays: &[String]) -> Result<(), CodeError> {
         publish(&self.keys, card, relays).await
     }
+
+    /// The server's key: asks to join by code are wrapped to it.
+    pub fn keys(&self) -> &Keys {
+        &self.keys
+    }
 }
 
 async fn client(relays: &[String]) -> Result<nostr_sdk::prelude::Client, CodeError> {
@@ -190,31 +209,115 @@ async fn client(relays: &[String]) -> Result<nostr_sdk::prelude::Client, CodeErr
     if added == 0 {
         return Err(CodeError::Offline);
     }
-    client.connect().await;
+    // Waits a moment for them: asking before any relay is connected finds nothing.
+    client.connect().and_wait(CONNECT_WITHIN).await;
     Ok(client)
 }
 
-/// Says where the server is, on the relays.
+/// Says where the server is, on the relays: done once one of them has it (a slow relay no longer
+/// makes a publish that worked look failed).
 pub async fn publish(keys: &Keys, card: &CodeCard, relays: &[String]) -> Result<(), CodeError> {
     let event = card_event(keys, card)?;
     let client = client(relays).await?;
-    let sent = tokio::time::timeout(ASK_WITHIN, client.send_event(&event)).await;
+    let sent = crate::social::publish_on(&client, relays, &event).await;
+    // The other relays finish in the background; give them a moment before closing.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
     client.shutdown().await;
-    match sent {
-        Ok(Ok(output)) if !output.success.is_empty() => Ok(()),
-        Ok(Ok(_)) | Err(_) => Err(CodeError::Offline),
-        Ok(Err(error)) => Err(CodeError::Nostr(error.to_string())),
-    }
+    sent.map(|_| ()).map_err(|_| CodeError::Offline)
 }
 
 /// Finds the server a code belongs to, as it last said. None when no relay has heard of it.
 pub async fn resolve(code: &str, relays: &[String]) -> Result<Option<CodeCard>, CodeError> {
+    Ok(find(code, relays).await?.map(|found| found.card))
+}
+
+/// Finds the server a code belongs to, with its key.
+pub async fn find(code: &str, relays: &[String]) -> Result<Option<Found>, CodeError> {
     let client = client(relays).await?;
-    let filter = Filter::new().kind(Kind::Custom(KIND)).identifier(lookup(code));
-    let found = client.fetch_events(filter).timeout(ASK_WITHIN).await;
+    let found = find_with(&client, code).await;
     client.shutdown().await;
-    let events = found.map_err(|error| CodeError::Nostr(error.to_string()))?;
-    Ok(events.into_iter().filter_map(|event| read_card(code, &event)).max_by_key(|card| card.at))
+    found
+}
+
+/// `find` on a client already connected.
+pub async fn find_with(client: &nostr_sdk::prelude::Client, code: &str) -> Result<Option<Found>, CodeError> {
+    let filter = Filter::new().kind(Kind::Custom(KIND)).identifier(lookup(code));
+    let events = client.fetch_events(filter).timeout(ASK_WITHIN).await.map_err(|error| CodeError::Nostr(error.to_string()))?;
+    Ok(newest(code, events))
+}
+
+/// The newest of a server's own events for a code.
+fn newest(code: &str, events: impl IntoIterator<Item = Event>) -> Option<Found> {
+    events.into_iter().filter_map(|event| read_card(code, &event).map(|card| Found { card, key: event.pubkey })).max_by_key(|found| found.card.at)
+}
+
+/// Joining by code without an address: the joiner wraps its ask to the server's key from a key of
+/// its own made for the one join, and listens for the answer wrapped back to that key. The host's
+/// Wisp listens for asks to each running server's key (see `listen`).
+pub struct Asking {
+    client: nostr_sdk::prelude::Client,
+    keys: Keys,
+    relays: Vec<String>,
+    /// Behind a lock only so an ask can be shared between tasks.
+    notifications: tokio::sync::Mutex<crate::social::Notifications>,
+}
+
+impl Asking {
+    /// Connects and starts listening for answers, before anything is asked.
+    pub async fn open(relays: &[String]) -> Result<Self, CodeError> {
+        let client = client(relays).await?;
+        let notifications = client.notifications();
+        let keys = Keys::generate();
+        let since = Timestamp::from_secs(Timestamp::now().as_secs().saturating_sub(3 * 24 * 60 * 60));
+        client.subscribe(Filter::new().kind(Kind::GiftWrap).pubkey(keys.public_key()).since(since)).await.map_err(|error| CodeError::Nostr(error.to_string()))?;
+        Ok(Self { client, keys, relays: relays.to_vec(), notifications: tokio::sync::Mutex::new(notifications) })
+    }
+
+    pub fn client(&self) -> &nostr_sdk::prelude::Client {
+        &self.client
+    }
+
+    /// Wraps a message to the server and sends it (done once a relay has it).
+    pub async fn send(&self, server: &PublicKey, message: &crate::social::Message) -> Result<Event, CodeError> {
+        let event = crate::social::wrap(&self.keys, server, message).map_err(|error| CodeError::Nostr(error.to_string()))?;
+        self.resend(&event).await?;
+        Ok(event)
+    }
+
+    /// Sends an ask again, unchanged (the host takes it once).
+    pub async fn resend(&self, event: &Event) -> Result<(), CodeError> {
+        crate::social::publish_on(&self.client, &self.relays, event).await.map(|_| ()).map_err(|_| CodeError::Offline)
+    }
+
+    /// The next message the server sends back (only from `server`), within `within`.
+    pub async fn next_from(&self, server: &PublicKey, within: Duration) -> Option<crate::social::Message> {
+        use crate::social::StreamExt as _;
+        let deadline = tokio::time::Instant::now() + within;
+        let mut notifications = self.notifications.lock().await;
+        loop {
+            let notification = tokio::time::timeout_at(deadline, notifications.next()).await.ok()??;
+            if let nostr_sdk::prelude::ClientNotification::Event { event, .. } = notification
+                && let Some(received) = crate::social::unwrap(&self.keys, &event)
+                && received.from == *server
+            {
+                return Some(received.message);
+            }
+        }
+    }
+
+    pub async fn close(self) {
+        self.client.shutdown().await;
+    }
+}
+
+/// Host side: listens for asks to join a server by its code, for as long as the returned client
+/// lives. Each one comes with who asked (the joiner's key for the one join), when, and what.
+pub async fn listen(keys: &Keys, relays: &[String]) -> Result<(nostr_sdk::prelude::Client, crate::social::Notifications), CodeError> {
+    let client = client(relays).await?;
+    let notifications = client.notifications();
+    let since = Timestamp::from_secs(Timestamp::now().as_secs().saturating_sub(3 * 24 * 60 * 60));
+    client.subscribe(Filter::new().kind(Kind::GiftWrap).pubkey(keys.public_key()).since(since)).await.map_err(|error| CodeError::Nostr(error.to_string()))?;
+    Ok((client, notifications))
 }
 
 #[cfg(test)]
@@ -233,6 +336,7 @@ mod tests {
             players: 1,
             max_players: 10,
             mods: 40,
+            skin_key: None,
             at: 5,
         }
     }
@@ -272,5 +376,17 @@ mod tests {
         // Nor does another code read it.
         let other = code_of(&Keys::generate().public_key());
         assert_eq!(read_card(&other, &event), None);
+    }
+
+    #[test]
+    fn the_newest_word_wins_and_names_the_servers_key() {
+        let server = Keys::generate();
+        let code = code_of(&server.public_key());
+        let older = card_event(&server, &CodeCard { online: false, at: 1, ..card() }).unwrap();
+        let newer = card_event(&server, &CodeCard { at: 9, ..card() }).unwrap();
+        let impostor = card_event(&Keys::generate(), &CodeCard { at: 99, ..card() }).unwrap();
+        let found = newest(&code, [older, impostor, newer]).unwrap();
+        assert_eq!((found.card.at, found.card.online, found.key), (9, true, server.public_key()));
+        assert_eq!(newest(&code, []), None);
     }
 }

@@ -199,7 +199,7 @@ export function ContentTab({ instance, locked }: { instance: Instance; locked: b
             );
           })}
         </div>
-        <label className="flex h-9 min-w-[200px] flex-1 items-center gap-2 rounded-full border border-cream/12 bg-ink-900/40 px-3.5 focus-within:border-cream/35">
+        <label className="ui-field flex h-9 min-w-[200px] flex-1 items-center gap-2 rounded-full border border-cream/12 bg-ink-900/40 px-3.5 focus-within:border-cream/35">
           <Search size={14} className="shrink-0 text-mute" aria-hidden="true" />
           <span className="sr-only">Find</span>
           <input
@@ -242,7 +242,7 @@ export function ContentTab({ instance, locked }: { instance: Instance; locked: b
       <AnimatePresence mode="popLayout" initial={false}>
       <m.div key={kind} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0, transition: { duration: 0.34, ease: easeOutExpo } }} exit={{ opacity: 0, transition: { duration: 0.12 } }}>
       {failed ? (
-        <EmptyState title="Couldn't read what's in it" body={failed} actions={<Button onClick={load}>Try again</Button>} />
+        <EmptyState pose="sleep" title="Couldn't read what's in it" body={failed} actions={<Button onClick={load}>Try again</Button>} />
       ) : items === null ? (
         <Loading label="Reading the instance" className="flex flex-col gap-2">
           {[0, 1, 2, 3, 4].map((index) => (
@@ -253,7 +253,7 @@ export function ContentTab({ instance, locked }: { instance: Instance; locked: b
         needle ? (
           <p className="rounded-2xl border border-dashed border-cream/12 px-5 py-8 text-center text-sm text-mute">Nothing called “{query.trim()}” here.</p>
         ) : (
-          <EmptyState
+          <EmptyState pose="crate"
             title={KIND_NAMES[kind].empty}
             body={kind === "data-pack" ? "Data packs live inside worlds. Add one from Discover and pick the world." : `Find ${KIND_NAMES[kind].many.toLowerCase()} for ${instanceLabel(instance)} on Discover, or add files you already have.`}
             actions={
@@ -372,7 +372,7 @@ function ItemRow({
       animate={{ opacity: 1, y: 0, transition: { duration: 0.38, ease: easeOutExpo, delay: Math.min(index, 14) * 0.022 } }}
       exit={{ opacity: 0, x: 24, transition: { duration: 0.18 } }}
       transition={{ type: "spring", stiffness: 420, damping: 36 }}
-      className={cn("group flex items-center gap-3.5 rounded-2xl border border-cream/6 bg-ink-800 px-3.5 py-3 transition-colors hover:border-cream/12", !item.enabled && "bg-ink-850")}
+      className={cn("ui-card group flex items-center gap-3.5 rounded-2xl border border-cream/6 bg-ink-800 px-3.5 py-3 transition-colors hover:border-cream/12", !item.enabled && "bg-ink-850")}
     >
       <ItemIcon item={item} className={cn("size-11 transition-opacity", !item.enabled && "opacity-40 grayscale")} />
       <div className={cn("min-w-0 flex-1 transition-opacity", !item.enabled && "opacity-55")}>

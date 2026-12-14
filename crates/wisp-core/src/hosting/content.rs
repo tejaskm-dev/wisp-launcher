@@ -47,6 +47,8 @@ pub struct ServerItem {
     pub enabled: bool,
     /// The Modrinth project, when Wisp installed it.
     pub project_id: Option<String>,
+    /// Copied in from the instance the server is played with (changed there, not here).
+    pub from_instance: bool,
 }
 
 fn index(dir: &Path) -> HashMap<String, String> {
@@ -88,6 +90,7 @@ pub fn list(server: &HostedServer, dir: &Path) -> Vec<ServerItem> {
         return Vec::new();
     };
     let index = index(dir);
+    let copied = if folder == "mods" { super::pack::copied_mods(dir) } else { HashSet::new() };
     let mut items: Vec<ServerItem> = std::fs::read_dir(dir.join(folder))
         .into_iter()
         .flatten()
@@ -109,7 +112,8 @@ pub fn list(server: &HostedServer, dir: &Path) -> Vec<ServerItem> {
                 (info.name, info.version)
             };
             let title = if title.is_empty() { file.trim_end_matches(".jar").to_string() } else { title };
-            Some(ServerItem { project_id: index.get(&file).cloned(), file, name: title, version, enabled })
+            let from_instance = copied.contains(&format!("mods/{file}"));
+            Some(ServerItem { project_id: index.get(&file).cloned(), from_instance, file, name: title, version, enabled })
         })
         .collect();
     items.sort_by_key(|item| item.name.to_lowercase());

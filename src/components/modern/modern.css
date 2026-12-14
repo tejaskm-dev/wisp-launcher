@@ -1,0 +1,403 @@
+/*
+ * The Modern look. Everything that loops here animates only transform or opacity, with fixed values
+ * in its keyframes (no var()), so WebKit composites it without repainting; and it all pauses while
+ * the window isn't focused ([data-idle]).
+ */
+
+/* ── The scene ── */
+
+/* The picture covers the window at its own shape, cropped around the shrine; things placed on it use
+   percentages of this box, so they stay on their spot at any window size. 177.69 = 1672 / 941. */
+.scene-stage {
+  position: absolute;
+  width: max(100vw, 177.69vh);
+  height: max(100vh, 56.28vw);
+  left: calc((100vw - max(100vw, 177.69vh)) * 0.34);
+  top: calc((100vh - max(100vh, 56.28vw)) * 0.5);
+}
+
+.scene-scrims {
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(to bottom, rgb(10 9 8 / 0.62), rgb(10 9 8 / 0) 120px),
+    linear-gradient(to top, rgb(10 9 8 / 0.94), rgb(10 9 8 / 0.62) 15%, rgb(10 9 8 / 0) 36%),
+    linear-gradient(to right, rgb(10 9 8 / 0.55), rgb(10 9 8 / 0) 300px),
+    radial-gradient(ellipse 46% 50% at 77% 44%, rgb(10 9 8 / 0.42), rgb(10 9 8 / 0) 70%);
+}
+
+/* Clouds: a strip that repeats, sliding left so slowly you notice it only after a while. */
+.scene-clouds {
+  position: absolute;
+  left: 50%;
+  top: 6.5%;
+  width: 52%;
+  height: 13%;
+  overflow: hidden;
+  opacity: 0.6;
+  mask-image: linear-gradient(to right, transparent, black 26%, black 80%, transparent);
+}
+.scene-clouds-track {
+  display: flex;
+  height: 100%;
+  width: max-content;
+  animation: cloud-drift 240s linear infinite;
+}
+.scene-clouds-track img {
+  height: 100%;
+  width: auto;
+  max-width: none;
+}
+@keyframes cloud-drift {
+  from {
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+/* Lantern light: warm, uneven, each lantern on its own rhythm. */
+.lantern-glow {
+  position: absolute;
+  aspect-ratio: 1;
+  border-radius: 9999px;
+  background: radial-gradient(closest-side, rgb(255 196 120 / 0.42), rgb(255 146 68 / 0.16) 45%, rgb(255 120 50 / 0) 100%);
+}
+.flicker-a {
+  animation: flicker-a 2.9s ease-in-out infinite;
+}
+.flicker-b {
+  animation: flicker-b 3.7s ease-in-out infinite;
+}
+.flicker-c {
+  animation: flicker-c 5.3s ease-in-out infinite;
+}
+.moon-breathe {
+  animation: moon-breathe 9s ease-in-out infinite;
+}
+@keyframes flicker-a {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  9% {
+    opacity: 0.78;
+  }
+  14% {
+    opacity: 0.96;
+  }
+  41% {
+    opacity: 0.86;
+  }
+  57% {
+    opacity: 1;
+  }
+  73% {
+    opacity: 0.82;
+  }
+  80% {
+    opacity: 0.94;
+  }
+}
+@keyframes flicker-b {
+  0%,
+  100% {
+    opacity: 0.92;
+  }
+  18% {
+    opacity: 1;
+  }
+  33% {
+    opacity: 0.8;
+  }
+  38% {
+    opacity: 0.95;
+  }
+  66% {
+    opacity: 0.84;
+  }
+  86% {
+    opacity: 1;
+  }
+}
+@keyframes flicker-c {
+  0%,
+  100% {
+    opacity: 0.9;
+  }
+  25% {
+    opacity: 1;
+  }
+  52% {
+    opacity: 0.84;
+  }
+  60% {
+    opacity: 0.97;
+  }
+  79% {
+    opacity: 0.88;
+  }
+}
+@keyframes moon-breathe {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 0.85;
+  }
+}
+
+/* Falling blossom: each petal drifts down and to the right on the night breeze. */
+.petal {
+  position: absolute;
+  will-change: transform, opacity;
+  opacity: 0;
+}
+.petal-a {
+  animation: petal-a 13s linear infinite;
+}
+.petal-b {
+  animation: petal-b 16s linear infinite;
+}
+.petal-c {
+  animation: petal-c 11s linear infinite;
+}
+.petal-d {
+  animation: petal-d 18s linear infinite;
+}
+@keyframes petal-a {
+  0% {
+    transform: translate3d(0, 0, 0) rotate(0deg);
+    opacity: 0;
+  }
+  8% {
+    opacity: 0.95;
+  }
+  30% {
+    transform: translate3d(70px, 150px, 0) rotate(95deg);
+  }
+  55% {
+    transform: translate3d(48px, 300px, 0) rotate(180deg);
+  }
+  80% {
+    transform: translate3d(120px, 450px, 0) rotate(280deg);
+    opacity: 0.85;
+  }
+  100% {
+    transform: translate3d(170px, 580px, 0) rotate(350deg);
+    opacity: 0;
+  }
+}
+@keyframes petal-b {
+  0% {
+    transform: translate3d(0, 0, 0) rotate(20deg);
+    opacity: 0;
+  }
+  10% {
+    opacity: 0.9;
+  }
+  35% {
+    transform: translate3d(-30px, 190px, 0) rotate(-60deg);
+  }
+  62% {
+    transform: translate3d(60px, 340px, 0) rotate(-150deg);
+  }
+  85% {
+    transform: translate3d(40px, 470px, 0) rotate(-230deg);
+    opacity: 0.8;
+  }
+  100% {
+    transform: translate3d(110px, 560px, 0) rotate(-290deg);
+    opacity: 0;
+  }
+}
+@keyframes petal-c {
+  0% {
+    transform: translate3d(0, 0, 0) rotate(-10deg);
+    opacity: 0;
+  }
+  12% {
+    opacity: 0.9;
+  }
+  40% {
+    transform: translate3d(110px, 170px, 0) rotate(120deg);
+  }
+  70% {
+    transform: translate3d(150px, 330px, 0) rotate(230deg);
+    opacity: 0.85;
+  }
+  100% {
+    transform: translate3d(240px, 470px, 0) rotate(330deg);
+    opacity: 0;
+  }
+}
+@keyframes petal-d {
+  0% {
+    transform: translate3d(0, 0, 0) rotate(40deg);
+    opacity: 0;
+  }
+  9% {
+    opacity: 0.85;
+  }
+  28% {
+    transform: translate3d(40px, 120px, 0) rotate(-20deg);
+  }
+  50% {
+    transform: translate3d(-10px, 260px, 0) rotate(-90deg);
+  }
+  74% {
+    transform: translate3d(70px, 400px, 0) rotate(-170deg);
+    opacity: 0.8;
+  }
+  100% {
+    transform: translate3d(90px, 600px, 0) rotate(-250deg);
+    opacity: 0;
+  }
+}
+
+/* The ghost: a slow float above its stone, slower still while it dozes. */
+.ghost-bob {
+  animation: ghost-bob 4.6s ease-in-out infinite;
+}
+.ghost-bob[data-dozing] {
+  animation: ghost-doze 7.5s ease-in-out infinite;
+}
+@keyframes ghost-bob {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(0, -3.5%, 0);
+  }
+}
+@keyframes ghost-doze {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) rotate(0deg);
+  }
+  50% {
+    transform: translate3d(0, -1.5%, 0) rotate(-1.5deg);
+  }
+}
+.ghost-halo {
+  position: absolute;
+  inset: -18% -14% -10%;
+  background: radial-gradient(closest-side, rgb(244 238 228 / 0.16), rgb(244 238 228 / 0) 100%);
+}
+.ghost-contact {
+  position: absolute;
+  left: 22%;
+  right: 22%;
+  bottom: -4%;
+  height: 9%;
+  border-radius: 9999px;
+  background: radial-gradient(closest-side, rgb(0 0 0 / 0.5), rgb(0 0 0 / 0) 100%);
+}
+
+/* ── The banner ── */
+
+.banner-fabric {
+  background-image: var(--banner-fabric);
+  background-repeat: repeat-y;
+  background-size: 100% auto;
+  background-position: center top;
+}
+.banner-tassel {
+  transform-origin: 50% 0;
+  animation: tassel-sway 6.5s ease-in-out infinite;
+}
+@keyframes tassel-sway {
+  0%,
+  100% {
+    transform: rotate(2deg);
+  }
+  50% {
+    transform: rotate(-2.4deg);
+  }
+}
+
+/* The parchment tag behind the page you're on: torn ends stay, the middle stretches. */
+.parchment-tag {
+  border-style: solid;
+  border-color: transparent;
+  border-image-source: var(--parchment-tag);
+  border-image-slice: 34 64 fill;
+  border-image-width: 11px 20px;
+  border-image-repeat: stretch;
+}
+
+/* ── The Play button ── */
+
+.parchment-play {
+  border-style: solid;
+  border-color: transparent;
+  border-image-source: var(--parchment-play);
+  border-image-slice: 56 70 fill;
+  border-image-width: 22px 28px;
+  border-image-repeat: stretch;
+}
+.parchment-moss {
+  transform-origin: 30% 80%;
+}
+.group:hover .parchment-moss {
+  animation: moss-stir 0.9s ease-out;
+}
+@keyframes moss-stir {
+  0% {
+    transform: rotate(0deg);
+  }
+  30% {
+    transform: rotate(-7deg);
+  }
+  60% {
+    transform: rotate(4deg);
+  }
+  100% {
+    transform: rotate(0deg);
+  }
+}
+
+/* While Wisp isn't the focused window, the scene holds still. */
+[data-idle] .scene-clouds-track,
+[data-idle] .flicker-a,
+[data-idle] .flicker-b,
+[data-idle] .flicker-c,
+[data-idle] .moon-breathe,
+[data-idle] .petal,
+[data-idle] .ghost-bob,
+[data-idle] .banner-tassel {
+  animation-play-state: paused;
+}
+
+/* The top bar's shade (ModernTopBar): once the page scrolls under the bar, a soft fade in the look's own
+   dark (--top-shade, set by each look's sheet) that runs a little below the bar, eased so it has no edge.
+   It fades in and out rather than popping. */
+:root {
+  --top-shade: 16 13 11;
+}
+.top-bar-shade::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: 112px;
+  z-index: -1;
+  pointer-events: none;
+  background: linear-gradient(
+    to bottom,
+    rgb(var(--top-shade) / 0.92) 0%,
+    rgb(var(--top-shade) / 0.88) 34%,
+    rgb(var(--top-shade) / 0.7) 52%,
+    rgb(var(--top-shade) / 0.42) 68%,
+    rgb(var(--top-shade) / 0.18) 82%,
+    rgb(var(--top-shade) / 0.05) 93%,
+    rgb(var(--top-shade) / 0) 100%
+  );
+  opacity: 0;
+  transition: opacity 0.35s ease;
+}
+.top-bar-shade[data-shaded]::before {
+  opacity: 1;
+}

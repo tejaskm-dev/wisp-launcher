@@ -10,6 +10,13 @@ import type { InstallTarget } from "./components/install/InstallDialog";
 import { InstallPanel } from "./components/install/InstallPanel";
 import { NotePrompt, type NoteRequest } from "./components/journal/NotePrompt";
 import { LaunchPanel } from "./components/launch/LaunchPanel";
+import { LookStartup, type KitLook } from "./components/modern/LookStartup";
+import { ModernFrame } from "./components/modern/ModernFrame";
+import type { Entrance } from "./components/modern/Scene";
+import "./components/modern/kit.css";
+import "./components/modern/azure.css";
+import "./components/modern/native.css";
+import { LookContext } from "./lib/look";
 import { SyncGate, type Gate } from "./components/launch/SyncGate";
 import { Sidebar } from "./components/sidebar/Sidebar";
 import { Toasts } from "./components/Toasts";
@@ -33,7 +40,6 @@ import {
   onJournalChange,
   onFixed,
   onLaunchEvent,
-  onSocialChange,
   onSyncChange,
   resolveSync,
   saveSettings,
@@ -44,38 +50,42 @@ import {
 import { DEFAULT_SETTINGS, EMPTY_HOME } from "./data/defaults";
 import type { HomeSnapshot, InstallEvent, LaunchUpdate, PageId, Settings, StartPage, SyncItem, SyncResolution } from "./data/types";
 import { useIdleWhenUnfocused, useLatest, useNow } from "./lib/hooks";
-import { loadSkinsPage } from "./lib/preload";
+import { loadSkinsPage, sidebarPageCode } from "./lib/preload";
 import { HomePage } from "./pages/HomePage";
+import { ModernHomePage } from "./pages/ModernHomePage";
 import { PageArrivalContext, type PageArrival } from "./components/ui/Page";
 import { AppContext, type AppContextValue, type InstanceTab, type SettingsPatch } from "./state/AppContext";
 import { useToasts } from "./state/useToasts";
 
 // Home ships in the main bundle; every other page loads from disk the first time it's opened.
-const InstancesPage = lazy(() => import("./pages/InstancesPage").then((module) => ({ default: module.InstancesPage })));
+const InstancesPage = lazy(() => sidebarPageCode.instances().then((module) => ({ default: module.InstancesPage })));
 // The pages shown as tabs of another: each loads its siblings once it's open, so switching is instant.
 const tabPageCode = {
-  worlds: () => import("./pages/WorldsPage"),
+  worlds: sidebarPageCode.worlds,
   servers: () => import("./pages/ServersPage"),
-  journal: () => import("./pages/JournalPage"),
+  journal: sidebarPageCode.journal,
   screenshots: () => import("./pages/ScreenshotsPage"),
 } satisfies Partial<Record<PageId, () => Promise<unknown>>>;
 const WorldsPage = lazy(() => tabPageCode.worlds().then((module) => ({ default: module.WorldsPage })));
-const DiscoverPage = lazy(() => import("./pages/DiscoverPage").then((module) => ({ default: module.DiscoverPage })));
+const DiscoverPage = lazy(() => sidebarPageCode.discover().then((module) => ({ default: module.DiscoverPage })));
 const ScreenshotsPage = lazy(() => tabPageCode.screenshots().then((module) => ({ default: module.ScreenshotsPage })));
-const SyncPage = lazy(() => import("./pages/SyncPage").then((module) => ({ default: module.SyncPage })));
-const SettingsPage = lazy(() => import("./pages/SettingsPage").then((module) => ({ default: module.SettingsPage })));
+const SyncPage = lazy(() => sidebarPageCode.sync().then((module) => ({ default: module.SyncPage })));
+const SettingsPage = lazy(() => sidebarPageCode.settings().then((module) => ({ default: module.SettingsPage })));
 const ProjectPage = lazy(() => import("./pages/ProjectPage").then((module) => ({ default: module.ProjectPage })));
 const WorldPage = lazy(() => import("./pages/WorldPage").then((module) => ({ default: module.WorldPage })));
 const InstancePage = lazy(() => import("./pages/InstancePage").then((module) => ({ default: module.InstancePage })));
 const JournalPage = lazy(() => tabPageCode.journal().then((module) => ({ default: module.JournalPage })));
 const SkinsPage = lazy(() => loadSkinsPage().then((module) => ({ default: module.SkinsPage })));
 const ServersPage = lazy(() => tabPageCode.servers().then((module) => ({ default: module.ServersPage })));
-const FriendsPage = lazy(() => import("./pages/FriendsPage").then((module) => ({ default: module.FriendsPage })));
+const FriendsPage = lazy(() => sidebarPageCode.friends().then((module) => ({ default: module.FriendsPage })));
 const ImportDialog = lazy(() => import("./components/install/ImportDialog").then((module) => ({ default: module.ImportDialog })));
 const ImportWorldDialog = lazy(() =>
   import("./components/worlds/ImportWorldDialog").then((module) => ({ default: module.ImportWorldDialog })),
 );
 const InstallDialog = lazy(() => import("./components/install/InstallDialog").then((module) => ({ default: module.InstallDialog })));
+// The browser preview's ?kit page: every shared control on one page, for checking a look. Dev only.
+const SHOW_KIT = import.meta.env.DEV && new URLSearchParams(window.location.search).has("kit");
+const KitSheet = lazy(() => import("./components/modern/KitSheet").then((module) => ({ default: module.KitSheet })));
 const HostedServerPage = lazy(() => import("./pages/HostedServerPage").then((module) => ({ default: module.HostedServerPage })));
 const NewServerDialog = lazy(() => import("./components/hosting/NewServerDialog").then((module) => ({ default: module.NewServerDialog })));
 const NewInstanceDialog = lazy(() =>
@@ -338,6 +348,17 @@ export default function App() {
   useEffect(() => {
     document.documentElement.dataset.motion = motion;
   }, [motion]);
+  // Settings → Appearance → Interface. Wisp, Azure and Native share Wisp's kit (modern/kit.css, under
+  // data-look="modern"); data-skin says which of them is on, so its own sheet can dress the kit in its
+  // art (modern/azure.css, modern/native.css), and data-material picks Native's button style.
+  const lookName = settings?.look ?? "classic";
+  const material = settings?.material ?? "moss";
+  useEffect(() => {
+    const root = document.documentElement;
+    root.dataset.look = lookName === "classic" ? "classic" : "modern";
+    root.dataset.skin = lookName;
+    root.dataset.material = material;
+  }, [lookName, material]);
 
   const [query, setQuery] = useState("");
   const onQueryChange = useCallback(
@@ -349,7 +370,38 @@ export default function App() {
   );
 
   // ── Startup intro ──
-  const intro = useIntroTimeline(settings ? (BACK_FROM_GAME ? "off" : settings.intro) : null);
+  // The Modern look has its own opening (the banner unrolls, the lanterns light), so the classic
+  // intro stays off there.
+  const modern = settings ? settings.look !== "classic" : false;
+  const intro = useIntroTimeline(settings ? (BACK_FROM_GAME || modern ? "off" : settings.intro) : null);
+  // The Modern opening plays when Wisp starts in Modern, and a short one when you switch to it. It's
+  // decided as the look changes (during render, so everything mounts knowing it), then cleared.
+  const look = settings?.look ?? null;
+  const [modernOpening, setModernOpening] = useState<{ session: number; entrance: Entrance; look: typeof look }>({ session: 0, entrance: null, look: null });
+  // Starting in Wisp, Azure or Native plays that look's startup (LookStartup); it hands over to the
+  // frame's own entrance, so the frame waits under it without one.
+  const [lookStartup, setLookStartup] = useState<{ id: number; quick: boolean } | null>(null);
+  if (look !== modernOpening.look && settings) {
+    const mode = settings.intro;
+    const calm = settings.motion === "reduced" || (settings.motion !== "full" && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+    const quiet = BACK_FROM_GAME || calm || mode === "off";
+    const first = modernOpening.look === null;
+    const startup = first && look !== "classic" && !quiet;
+    const entrance: Entrance = look === "classic" || quiet || startup ? null : first ? mode : "quick";
+    setModernOpening({ session: modernOpening.session + 1, entrance, look });
+    if (startup) setLookStartup({ id: 1, quick: mode === "quick" });
+  }
+  const startupQuick = lookStartup?.quick ?? false;
+  const startupHandOff = useCallback(
+    () => setModernOpening((current) => ({ ...current, session: current.session + 1, entrance: startupQuick ? "quick" : "full" })),
+    [startupQuick],
+  );
+  const startupDone = useCallback(() => setLookStartup(null), []);
+  useEffect(() => {
+    if (!modernOpening.entrance) return;
+    const id = window.setTimeout(() => setModernOpening((current) => ({ ...current, entrance: null })), 4500);
+    return () => window.clearTimeout(id);
+  }, [modernOpening.session, modernOpening.entrance]);
   const revealed = intro.phase === "dock" || intro.phase === "done";
   const heroIntro: HeroIntro = leftHome
     ? null
@@ -394,8 +446,6 @@ export default function App() {
   );
   const [noteRequest, setNoteRequest] = useState<NoteRequest | null>(null);
 
-  // Friend requests, accepts and party invites show wherever you are.
-  useEffect(() => onSocialChange((notice) => notice && notify({ tone: "info", title: notice.title, body: notice.body ?? undefined })), [notify]);
   const settingsNow = useLatest(settings);
 
   // ── Launching ──
@@ -801,7 +851,13 @@ export default function App() {
       notify,
       comingSoon,
       openNewInstance,
-      replayIntro: intro.replay,
+      replayIntro: modern
+        ? () => {
+            navigate("home");
+            setModernOpening((current) => ({ ...current, session: current.session + 1, entrance: null }));
+            setLookStartup((current) => ({ id: (current?.id ?? 0) + 1, quick: settings?.intro === "quick" }));
+          }
+        : intro.replay,
       launches,
       launchWorlds,
       launchServers,
@@ -837,6 +893,7 @@ export default function App() {
       comingSoon,
       openNewInstance,
       intro.replay,
+      modern,
       launches,
       launchWorlds,
       launchServers,
@@ -863,59 +920,80 @@ export default function App() {
     ],
   );
 
+  // Tabs of one page (worlds and servers, journal and screenshots) share a key, so moving between
+  // them swaps the page in place instead of fading it out and back.
+  const pages = (
+    <PageArrivalContext value={arrival}>
+      <AnimatePresence mode="wait" initial={false}>
+        {page === "home" &&
+          (SHOW_KIT ? <Lazy key="kit" page={<KitSheet />} /> : modern ? <ModernHomePage key="home" entrance={modernOpening.entrance} /> : <HomePage key="home" revealed={revealed} heroIntro={heroIntro} />)}
+        {page === "instances" && <Lazy key="instances" page={<InstancesPage />} />}
+        {page === "worlds" && <Lazy key="worlds" page={<WorldsPage />} />}
+        {page === "discover" && <Lazy key="discover" page={<DiscoverPage query={query} onClearQuery={() => setQuery("")} />} />}
+        {page === "screenshots" && <Lazy key="journal" page={<ScreenshotsPage />} />}
+        {page === "servers" && <Lazy key="worlds" page={<ServersPage />} />}
+        {page === "journal" && <Lazy key="journal" page={<JournalPage />} />}
+        {page === "skins" && <Lazy key="skins" page={<SkinsPage />} />}
+        {page === "friends" && <Lazy key="friends" page={<FriendsPage />} />}
+        {page === "sync" && <Lazy key="sync" page={<SyncPage />} />}
+        {page === "settings" && <Lazy key="settings" page={<SettingsPage />} />}
+        {page === "project" && projectRoute && (
+          <Lazy
+            key={`project-${projectRoute.id}`}
+            page={<ProjectPage projectId={projectRoute.id} backTo={projectRoute.from} onBack={() => navigate(projectRoute.from)} />}
+          />
+        )}
+        {page === "world" && worldRoute && (
+          <Lazy key={`world-${worldRoute.id}`} page={<WorldPage worldId={worldRoute.id} backTo={worldRoute.from} onBack={() => navigate(worldRoute.from)} />} />
+        )}
+        {page === "hosted" && hostedRoute && (
+          <Lazy key={`hosted-${hostedRoute.id}`} page={<HostedServerPage serverId={hostedRoute.id} backTo={hostedRoute.from} onBack={() => navigate(hostedRoute.from)} />} />
+        )}
+        {page === "instance" && instanceRoute && (
+          <Lazy
+            key={`instance-${instanceRoute.id}-${instanceRoute.session}`}
+            page={<InstancePage instanceId={instanceRoute.id} initialTab={instanceRoute.tab} backTo={instanceRoute.from} onBack={() => navigate(instanceRoute.from)} />}
+          />
+        )}
+      </AnimatePresence>
+    </PageArrivalContext>
+  );
+
   return (
     <MotionConfig reducedMotion={motion === "reduced" ? "always" : motion === "full" ? "never" : "user"}>
       <LazyMotion features={domAnimation} strict>
         <AppContext value={context}>
-          <div className="flex h-full overflow-hidden">
-            <Sidebar revealed={revealed} logoVisible={intro.phase === "done"} />
+          <LookContext value={lookName}>
+          {modern ? (
+            <ModernFrame
+              key={modernOpening.session}
+              entrance={modernOpening.entrance}
+              onHome={page === "home" && !SHOW_KIT}
+              mainRef={mainRef}
+              sync={home?.sync ?? null}
+              onOpenSync={() => navigate("sync")}
+              query={query}
+              onQueryChange={onQueryChange}
+            >
+              {pages}
+            </ModernFrame>
+          ) : (
+            <div className="flex h-full overflow-hidden">
+              <Sidebar revealed={revealed} logoVisible={intro.phase === "done"} />
 
-            <main ref={mainRef} className="relative min-w-0 flex-1 overflow-y-auto overflow-x-hidden">
-              <TopBar
-                sync={home?.sync ?? null}
-                onOpenSync={() => navigate("sync")}
-                revealed={revealed}
-                query={query}
-                onQueryChange={onQueryChange}
-              />
+              <main ref={mainRef} className="relative min-w-0 flex-1 overflow-y-auto overflow-x-hidden">
+                <TopBar
+                  sync={home?.sync ?? null}
+                  onOpenSync={() => navigate("sync")}
+                  revealed={revealed}
+                  query={query}
+                  onQueryChange={onQueryChange}
+                />
 
-              {/* Tabs of one page (worlds and servers, journal and screenshots) share a key, so moving
-                  between them swaps the page in place instead of fading it out and back. */}
-              <PageArrivalContext value={arrival}>
-                <AnimatePresence mode="wait" initial={false}>
-                  {page === "home" && <HomePage key="home" revealed={revealed} heroIntro={heroIntro} />}
-                  {page === "instances" && <Lazy key="instances" page={<InstancesPage />} />}
-                  {page === "worlds" && <Lazy key="worlds" page={<WorldsPage />} />}
-                  {page === "discover" && <Lazy key="discover" page={<DiscoverPage query={query} onClearQuery={() => setQuery("")} />} />}
-                  {page === "screenshots" && <Lazy key="journal" page={<ScreenshotsPage />} />}
-                  {page === "servers" && <Lazy key="worlds" page={<ServersPage />} />}
-                  {page === "journal" && <Lazy key="journal" page={<JournalPage />} />}
-                  {page === "skins" && <Lazy key="skins" page={<SkinsPage />} />}
-                  {page === "friends" && <Lazy key="friends" page={<FriendsPage />} />}
-                  {page === "sync" && <Lazy key="sync" page={<SyncPage />} />}
-                  {page === "settings" && <Lazy key="settings" page={<SettingsPage />} />}
-                  {page === "project" && projectRoute && (
-                    <Lazy
-                      key={`project-${projectRoute.id}`}
-                      page={<ProjectPage projectId={projectRoute.id} backTo={projectRoute.from} onBack={() => navigate(projectRoute.from)} />}
-                    />
-                  )}
-                  {page === "world" && worldRoute && (
-                    <Lazy key={`world-${worldRoute.id}`} page={<WorldPage worldId={worldRoute.id} backTo={worldRoute.from} onBack={() => navigate(worldRoute.from)} />} />
-                  )}
-                  {page === "hosted" && hostedRoute && (
-                    <Lazy key={`hosted-${hostedRoute.id}`} page={<HostedServerPage serverId={hostedRoute.id} backTo={hostedRoute.from} onBack={() => navigate(hostedRoute.from)} />} />
-                  )}
-                  {page === "instance" && instanceRoute && (
-                    <Lazy
-                      key={`instance-${instanceRoute.id}-${instanceRoute.session}`}
-                      page={<InstancePage instanceId={instanceRoute.id} initialTab={instanceRoute.tab} backTo={instanceRoute.from} onBack={() => navigate(instanceRoute.from)} />}
-                    />
-                  )}
-                </AnimatePresence>
-              </PageArrivalContext>
-            </main>
-          </div>
+                {pages}
+              </main>
+            </div>
+          )}
 
           {dialog.session > 0 && (
             <Suspense fallback={null}>
@@ -987,6 +1065,9 @@ export default function App() {
           </Toasts>
           {/* A new Wisp is announced in its own window, above everything. */}
           <UpdatePanel />
+          {modern && lookStartup && (
+            <LookStartup key={`startup-${lookStartup.id}`} look={lookName as KitLook} quick={lookStartup.quick} onHandOff={startupHandOff} onDone={startupDone} />
+          )}
           {intro.phase !== "done" && (
             <StartupIntro
               phase={intro.phase}
@@ -996,6 +1077,7 @@ export default function App() {
               onSkip={intro.skip}
             />
           )}
+          </LookContext>
         </AppContext>
       </LazyMotion>
     </MotionConfig>

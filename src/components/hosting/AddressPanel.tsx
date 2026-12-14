@@ -13,7 +13,7 @@ const PLAYIT_DOWNLOAD = "https://playit.gg/download";
 export function CopyLine({ label, value, hint }: { label: string; value: string; hint?: string }) {
   const [copied, setCopied] = useState(false);
   return (
-    <div className="flex items-center gap-3 rounded-xl bg-ink-900/60 py-2 pl-3.5 pr-2">
+    <div className="ui-well flex items-center gap-3 rounded-xl bg-ink-900/60 py-2 pl-3.5 pr-2">
       <div className="min-w-0 flex-1">
         <p className="text-[11px] font-bold uppercase tracking-[0.13em] text-mute-2">{label}</p>
         <code className="block truncate font-mono text-sm text-cream-200">{value}</code>
@@ -186,7 +186,7 @@ export function AddressPanel({ server, onChange }: { server: HostedView; onChang
       ) : editing || playit === null ? (
         <OwnAddress server={server} onChange={onChange} onDone={() => setEditing(false)} canCancel={editing} />
       ) : playit.builtIn ? (
-        <div className="flex flex-col gap-3 rounded-2xl border border-cream/8 bg-ink-900/40 p-4">
+        <div className="ui-well flex flex-col gap-3 rounded-2xl border border-cream/8 bg-ink-900/40 p-4">
           <p className="text-sm leading-relaxed text-cream-300">
             Get a free address anyone can join from, through playit.gg. Wisp sets it all up{playit.linked ? "." : "; you approve it once in your browser."}
           </p>
@@ -236,7 +236,7 @@ export function AddressPanel({ server, onChange }: { server: HostedView; onChang
 /** Public builds: playit's own app, step by step, then the address it gives. */
 function PlayitGuide({ server, onChange, onOwn }: { server: HostedView; onChange: (server: HostedView) => void; onOwn: () => void }) {
   return (
-    <div className="flex flex-col gap-3 rounded-2xl border border-cream/8 bg-ink-900/40 p-4">
+    <div className="ui-well flex flex-col gap-3 rounded-2xl border border-cream/8 bg-ink-900/40 p-4">
       <p className="text-sm leading-relaxed text-cream-300">For an address anyone can join from, even when your router is strict: playit.gg gives one free. Four steps, once.</p>
       <ol className="flex flex-col gap-3 text-sm">
         <GuideStep n={1} title="Get playit">

@@ -31,7 +31,7 @@ export function RailTooltip({ tip }: { tip: RailTip | null }) {
         <m.div
           key="rail-tip"
           role="tooltip"
-          className="pointer-events-none fixed left-0 top-0 z-[70] flex -translate-y-1/2 items-center gap-2.5 whitespace-nowrap rounded-xl border border-cream/10 bg-ink-700 py-1.5 pl-3 pr-2 text-[13px] font-semibold shadow-[0_12px_32px_-8px_rgba(0,0,0,0.8)]"
+          className="ui-tooltip pointer-events-none fixed left-0 top-0 z-[70] flex -translate-y-1/2 items-center gap-2.5 whitespace-nowrap rounded-xl border border-cream/10 bg-ink-700 py-1.5 pl-3 pr-2 text-[13px] font-semibold shadow-[0_12px_32px_-8px_rgba(0,0,0,0.8)]"
           initial={{ opacity: 0, x: tip.left - 6, y: tip.centerY }}
           animate={{ opacity: 1, x: tip.left, y: tip.centerY }}
           exit={{ opacity: 0, transition: { duration: 0.1 } }}

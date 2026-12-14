@@ -29,9 +29,12 @@ export function WorldArt({
   zoomOnHover?: boolean;
 }) {
   const zoom = zoomOnHover && "transition-transform duration-700 ease-out-expo group-hover:scale-[1.07]";
+  // `cn` doesn't resolve conflicts, so "relative" would beat a caller's "absolute inset-0" and
+  // collapse the picture to its icon's height.
+  const place = /\b(absolute|fixed)\b/.test(className ?? "") ? "" : "relative";
   if (world.cover) {
     return (
-      <div className={cn("relative overflow-hidden bg-ink-700", className)}>
+      <div className={cn(place, "overflow-hidden bg-ink-700", className)}>
         <img src={thumbUrl(world.cover, width, world.lastPlayed)} alt="" loading="lazy" decoding="async" className={cn("size-full object-cover", zoom)} />
       </div>
     );
@@ -39,7 +42,7 @@ export function WorldArt({
   if (world.icon) {
     const icon = fileUrl(world.icon, world.lastPlayed);
     return (
-      <div className={cn("relative grid place-items-center overflow-hidden bg-ink-700", className)}>
+      <div className={cn(place, "grid place-items-center overflow-hidden bg-ink-700", className)}>
         <img src={icon} alt="" aria-hidden="true" className={cn("absolute inset-0 size-full scale-125 object-cover opacity-70 blur-xl", zoom)} />
         <img
           src={icon}
@@ -53,7 +56,7 @@ export function WorldArt({
   const hue = worldHue(world.name);
   return (
     <div
-      className={cn("relative grid place-items-center overflow-hidden", className)}
+      className={cn(place, "grid place-items-center overflow-hidden", className)}
       style={{ background: `radial-gradient(circle at 30% 25%, hsl(${hue} 45% 32%), hsl(${(hue + 40) % 360} 35% 14%) 70%)` }}
     >
       <Globe size={30} strokeWidth={1.4} className="text-cream/45" aria-hidden="true" />

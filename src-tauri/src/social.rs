@@ -1,7 +1,7 @@
 //! Friends inside the app: the relay connection while Friends is on, applying what arrives,
-//! telling friends what you're up to (every few minutes, and when a game starts or stops), and
-//! the commands the Friends page calls. The rules and the wire format live in
-//! wisp_core::social.
+//! telling friends what you're up to (every few minutes, and when a game starts or stops), chat
+//! with delivery and read receipts, short friend codes, and the commands the Friends page calls.
+//! The rules and the wire format live in wisp_core::social (and friend_codes).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex as SyncMutex};
@@ -9,28 +9,39 @@ use std::sync::{Arc, Mutex as SyncMutex};
 use serde::Serialize;
 use tauri::async_runtime::{JoinHandle, Mutex};
 use tauri::{AppHandle, Emitter, Manager, State};
+use wisp_core::friend_codes::{self, FriendCard, Typed};
+use wisp_core::friend_names;
 use wisp_core::home::instance_label;
+use wisp_core::notifications::{Action, Category, Notification, Target};
 use wisp_core::social::{
-    self, Applied, ChatLog, ChatMessage, ChatStore, ClientNotification, Friend, FriendRequest, Message, Net, Party, PartyInvite, Profile,
-    Received, ServerCard, ServerInvite, SocialData, SocialStore, Status, StreamExt,
+    self, Applied, Availability, Blocked, ChatKind, ChatLog, ChatMessage, ChatStore, ClientNotification, Delivery, Friend, FriendRequest, Message, Net, Party, PartyInvite,
+    Profile, Received, ServerCard, ServerInvite, SocialData, SocialStore, Status, StreamExt,
 };
 
+use crate::notifications;
 use crate::{Launches, Paths, now_ms};
 
-/// Sent whenever friends change; the payload is a notice worth a toast, if there is one.
+/// Sent whenever friends change (payload: null).
 pub const SOCIAL_EVENT: &str = "social";
-/// Sent when a chat message arrives; the payload is its conversation.
+/// Sent when a conversation changes: a message in or out, a receipt (payload: the conversation).
 pub const CHAT_EVENT: &str = "chat";
+/// Sent while a friend writes (payload: conversation and who).
+pub const TYPING_EVENT: &str = "typing";
+/// Our own messages older than this aren't sent again by themselves.
+const RETRY_WITHIN_MS: i64 = 24 * 60 * 60 * 1000;
+/// One "typing" per conversation at most this often.
+const TYPING_EVERY_MS: i64 = 3000;
 
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Notice {
-    title: String,
-    body: Option<String>,
+/// A friend's latest word about themselves.
+#[derive(Clone)]
+struct Seen {
+    status: Status,
+    hosting: Vec<ServerCard>,
+    availability: Availability,
+    note: Option<String>,
+    /// When they said it (Unix ms).
+    at: i64,
 }
-
-/// A friend's latest status, the servers they host that we can join, and when they said so.
-type Seen = (Status, Vec<ServerCard>, i64);
 
 pub struct Social {
     store: SocialStore,
@@ -42,6 +53,10 @@ pub struct Social {
     greeted: SyncMutex<HashMap<String, i64>>,
     chat_store: ChatStore,
     chat: SyncMutex<ChatLog>,
+    /// When we last said we're typing, per conversation.
+    typing_sent: SyncMutex<HashMap<String, i64>>,
+    /// When our friend card was last filed.
+    card_filed: SyncMutex<Option<i64>>,
 }
 
 impl Social {
@@ -59,6 +74,8 @@ impl Social {
             greeted: SyncMutex::new(HashMap::new()),
             chat_store,
             chat: SyncMutex::new(chat),
+            typing_sent: SyncMutex::new(HashMap::new()),
+            card_filed: SyncMutex::new(None),
         }
     }
 
@@ -68,6 +85,10 @@ impl Social {
         let result = change(&mut log);
         let _ = self.chat_store.save(&log);
         result
+    }
+
+    fn read_chat<T>(&self, read: impl FnOnce(&ChatLog) -> T) -> T {
+        read(&self.chat.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
     }
 
     fn data(&self) -> std::sync::MutexGuard<'_, SocialData> {
@@ -85,41 +106,69 @@ impl Social {
     fn my_code(&self) -> String {
         self.change(|data| social::code_of(&data.keys().public_key()))
     }
+
+    fn seen(&self) -> std::sync::MutexGuard<'_, HashMap<String, Seen>> {
+        self.presence.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
 }
 
-fn notify(app: &AppHandle, notice: Option<Notice>) {
-    let _ = app.emit(SOCIAL_EVENT, notice);
+fn changed(app: &AppHandle) {
+    let _ = app.emit(SOCIAL_EVENT, ());
 }
 
-fn notice(title: impl Into<String>, body: Option<String>) -> Option<Notice> {
-    Some(Notice { title: title.into(), body })
+fn chat_changed(app: &AppHandle, conversation: &str) {
+    let _ = app.emit(CHAT_EVENT, conversation);
+}
+
+/// Whether the player set themselves busy (alerts stay quiet).
+pub fn is_busy(app: &AppHandle) -> bool {
+    app.try_state::<Social>().is_some_and(|social| social.data().availability == Availability::Busy)
 }
 
 /// The name friends see: the one set on the Friends page, else the Minecraft account's.
 fn profile(app: &AppHandle, data: &SocialData) -> Profile {
     let mut profile = data.profile.clone();
     if profile.name.trim().is_empty() {
-        profile.name = app
-            .try_state::<Paths>()
-            .and_then(|paths| paths.accounts().active())
-            .map_or_else(|| "Wisp player".to_string(), |account| account.name);
+        profile.name = app.try_state::<Paths>().and_then(|paths| paths.accounts().active()).map_or_else(|| "Wisp player".to_string(), |account| account.name);
     }
     profile
 }
 
-/// A friend's name, or a short form of their code.
+/// A friend's name (their nickname if given), or a short form of their code.
 pub(crate) fn friend_name(app: &AppHandle, code: &str) -> String {
-    app.state::<Social>().data().friends.iter().find(|friend| friend.code == code).map_or_else(|| social::short_code(code), |friend| friend.profile.name.clone())
+    app.state::<Social>().data().name_of(code)
 }
 
 async fn net(app: &AppHandle) -> Option<Arc<Net>> {
     app.state::<Social>().net.lock().await.clone()
 }
 
+/// Sends a message to one friend: done once a relay has it.
 pub(crate) async fn send(app: &AppHandle, code: &str, message: &Message) -> Result<(), String> {
     let net = net(app).await.ok_or("Friends is off.")?;
     let to = social::parse_code(code).map_err(|error| error.to_string())?;
-    net.send(&to, message).await.map_err(|error| format!("Couldn't reach the relays: {error}"))
+    net.send(&to, message).await.map(|_| ()).map_err(|error| format!("Couldn't reach the relays: {error}"))
+}
+
+/// Wraps a message for a friend without sending it, so it can be sent again unchanged.
+pub(crate) async fn wrap_for(app: &AppHandle, code: &str, message: &Message) -> Result<social::Event, String> {
+    let net = net(app).await.ok_or("Friends is off.")?;
+    let to = social::parse_code(code).map_err(|error| error.to_string())?;
+    social::wrap(net.keys(), &to, message).map_err(|error| error.to_string())
+}
+
+/// Sends a wrap made by `wrap_for` (again).
+pub(crate) async fn publish(app: &AppHandle, event: &social::Event) -> Result<usize, String> {
+    let net = net(app).await.ok_or("Friends is off.")?;
+    net.publish(event).await.map(|sent| sent.relays).map_err(|error| format!("Couldn't reach the relays: {error}"))
+}
+
+/// How many relays the friends connection has right now (0 when it's off).
+pub(crate) async fn relays_connected(app: &AppHandle) -> usize {
+    match net(app).await {
+        Some(net) => net.connected().await,
+        None => 0,
+    }
 }
 
 /// What we're doing right now, for presence.
@@ -127,15 +176,10 @@ fn my_status(app: &AppHandle, share: bool) -> Status {
     let Some(launches) = app.try_state::<Launches>() else {
         return Status::Online;
     };
-    let running = launches
-        .0
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .iter()
-        .find_map(|(id, slot)| match slot.last {
-            wisp_core::launch::LaunchUpdate::Running { started_at } => Some((id.clone(), slot.world.clone(), started_at)),
-            _ => None,
-        });
+    let running = launches.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).iter().find_map(|(id, slot)| match slot.last {
+        wisp_core::launch::LaunchUpdate::Running { started_at } => Some((id.clone(), slot.world.clone(), started_at)),
+        _ => None,
+    });
     let Some((id, world, since)) = running else {
         return Status::Online;
     };
@@ -145,15 +189,26 @@ fn my_status(app: &AppHandle, share: bool) -> Status {
     let paths = app.try_state::<Paths>();
     let instance = paths.as_ref().and_then(|paths| paths.instances().get(&id));
     let world_name = match (&world, &paths) {
-        (Some(folder), Some(paths)) => paths
-            .instances()
-            .game_dir(&id)
-            .and_then(|game| wisp_core::worlds::world_dir(&game, folder))
-            .and_then(|dir| wisp_core::worlds::read_info(&dir))
-            .map(|info| info.name),
+        (Some(folder), Some(paths)) => paths.instances().game_dir(&id).and_then(|game| wisp_core::worlds::world_dir(&game, folder)).and_then(|dir| wisp_core::worlds::read_info(&dir)).map(|info| info.name),
         _ => None,
     };
     Status::Playing { label: instance.as_ref().map(instance_label), world: world_name, since }
+}
+
+/// Our presence for one friend: invisible goes out as offline, with nothing hosted shown.
+fn presence_for(app: &AppHandle, data: &SocialData, friend: &str, hello: bool) -> Message {
+    let profile = profile(app, data);
+    if data.availability == Availability::Invisible {
+        return Message::Presence { profile, status: Status::Offline, hosting: Vec::new(), hello, availability: Availability::Online, note: None };
+    }
+    Message::Presence {
+        profile,
+        status: my_status(app, data.share_activity),
+        hosting: crate::hosting::cards_for(app, friend),
+        hello,
+        availability: data.availability,
+        note: data.status_text.clone(),
+    }
 }
 
 /// Tells every friend what we're up to, and which of our servers they can join.
@@ -166,17 +221,14 @@ async fn announce_with(app: &AppHandle, hello: bool) {
     let Some(net) = net(app).await else {
         return;
     };
-    let (friends, profile, status) = {
+    let messages: Vec<(String, Message)> = {
         let social = app.state::<Social>();
         let data = social.data();
-        let status = my_status(app, data.share_activity);
-        let friends: Vec<String> = data.friends.iter().map(|friend| friend.code.clone()).collect();
-        (friends, profile(app, &data), status)
+        data.friends.iter().map(|friend| (friend.code.clone(), presence_for(app, &data, &friend.code, hello))).collect()
     };
-    for code in friends {
-        let hosting = crate::hosting::cards_for(app, &code);
+    for (code, message) in messages {
         if let Ok(to) = social::parse_code(&code) {
-            let _ = net.send(&to, &Message::Presence { profile: profile.clone(), status: status.clone(), hosting, hello }).await;
+            let _ = net.send(&to, &message).await;
             app.state::<Social>().greeted.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(code, now_ms());
         }
     }
@@ -196,13 +248,8 @@ fn greet(app: &AppHandle, code: &str) {
     }
     let (app, code) = (app.clone(), code.to_string());
     tauri::async_runtime::spawn(async move {
-        let (profile, status) = {
-            let social = app.state::<Social>();
-            let data = social.data();
-            (profile(&app, &data), my_status(&app, data.share_activity))
-        };
-        let hosting = crate::hosting::cards_for(&app, &code);
-        let _ = send(&app, &code, &Message::Presence { profile, status, hosting, hello: false }).await;
+        let message = presence_for(&app, &app.state::<Social>().data(), &code, false);
+        let _ = send(&app, &code, &message).await;
     });
 }
 
@@ -220,8 +267,7 @@ fn refresh_face(app: &AppHandle) -> bool {
     let Some(face) = worn_face(app) else {
         return false;
     };
-    let social = app.state::<Social>();
-    social.change(|data| {
+    app.state::<Social>().change(|data| {
         if data.profile.face.as_deref() == Some(face.as_str()) {
             return false;
         }
@@ -236,8 +282,9 @@ pub fn skin_changed(app: &AppHandle) {
         return;
     }
     if refresh_face(app) {
-        notify(app, None);
+        changed(app);
         announce_soon(app);
+        file_card_soon(app);
     }
 }
 
@@ -245,6 +292,57 @@ pub fn skin_changed(app: &AppHandle) {
 pub fn announce_soon(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move { announce(&app).await });
+}
+
+/// Files our friend card (what our short code leads to) on the relays.
+async fn file_card(app: &AppHandle) {
+    let Some(net) = net(app).await else {
+        return;
+    };
+    let profile = profile(app, &app.state::<Social>().data());
+    let Ok(event) = friend_codes::card_event(net.keys(), &profile, now_ms()) else {
+        return;
+    };
+    if net.publish(&event).await.is_ok() {
+        *app.state::<Social>().card_filed.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(now_ms());
+    }
+    file_name_card(app, &net, &profile).await;
+}
+
+/// The Minecraft name others find us by: the account playing now.
+fn minecraft_name(app: &AppHandle) -> Option<String> {
+    app.try_state::<Paths>().and_then(|paths| paths.accounts().active()).and_then(|account| friend_names::tidy(&account.name))
+}
+
+/// Files the card that finds us by our Minecraft name, taking back one under an old name (or
+/// all of it, once we'd rather not be found).
+async fn file_name_card(app: &AppHandle, net: &Net, profile: &Profile) {
+    let social = app.state::<Social>();
+    let (findable, listed) = {
+        let data = social.data();
+        (data.findable_by_name, data.listed_name.clone())
+    };
+    let current = if findable { minecraft_name(app) } else { None };
+    if let Some(old) = listed.filter(|old| Some(old) != current.as_ref()) {
+        if let Ok(event) = friend_names::withdraw_event(net.keys(), &old) {
+            if net.publish(&event).await.is_ok() {
+                social.change(|data| data.listed_name = None);
+            }
+        }
+    }
+    if let Some(name) = current {
+        if let Ok(event) = friend_names::card_event(net.keys(), &name, profile, now_ms()) {
+            if net.publish(&event).await.is_ok() {
+                social.change(|data| data.listed_name = Some(name));
+            }
+        }
+    }
+}
+
+/// Files our cards again soon: the playing account changed, say.
+pub fn file_card_soon(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move { file_card(&app).await });
 }
 
 /// Sends the party's member list to everyone in it (we lead it).
@@ -262,91 +360,251 @@ async fn share_party(app: &AppHandle) {
     }
 }
 
+/// A line from Wisp in a conversation ("You're friends now"), or a card (an invite).
+fn note_in_chat(app: &AppHandle, conversation: &str, from: &str, text: &str, kind: ChatKind) {
+    let now = now_ms();
+    let message = ChatMessage { kind, ..ChatMessage::new(wisp_core::journal::new_id(now), from, text, now) };
+    app.state::<Social>().chat(|log| log.add(conversation, message));
+    chat_changed(app, conversation);
+}
+
+fn notify_social(app: &AppHandle, notification: Notification) {
+    let muted = notification.actor.as_deref().is_some_and(|code| app.state::<Social>().data().friend(code).is_some_and(|friend| friend.muted));
+    notifications::push(app, notification, muted);
+}
+
+fn note_id(kind: &str, key: &str) -> String {
+    format!("{kind}:{key}:{}", now_ms())
+}
+
 async fn handle(app: &AppHandle, received: Received) {
     let social = app.state::<Social>();
     let from = social::code_of(&received.from);
     let now = now_ms();
-    // A message's own time, for presence; never in the future.
+    // A message's own time, for presence and chat; never in the future.
     let at = received.at.min(now);
-    // Asking to join and answering only count while someone's waiting on them.
-    if matches!(received.message, Message::JoinRequest { .. } | Message::JoinAnswer { .. }) && now - at > social::JOIN_FRESH_MS {
+    // Asking to join and answering only count while someone's waiting on them; typing only for
+    // a moment.
+    let fresh_for = match received.message {
+        Message::JoinRequest { .. } | Message::JoinAnswer { .. } => Some(social::JOIN_FRESH_MS),
+        Message::Typing { .. } => Some(15_000),
+        _ => None,
+    };
+    if fresh_for.is_some_and(|fresh| now - at > fresh) {
         return;
     }
     let hosting = match &received.message {
         Message::Presence { hosting, .. } => hosting.clone(),
         _ => Vec::new(),
     };
+    // Friends' servers say which key their skins are signed with: our games trust it from their
+    // next start, so joining from Minecraft's own list shows everyone's skins.
+    let keys = match &received.message {
+        Message::Presence { hosting, .. } => hosting.iter().filter_map(|server| server.skin_key.clone()).collect(),
+        Message::ServerInvite { server } => server.skin_key.clone().into_iter().collect(),
+        _ => Vec::<String>::new(),
+    };
     let message_id = received.id.clone();
     let is_presence = matches!(received.message, Message::Presence { .. });
+    if social.data().is_friend(&from) {
+        for key in &keys {
+            crate::trust_skin_key(app, key);
+        }
+    }
     let applied = {
         let me = social.my_code();
         social.change(|data| data.apply(&received.id, &from, &me, received.message, if is_presence { at } else { now }))
     };
-    let name_of = |code: &str| {
-        social
-            .data()
-            .friends
-            .iter()
-            .find(|friend| friend.code == code)
-            .map_or_else(|| social::short_code(code), |friend| friend.profile.name.clone())
-    };
-    let shown = match applied {
+    let name_of = |code: &str| social.data().name_of(code);
+    match applied {
         Applied::Nothing => return,
-        Applied::NewRequest { name, .. } => notice(format!("{name} wants to be friends"), Some("Accept or decline on the Friends page.".into())),
+        Applied::NewRequest { from, name } => {
+            let note = social.data().incoming.iter().find(|request| request.code == from).and_then(|request| request.note.clone());
+            notify_social(
+                app,
+                Notification::new(note_id("request", &from), Category::FriendRequests, format!("{name} wants to be friends"), now)
+                    .body(note.map_or_else(|| "Accept to see what they're playing and chat.".to_string(), |note| format!("\u{201c}{note}\u{201d}")))
+                    .actor(&from)
+                    .target(Target::Requests)
+                    .action(Action::AcceptFriend { code: from.clone() })
+                    .action(Action::DeclineFriend { code: from }),
+            );
+        }
         Applied::BecameFriends { code, name, reply } => {
             if reply {
                 let mine = profile(app, &social.data());
                 let _ = send(app, &code, &Message::Accept { profile: mine }).await;
                 announce_soon(app);
             }
-            notice(format!("You and {name} are friends"), None)
+            note_in_chat(app, &format!("friend:{code}"), &code, &format!("You and {name} are friends now. Say hi!"), ChatKind::Notice);
+            notify_social(app, Notification::new(note_id("friends", &code), Category::FriendRequests, format!("You and {name} are friends"), now).actor(&code).target(Target::Conversation { conversation: format!("friend:{code}") }));
         }
-        Applied::Accepted { name, .. } => {
+        Applied::Accepted { code, name } => {
             announce_soon(app);
-            notice(format!("{name} accepted your request"), Some("You'll see what they're playing on the Friends page.".into()))
+            note_in_chat(app, &format!("friend:{code}"), &code, &format!("{name} accepted your request. Say hi!"), ChatKind::Notice);
+            notify_social(
+                app,
+                Notification::new(note_id("accepted", &code), Category::FriendRequests, format!("{name} accepted your request"), now)
+                    .body("You'll see what they're playing, and you can chat now.")
+                    .actor(&code)
+                    .target(Target::Conversation { conversation: format!("friend:{code}") }),
+            );
         }
         Applied::Removed { code } => {
-            social.presence.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&code);
-            None
+            social.seen().remove(&code);
         }
-        Applied::Presence { code, status, hello } => {
+        Applied::Presence { code, status, hello, availability, note } => {
             // Old news (a message that sat on a relay) still updates "last seen", not the status.
             if now - at < social::PRESENCE_TTL_MS {
-                social.presence.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(code.clone(), (status, hosting, at));
+                let before = social.seen().get(&code).filter(|seen| now - seen.at < social::PRESENCE_TTL_MS).cloned();
+                let was_on = before.as_ref().is_some_and(|seen| seen.status != Status::Offline);
+                let was_hosting: Vec<String> = before.as_ref().map(|seen| seen.hosting.iter().map(|server| server.id.clone()).collect()).unwrap_or_default();
+                let now_on = status != Status::Offline;
+                let started_hosting: Vec<ServerCard> = hosting.iter().filter(|server| !was_hosting.contains(&server.id)).cloned().collect();
+                social.seen().insert(code.clone(), Seen { status, hosting, availability, note, at });
                 if hello {
                     greet(app, &code);
                 }
+                let name = name_of(&code);
+                if let Some(server) = started_hosting.first() {
+                    notify_social(
+                        app,
+                        Notification::new(note_id("hosting", &code), Category::FriendActivity, format!("{name} is hosting {}", server.name), now)
+                            .body("Join from your friends list.")
+                            .actor(&code)
+                            .target(Target::Friends)
+                            .action(Action::JoinServer { code: code.clone(), server_id: server.id.clone() }),
+                    );
+                } else if now_on && !was_on {
+                    notify_social(app, Notification::new(note_id("online", &code), Category::FriendActivity, format!("{name} is online"), now).actor(&code).target(Target::Friends).group(format!("online:{code}")));
+                }
             }
-            None
         }
-        Applied::Invited { from, party } => notice(format!("{} invited you to {party}", name_of(&from)), Some("Join it on the Friends page.".into())),
-        Applied::PartyChanged => {
-            share_party(app).await;
-            None
+        Applied::Invited { from, party } => {
+            let party_id = social.data().invites.iter().find(|invite| invite.from == from && invite.party.name == party).map(|invite| invite.party.id.clone()).unwrap_or_default();
+            note_in_chat(app, &format!("friend:{from}"), &from, &format!("Invited you to {party}"), ChatKind::PartyInvite { party_id: party_id.clone(), party_name: party.clone() });
+            notify_social(
+                app,
+                Notification::new(note_id("party", &from), Category::Invites, format!("{} invited you to {party}", name_of(&from)), now)
+                    .body("Parties chat together and see each other in game.")
+                    .actor(&from)
+                    .target(Target::Friends)
+                    .action(Action::JoinParty { party_id }),
+            );
         }
-        Applied::PartyUpdated => None,
-        Applied::PartyEnded => notice("The party ended", None),
-        Applied::ServerInvited { from, server } => notice(format!("{} invited you to {server}", name_of(&from)), Some("Join it from the Friends page.".into())),
+        Applied::PartyChanged => share_party(app).await,
+        Applied::PartyUpdated => {}
+        Applied::PartyEnded => notify_social(app, Notification::new(note_id("party-ended", ""), Category::Invites, "The party ended", now).target(Target::Friends)),
+        Applied::ServerInvited { from, server } => {
+            let card = social.data().server_invites.iter().rev().find(|invite| invite.from == from && invite.server.name == server).map(|invite| invite.server.clone());
+            if let Some(card) = &card {
+                note_in_chat(app, &format!("friend:{from}"), &from, &format!("Invited you to {server}"), ChatKind::ServerInvite { server: card.clone() });
+            }
+            let mut notification = Notification::new(note_id("server", &from), Category::Invites, format!("{} invited you to {server}", name_of(&from)), now).body("Wisp sets up the mods and joins for you.").actor(&from).target(Target::Conversation { conversation: format!("friend:{from}") });
+            if let Some(card) = card {
+                notification = notification.action(Action::JoinServer { code: from.clone(), server_id: card.id });
+            }
+            notify_social(app, notification);
+        }
         Applied::JoinRequested { from, server_id, session, offer, player } => {
             let app = app.clone();
             tauri::async_runtime::spawn(async move { crate::hosting::answer_join(&app, from, server_id, session, offer, player).await });
-            None
         }
         Applied::JoinAnswered { session, offer, server, error, starting, .. } => {
             crate::hosting::answered(app, &session, crate::hosting::Answer { offer, server, error, starting });
-            None
         }
-        Applied::Chat { from, conversation, text } => {
-            let shown = format!("{}: {}", name_of(&from), text.lines().next().unwrap_or_default());
-            let added = social.chat(|log| log.add(&conversation, ChatMessage { id: message_id, from, text, at }));
-            if !added {
+        Applied::Chat { from, conversation, text, id, reply_to, sent } => {
+            let id = id.unwrap_or(message_id);
+            let message = ChatMessage { reply_to, ..ChatMessage::new(id.clone(), &from, &text, social::chat_time(at, sent)) };
+            if !social.chat(|log| log.add(&conversation, message)) {
                 return;
             }
-            let _ = app.emit(CHAT_EVENT, conversation);
-            notice(shown.chars().take(120).collect::<String>(), None)
+            chat_changed(app, &conversation);
+            // It arrived: their ticks move on (and to "read" if it's on screen).
+            let party_id = conversation.strip_prefix("party:").map(str::to_string);
+            let viewing = is_viewing(app, &conversation);
+            let read = viewing && social.data().read_receipts;
+            if viewing {
+                social.chat(|log| log.mark_read(&conversation, now_ms()));
+            }
+            {
+                let (app, from, ids) = (app.clone(), from.clone(), vec![id.clone()]);
+                tauri::async_runtime::spawn(async move {
+                    let _ = send(&app, &from, &Message::Receipt { ids, party_id, read }).await;
+                });
+            }
+            let (title, body) = match conversation.strip_prefix("party:") {
+                Some(_) => (social.data().party.as_ref().map_or_else(|| "Party".to_string(), |party| party.name.clone()), format!("{}: {text}", name_of(&from))),
+                None => (name_of(&from), text.clone()),
+            };
+            notify_social(app, Notification::new(note_id("chat", &id), Category::Messages, title, at).body(body).actor(&from).target(Target::Conversation { conversation: conversation.clone() }).group(format!("chat:{conversation}")));
         }
+        Applied::Receipt { from, conversation, ids, read } => {
+            if social.chat(|log| log.receipt(&conversation, &ids, &from, read)) > 0 {
+                chat_changed(app, &conversation);
+            }
+            return;
+        }
+        Applied::Typing { from, conversation } => {
+            #[derive(Clone, Serialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Typing {
+                conversation: String,
+                from: String,
+                name: String,
+            }
+            let name = name_of(&from);
+            let _ = app.emit(TYPING_EVENT, Typing { conversation, from, name });
+            return;
+        }
+    }
+    changed(app);
+}
+
+/// Whether a conversation is on screen in a focused window.
+fn is_viewing(app: &AppHandle, conversation: &str) -> bool {
+    let focused = app.get_webview_window("main").is_some_and(|window| window.is_focused().unwrap_or(false));
+    focused && notifications::viewing(app).as_deref() == Some(conversation)
+}
+
+/// Sends our messages that didn't go, from the last day.
+async fn retry_undelivered(app: &AppHandle) {
+    let social = app.state::<Social>();
+    let me = social.my_code();
+    let now = now_ms();
+    let waiting: Vec<(String, ChatMessage)> = social.read_chat(|log| log.undelivered(&me)).into_iter().filter(|(_, message)| now - message.at < RETRY_WITHIN_MS && now - message.at > 20_000).collect();
+    for (conversation, message) in waiting {
+        deliver(app, &conversation, &message).await;
+    }
+}
+
+/// Sends one of our messages to whoever the conversation goes to, and records how it went.
+async fn deliver(app: &AppHandle, conversation: &str, message: &ChatMessage) {
+    let social = app.state::<Social>();
+    let me = social.my_code();
+    let Ok((to, party_id)) = recipients(&social, conversation, &me) else {
+        social.chat(|log| log.set_delivery(conversation, &message.id, Delivery::Failed));
+        chat_changed(app, conversation);
+        return;
     };
-    notify(app, shown);
+    let wire = Message::Chat { id: Some(message.id.clone()), party_id, text: message.text.clone(), reply_to: message.reply_to.clone(), sent: Some(message.at) };
+    // To everyone at once: each send waits for a relay to take it.
+    let sends: Vec<_> = to
+        .iter()
+        .map(|code| {
+            let (app, code, wire) = (app.clone(), code.clone(), wire.clone());
+            tauri::async_runtime::spawn(async move { send(&app, &code, &wire).await.is_ok() })
+        })
+        .collect();
+    let mut delivered = 0;
+    for sending in sends {
+        if sending.await.unwrap_or(false) {
+            delivered += 1;
+        }
+    }
+    let state = if delivered > 0 || to.is_empty() { Delivery::Sent } else { Delivery::Failed };
+    social.chat(|log| log.set_delivery(conversation, &message.id, state));
+    chat_changed(app, conversation);
 }
 
 /// Connects and starts listening. Safe to call when already on.
@@ -381,14 +639,19 @@ pub async fn start(app: &AppHandle) -> Result<(), String> {
     let heartbeat = {
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
-            // Give the relays a moment to connect before the first hello.
-            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            // Give the relays a moment to settle before the first hello.
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
             // The first says hello: friends answer at once, so who's on shows straight away.
             let mut hello = true;
             loop {
                 announce_with(&app, hello).await;
+                let filed = *app.state::<Social>().card_filed.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                if filed.is_none_or(|at| now_ms() - at > friend_codes::REFILE_EVERY.as_millis() as i64) {
+                    file_card(&app).await;
+                }
+                retry_undelivered(&app).await;
                 hello = false;
-                notify(&app, None);
+                changed(&app);
                 tokio::time::sleep(social::PRESENCE_EVERY).await;
             }
         })
@@ -405,7 +668,7 @@ pub fn start_if_enabled(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         if start(&app).await.is_ok() {
-            notify(&app, None);
+            changed(&app);
         }
     });
 }
@@ -422,14 +685,14 @@ pub async fn stop(app: &AppHandle) {
     };
     for code in friends {
         if let Ok(to) = social::parse_code(&code) {
-            let _ = net.send(&to, &Message::Presence { profile: profile.clone(), status: Status::Offline, hosting: Vec::new(), hello: false }).await;
+            let _ = net.send(&to, &Message::Presence { profile: profile.clone(), status: Status::Offline, hosting: Vec::new(), hello: false, availability: Availability::Online, note: None }).await;
         }
     }
     for task in social.tasks.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).drain(..) {
         task.abort();
     }
     net.shutdown().await;
-    social.presence.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clear();
+    social.seen().clear();
 }
 
 // ── What the Friends page shows ──
@@ -439,11 +702,18 @@ pub async fn stop(app: &AppHandle) {
 pub struct FriendView {
     #[serde(flatten)]
     friend: Friend,
+    /// The nickname if given, else their own name.
+    name: String,
     status: Status,
+    availability: Availability,
+    /// Their own words beside their status.
+    note: Option<String>,
     /// Their servers we can join right now.
     hosting: Vec<ServerCard>,
     /// Chat messages from them not read yet.
     unread: usize,
+    /// Their short friend code, to pass on.
+    friend_code: String,
 }
 
 /// A conversation as the list shows it.
@@ -482,60 +752,67 @@ pub struct SocialView {
     /// Relays connected right now (0 while connecting).
     relays_connected: usize,
     relays: Vec<String>,
+    /// Our full friends key (npub).
     code: String,
+    /// Our short friend code, what people type to add us.
+    friend_code: String,
     profile: Profile,
     share_activity: bool,
+    availability: Availability,
+    status_text: Option<String>,
+    read_receipts: bool,
+    /// Others can find us by our Minecraft name, and which name that is.
+    findable_by_name: bool,
+    minecraft_name: Option<String>,
     friends: Vec<FriendView>,
     incoming: Vec<FriendRequest>,
     outgoing: Vec<FriendRequest>,
+    blocked: Vec<Blocked>,
     party: Option<PartyView>,
     invites: Vec<PartyInvite>,
     server_invites: Vec<ServerInvite>,
     /// The party's chat, when there's a party.
     party_chat: Option<ChatSummary>,
+    /// Every conversation with messages, most recent first.
+    conversations: Vec<ChatSummary>,
 }
 
-fn status_of(social: &Social, code: &str, now: i64) -> Status {
-    match social.presence.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(code) {
-        Some((status, _, at)) if now - at < social::PRESENCE_TTL_MS => status.clone(),
-        _ => Status::Offline,
-    }
+fn seen_of(social: &Social, code: &str, now: i64) -> Option<Seen> {
+    social.seen().get(code).filter(|seen| now - seen.at < social::PRESENCE_TTL_MS).cloned()
 }
 
-fn hosting_of(social: &Social, code: &str, now: i64) -> Vec<ServerCard> {
-    match social.presence.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(code) {
-        Some((_, hosting, at)) if now - at < social::PRESENCE_TTL_MS => hosting.clone(),
-        _ => Vec::new(),
-    }
-}
-
-fn summary(social: &Social, conversation: &str, me: &str) -> ChatSummary {
-    let log = social.chat.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+fn summary(log: &ChatLog, conversation: &str, me: &str) -> ChatSummary {
     ChatSummary { conversation: conversation.to_string(), unread: log.unread(conversation, me), last: log.messages(conversation).last().cloned() }
 }
 
 async fn view(app: &AppHandle) -> SocialView {
     let social = app.state::<Social>();
-    let connected = match net(app).await {
-        Some(net) => net.connected().await,
-        None => 0,
-    };
+    let connected = relays_connected(app).await;
     let me = social.my_code();
     let now = now_ms();
     let data = social.data().clone();
     let mine = profile(app, &data);
     let my_status = my_status(app, data.share_activity);
-    let mut friends: Vec<FriendView> = data
-        .friends
-        .iter()
-        .map(|friend| FriendView {
-            status: status_of(&social, &friend.code, now),
-            hosting: hosting_of(&social, &friend.code, now),
-            unread: summary(&social, &format!("friend:{}", friend.code), &me).unread,
-            friend: friend.clone(),
-        })
-        .collect();
-    // Hosting first, then playing, then online, then the rest by when they were last around.
+    let friend_code = social::parse_code(&me).map(|key| friend_codes::code_of(&key)).unwrap_or_default();
+    let mut friends: Vec<FriendView> = social.read_chat(|log| {
+        data.friends
+            .iter()
+            .map(|friend| {
+                let seen = seen_of(&social, &friend.code, now);
+                FriendView {
+                    name: friend.shown_name().to_string(),
+                    status: seen.as_ref().map_or(Status::Offline, |seen| seen.status.clone()),
+                    availability: seen.as_ref().map_or(Availability::Online, |seen| seen.availability),
+                    note: seen.as_ref().and_then(|seen| seen.note.clone()),
+                    hosting: seen.map(|seen| seen.hosting).unwrap_or_default(),
+                    unread: log.unread(&format!("friend:{}", friend.code), &me),
+                    friend_code: social::parse_code(&friend.code).map(|key| friend_codes::code_of(&key)).unwrap_or_default(),
+                    friend: friend.clone(),
+                }
+            })
+            .collect()
+    });
+    // Favourites, then hosting, playing, online, and the rest by when they were last around.
     friends.sort_by_key(|view| {
         let rank = match view.status {
             _ if !view.hosting.is_empty() => 0,
@@ -543,7 +820,7 @@ async fn view(app: &AppHandle) -> SocialView {
             Status::Online => 2,
             Status::Offline => 3,
         };
-        (rank, std::cmp::Reverse(view.friend.last_seen.unwrap_or(0)))
+        (!view.friend.favorite, rank, std::cmp::Reverse(view.friend.last_seen.unwrap_or(0)))
     });
     let party = data.party.clone().map(|party| {
         let members_shown = party
@@ -553,12 +830,12 @@ async fn view(app: &AppHandle) -> SocialView {
                 if *code == me {
                     return MemberView { code: code.clone(), name: mine.name.clone(), face: mine.face.clone(), status: my_status.clone(), me: true, leader: party.leader == me };
                 }
-                let known = data.friends.iter().find(|friend| friend.code == *code);
+                let known = data.friend(code);
                 MemberView {
                     code: code.clone(),
-                    name: known.map_or_else(|| social::short_code(code), |friend| friend.profile.name.clone()),
+                    name: data.name_of(code),
                     face: known.and_then(|friend| friend.profile.face.clone()),
-                    status: status_of(&social, code, now),
+                    status: seen_of(&social, code, now).map_or(Status::Offline, |seen| seen.status),
                     me: false,
                     leader: party.leader == *code,
                 }
@@ -566,20 +843,43 @@ async fn view(app: &AppHandle) -> SocialView {
             .collect();
         PartyView { leading: party.leader == me, members_shown, party }
     });
+    let (party_chat, conversations) = social.read_chat(|log| {
+        let party_chat = party.as_ref().map(|party| summary(log, &format!("party:{}", party.party.id), &me));
+        let mut conversations: Vec<ChatSummary> = log
+            .conversations
+            .keys()
+            .filter(|conversation| match conversation.strip_prefix("friend:") {
+                Some(code) => data.is_friend(code),
+                None => party.as_ref().is_some_and(|party| **conversation == format!("party:{}", party.party.id)),
+            })
+            .map(|conversation| summary(log, conversation, &me))
+            .filter(|summary| summary.last.is_some())
+            .collect();
+        conversations.sort_by_key(|summary| std::cmp::Reverse(summary.last.as_ref().map_or(0, |last| last.at)));
+        (party_chat, conversations)
+    });
     SocialView {
         enabled: data.enabled,
         relays_connected: connected,
         relays: data.relays.clone(),
         code: me.clone(),
+        friend_code,
         profile: mine,
         share_activity: data.share_activity,
+        availability: data.availability,
+        status_text: data.status_text.clone(),
+        read_receipts: data.read_receipts,
+        findable_by_name: data.findable_by_name,
+        minecraft_name: minecraft_name(app),
         friends,
         incoming: data.incoming.clone(),
         outgoing: data.outgoing.clone(),
-        party_chat: party.as_ref().map(|party| summary(&social, &format!("party:{}", party.party.id), &me)),
+        blocked: data.blocked.clone(),
+        party_chat,
         party,
         invites: data.invites.clone(),
         server_invites: data.server_invites.clone(),
+        conversations,
     }
 }
 
@@ -612,6 +912,7 @@ pub async fn set_social_profile(name: String, face: Option<String>, app: AppHand
         data.profile.face = face.filter(|face| face.starts_with("data:image/png;base64,") && face.len() < 4096);
     });
     announce_soon(&app);
+    file_card_soon(&app);
     Ok(view(&app).await)
 }
 
@@ -622,23 +923,158 @@ pub async fn set_share_activity(share: bool, app: AppHandle, social: State<'_, S
     Ok(view(&app).await)
 }
 
+/// Online, away, busy (do not disturb) or invisible.
+#[tauri::command]
+pub async fn set_availability(availability: Availability, app: AppHandle, social: State<'_, Social>) -> Result<SocialView, String> {
+    social.change(|data| data.availability = availability);
+    announce_soon(&app);
+    Ok(view(&app).await)
+}
+
+/// The words friends see beside your status (empty takes them away).
+#[tauri::command]
+pub async fn set_status_text(text: String, app: AppHandle, social: State<'_, Social>) -> Result<SocialView, String> {
+    social.change(|data| data.set_status_text(&text));
+    announce_soon(&app);
+    Ok(view(&app).await)
+}
+
+#[tauri::command]
+pub async fn set_read_receipts(on: bool, app: AppHandle, social: State<'_, Social>) -> Result<SocialView, String> {
+    social.change(|data| data.read_receipts = on);
+    Ok(view(&app).await)
+}
+
+/// Who a friend code (or full key) belongs to, before sending a request.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FriendLookup {
+    /// Their full key, what the request goes to.
+    key: String,
+    friend_code: String,
+    name: Option<String>,
+    face: Option<String>,
+    /// "me", "friend", "asked" (we asked them), "asking" (they asked us), "blocked", or nothing.
+    already: Option<&'static str>,
+    /// Found by Minecraft name: the name, as they spell it.
+    minecraft: Option<String>,
+    /// Found by Minecraft name: when their Wisp last filed it (Unix milliseconds).
+    seen: Option<i64>,
+}
+
+/// Where we stand with a key already.
+fn already_of(data: &SocialData, me: &str, key: &str) -> Option<&'static str> {
+    if key == me {
+        Some("me")
+    } else if data.is_friend(key) {
+        Some("friend")
+    } else if data.is_blocked(key) {
+        Some("blocked")
+    } else if data.outgoing.iter().any(|request| request.code == key) {
+        Some("asked")
+    } else if data.incoming.iter().any(|request| request.code == key) {
+        Some("asking")
+    } else {
+        None
+    }
+}
+
+async fn look_up(app: &AppHandle, typed: &str) -> Result<FriendLookup, String> {
+    let social = app.state::<Social>();
+    let card: Option<FriendCard> = match friend_codes::read(typed) {
+        Typed::Nothing => return Err("That isn't a friend code. They look like K7M2-9QXA-4F2P.".into()),
+        Typed::ServerCode => return Err("That's a server's join code. Join it from Servers, Join with a code.".into()),
+        Typed::Key(key) => {
+            let known = social.data().friend(&key).map(|friend| FriendCard { key: key.clone(), name: friend.profile.name.clone(), face: friend.profile.face.clone(), at: 0 });
+            Some(known.unwrap_or(FriendCard { key, name: String::new(), face: None, at: 0 }))
+        }
+        Typed::Short(code) => {
+            let net = net(app).await.ok_or("Turn Friends on first.")?;
+            let found = friend_codes::resolve(net.client(), &code).await.map_err(|error| format!("Couldn't look it up: {error}"))?;
+            Some(found.ok_or(format!("Nobody has {code} yet. Check it with them: their Wisp files it when Friends is on."))?)
+        }
+    };
+    let card = card.ok_or("That isn't a friend code.")?;
+    let me = social.my_code();
+    let already = already_of(&social.data(), &me, &card.key);
+    let friend_code = social::parse_code(&card.key).map(|key| friend_codes::code_of(&key)).unwrap_or_default();
+    Ok(FriendLookup { friend_code, name: (!card.name.is_empty()).then_some(card.name), face: card.face, key: card.key, already, minecraft: None, seen: None })
+}
+
+/// Everyone on Wisp who goes by this Minecraft name and lets themselves be found, newest first.
+/// A name isn't proof (offline accounts pick any), so each comes with their friend code to check.
+#[tauri::command]
+pub async fn find_friends_by_name(name: String, app: AppHandle) -> Result<Vec<FriendLookup>, String> {
+    let wanted = friend_names::tidy(&name).ok_or("Minecraft names are letters, numbers and underscores, up to 16.")?;
+    let net = net(&app).await.ok_or("Turn Friends on first.")?;
+    let cards = friend_names::resolve(net.client(), &wanted).await.map_err(|error| format!("Couldn't look it up: {error}"))?;
+    let social = app.state::<Social>();
+    let me = social.my_code();
+    let data = social.data();
+    Ok(cards
+        .into_iter()
+        .map(|card| FriendLookup {
+            friend_code: social::parse_code(&card.key).map(|key| friend_codes::code_of(&key)).unwrap_or_default(),
+            already: already_of(&data, &me, &card.key),
+            name: Some(if card.name.is_empty() { card.minecraft.clone() } else { card.name }),
+            face: card.face,
+            key: card.key,
+            minecraft: Some(card.minecraft),
+            seen: Some(card.at),
+        })
+        .collect())
+}
+
+/// Whether others can find us by our Minecraft name. Turning it off takes the card back.
+#[tauri::command]
+pub async fn set_findable_by_name(on: bool, app: AppHandle, social: State<'_, Social>) -> Result<SocialView, String> {
+    social.change(|data| data.findable_by_name = on);
+    file_card_soon(&app);
+    Ok(view(&app).await)
+}
+
+#[tauri::command]
+pub async fn look_up_friend(code: String, app: AppHandle) -> Result<FriendLookup, String> {
+    look_up(&app, &code).await
+}
+
+/// Sends a friend request to a friend code or key. Someone who already asked us is accepted.
 #[tauri::command]
 pub async fn add_friend(code: String, note: Option<String>, app: AppHandle, social: State<'_, Social>) -> Result<SocialView, String> {
-    let key = social::parse_code(&code).map_err(|error| error.to_string())?;
-    let code = social::code_of(&key);
+    let found = look_up(&app, &code).await?;
+    match found.already {
+        Some("me") => return Err("That's your own code.".into()),
+        Some("friend") => return Err("You're already friends.".into()),
+        Some("blocked") => return Err("You blocked them. Unblock them first (Friends, Blocked).".into()),
+        Some("asking") => return accept_friend(found.key, app.clone(), social).await,
+        _ => {}
+    }
+    let code = found.key;
     let me = social.my_code();
     social.change(|data| data.request(&code, &me, now_ms())).map_err(|error| error.to_string())?;
+    if let Some(name) = found.name {
+        social.change(|data| {
+            if let Some(request) = data.outgoing.iter_mut().find(|request| request.code == code) {
+                request.profile = Profile { name, face: found.face };
+            }
+        });
+    }
     let mine = profile(&app, &social.data());
     let note = note.map(|note| note.trim().chars().take(200).collect::<String>()).filter(|note| !note.is_empty());
-    send(&app, &code, &Message::Request { profile: mine, note }).await?;
+    if let Err(error) = send(&app, &code, &Message::Request { profile: mine, note }).await {
+        social.change(|data| data.outgoing.retain(|request| request.code != code));
+        return Err(error);
+    }
     Ok(view(&app).await)
 }
 
 #[tauri::command]
 pub async fn accept_friend(code: String, app: AppHandle, social: State<'_, Social>) -> Result<SocialView, String> {
-    social.change(|data| data.accept(&code, now_ms())).ok_or("That request is gone.")?;
+    let friend = social.change(|data| data.accept(&code, now_ms())).ok_or("That request is gone.")?;
     let mine = profile(&app, &social.data());
     send(&app, &code, &Message::Accept { profile: mine }).await?;
+    note_in_chat(&app, &format!("friend:{code}"), &code, &format!("You and {} are friends now. Say hi!", friend.profile.name), ChatKind::Notice);
+    notifications::settle(&app, |action| matches!(action, Action::AcceptFriend { code: done } | Action::DeclineFriend { code: done } if *done == code));
     announce_soon(&app);
     Ok(view(&app).await)
 }
@@ -646,6 +1082,7 @@ pub async fn accept_friend(code: String, app: AppHandle, social: State<'_, Socia
 #[tauri::command]
 pub async fn decline_friend(code: String, app: AppHandle, social: State<'_, Social>) -> Result<SocialView, String> {
     social.change(|data| data.decline(&code));
+    notifications::settle(&app, |action| matches!(action, Action::AcceptFriend { code: done } | Action::DeclineFriend { code: done } if *done == code));
     Ok(view(&app).await)
 }
 
@@ -653,9 +1090,46 @@ pub async fn decline_friend(code: String, app: AppHandle, social: State<'_, Soci
 #[tauri::command]
 pub async fn remove_friend(code: String, app: AppHandle, social: State<'_, Social>) -> Result<SocialView, String> {
     social.change(|data| data.remove(&code));
-    social.presence.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&code);
+    social.seen().remove(&code);
     social.chat(|log| log.forget(&format!("friend:{code}")));
     let _ = send(&app, &code, &Message::Remove).await;
+    Ok(view(&app).await)
+}
+
+/// Blocks someone: no longer friends, and nothing they send gets through.
+#[tauri::command]
+pub async fn block_friend(code: String, app: AppHandle, social: State<'_, Social>) -> Result<SocialView, String> {
+    let was_friend = social.change(|data| data.block(&code, now_ms()));
+    social.seen().remove(&code);
+    social.chat(|log| log.forget(&format!("friend:{code}")));
+    notifications::settle(&app, |action| matches!(action, Action::AcceptFriend { code: done } | Action::DeclineFriend { code: done } if *done == code));
+    if was_friend {
+        let _ = send(&app, &code, &Message::Remove).await;
+    }
+    Ok(view(&app).await)
+}
+
+#[tauri::command]
+pub async fn unblock_friend(code: String, app: AppHandle, social: State<'_, Social>) -> Result<SocialView, String> {
+    social.change(|data| data.unblock(&code));
+    Ok(view(&app).await)
+}
+
+#[tauri::command]
+pub async fn set_friend_nickname(code: String, nickname: String, app: AppHandle, social: State<'_, Social>) -> Result<SocialView, String> {
+    social.change(|data| data.set_nickname(&code, &nickname)).then_some(()).ok_or("They aren't your friend anymore.")?;
+    Ok(view(&app).await)
+}
+
+#[tauri::command]
+pub async fn set_friend_favorite(code: String, favorite: bool, app: AppHandle, social: State<'_, Social>) -> Result<SocialView, String> {
+    social.change(|data| data.set_favorite(&code, favorite));
+    Ok(view(&app).await)
+}
+
+#[tauri::command]
+pub async fn set_friend_muted(code: String, muted: bool, app: AppHandle, social: State<'_, Social>) -> Result<SocialView, String> {
+    social.change(|data| data.set_muted(&code, muted));
     Ok(view(&app).await)
 }
 
@@ -673,7 +1147,8 @@ pub async fn invite_to_party(code: String, app: AppHandle, social: State<'_, Soc
     if party.leader != me {
         return Err("Only the party's leader can invite people.".into());
     }
-    send(&app, &code, &Message::PartyInvite { party }).await?;
+    send(&app, &code, &Message::PartyInvite { party: party.clone() }).await?;
+    note_in_chat(&app, &format!("friend:{code}"), &me, &format!("Invited them to {}", party.name), ChatKind::PartyInvite { party_id: party.id, party_name: party.name });
     Ok(view(&app).await)
 }
 
@@ -685,13 +1160,15 @@ pub async fn join_party(party_id: String, app: AppHandle, social: State<'_, Soci
         leave(&app).await;
     }
     let party = social.change(|data| data.join(&party_id, &me)).ok_or("That invite is gone.")?;
-    send(&app, &party.leader, &Message::PartyJoin { party_id }).await?;
+    send(&app, &party.leader, &Message::PartyJoin { party_id: party_id.clone() }).await?;
+    notifications::settle(&app, |action| matches!(action, Action::JoinParty { party_id: done } if *done == party_id));
     Ok(view(&app).await)
 }
 
 #[tauri::command]
 pub async fn decline_party(party_id: String, app: AppHandle, social: State<'_, Social>) -> Result<SocialView, String> {
     social.change(|data| data.invites.retain(|invite| invite.party.id != party_id));
+    notifications::settle(&app, |action| matches!(action, Action::JoinParty { party_id: done } if *done == party_id));
     Ok(view(&app).await)
 }
 
@@ -721,7 +1198,15 @@ pub async fn leave_party(app: AppHandle) -> Result<SocialView, String> {
 #[tauri::command]
 pub async fn decline_server_invite(from: String, server_id: String, app: AppHandle, social: State<'_, Social>) -> Result<SocialView, String> {
     social.change(|data| data.server_invites.retain(|invite| !(invite.from == from && invite.server.id == server_id)));
+    notifications::settle(&app, |action| matches!(action, Action::JoinServer { code, server_id: done } if *code == from && *done == server_id));
     Ok(view(&app).await)
+}
+
+/// Notes a server invite we sent in the conversation with that friend.
+pub(crate) fn note_server_invite(app: &AppHandle, code: &str, server: ServerCard) {
+    let me = app.state::<Social>().my_code();
+    let text = format!("Invited them to {}", server.name);
+    note_in_chat(app, &format!("friend:{code}"), &me, &text, ChatKind::ServerInvite { server });
 }
 
 /// Who a conversation goes to: a friend, or everyone else in our party.
@@ -739,39 +1224,121 @@ fn recipients(social: &Social, conversation: &str, me: &str) -> Result<(Vec<Stri
     Err("There's no such conversation.".into())
 }
 
-/// A conversation's messages, oldest first. Reading it marks it read.
-#[tauri::command]
-pub async fn get_chat(conversation: String, social: State<'_, Social>) -> Result<Vec<ChatMessage>, String> {
-    Ok(social.chat(|log| {
-        log.mark_read(&conversation, now_ms());
-        log.messages(&conversation).to_vec()
-    }))
+/// Marks a conversation read, and tells whoever wrote that their messages were seen.
+fn read_conversation(app: &AppHandle, conversation: &str) {
+    let social = app.state::<Social>();
+    let me = social.my_code();
+    let unread: Vec<(String, String)> = social.read_chat(|log| log.unread_messages(conversation, &me).map(|message| (message.from.clone(), message.id.clone())).collect());
+    social.chat(|log| log.mark_read(conversation, now_ms()));
+    notifications::read_for(app, &Target::Conversation { conversation: conversation.to_string() });
+    if unread.is_empty() {
+        return;
+    }
+    // The friends list's unread counts follow.
+    changed(app);
+    if !social.data().read_receipts {
+        return;
+    }
+    let mut by_sender: HashMap<String, Vec<String>> = HashMap::new();
+    for (from, id) in unread {
+        by_sender.entry(from).or_default().push(id);
+    }
+    let party_id = conversation.strip_prefix("party:").map(str::to_string);
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        for (from, ids) in by_sender {
+            let _ = send(&app, &from, &Message::Receipt { ids, party_id: party_id.clone(), read: true }).await;
+        }
+    });
 }
 
+/// A conversation's messages, oldest first. Reading it marks it read.
 #[tauri::command]
-pub async fn send_chat(conversation: String, text: String, app: AppHandle, social: State<'_, Social>) -> Result<Vec<ChatMessage>, String> {
+pub async fn get_chat(conversation: String, app: AppHandle, social: State<'_, Social>) -> Result<Vec<ChatMessage>, String> {
+    read_conversation(&app, &conversation);
+    Ok(social.read_chat(|log| log.messages(&conversation).to_vec()))
+}
+
+/// The conversation on screen (none when the player looks elsewhere): its messages count as read
+/// as they arrive, and don't pop up.
+#[tauri::command]
+pub async fn set_open_conversation(conversation: Option<String>, app: AppHandle) -> Result<(), String> {
+    notifications::set_viewing(&app, conversation.clone());
+    if let Some(conversation) = conversation {
+        read_conversation(&app, &conversation);
+    }
+    Ok(())
+}
+
+/// Sends a message. It shows at once as sending; its ticks move as it reaches the relays and
+/// then them.
+#[tauri::command]
+pub async fn send_chat(conversation: String, text: String, reply_to: Option<String>, app: AppHandle, social: State<'_, Social>) -> Result<Vec<ChatMessage>, String> {
     let text = social::clean_chat(&text);
     if text.is_empty() {
         return Err("Write something first.".into());
     }
     let me = social.my_code();
-    let (to, party_id) = recipients(&social, &conversation, &me)?;
-    let message = Message::Chat { party_id, text: text.clone() };
-    let mut delivered = 0;
-    let mut failure = None;
-    for code in &to {
-        match send(&app, code, &message).await {
-            Ok(()) => delivered += 1,
-            Err(error) => failure = Some(error),
-        }
-    }
-    if delivered == 0 && let Some(error) = failure {
-        return Err(error);
+    recipients(&social, &conversation, &me)?;
+    if net(&app).await.is_none() {
+        return Err("Friends is off.".into());
     }
     let now = now_ms();
-    Ok(social.chat(|log| {
-        log.add(&conversation, ChatMessage { id: wisp_core::journal::new_id(now), from: me, text, at: now });
+    let message = ChatMessage { reply_to, ..ChatMessage::outgoing(wisp_core::journal::new_id(now), &me, &text, now) };
+    let messages = social.chat(|log| {
+        log.add(&conversation, message.clone());
         log.mark_read(&conversation, now);
         log.messages(&conversation).to_vec()
+    });
+    social.typing_sent.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&conversation);
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move { deliver(&app, &conversation, &message).await });
+    Ok(messages)
+}
+
+/// Sends one of our messages that didn't go, again.
+#[tauri::command]
+pub async fn retry_chat(conversation: String, id: String, app: AppHandle, social: State<'_, Social>) -> Result<Vec<ChatMessage>, String> {
+    let message = social.read_chat(|log| log.get(&conversation, &id).cloned()).ok_or("That message is gone.")?;
+    social.chat(|log| log.set_delivery(&conversation, &id, Delivery::Sending));
+    let messages = social.read_chat(|log| log.messages(&conversation).to_vec());
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move { deliver(&app, &conversation, &message).await });
+    Ok(messages)
+}
+
+/// Takes one of our messages out of the conversation here (it isn't taken back from them).
+#[tauri::command]
+pub async fn delete_chat_message(conversation: String, id: String, social: State<'_, Social>) -> Result<Vec<ChatMessage>, String> {
+    let me = social.my_code();
+    let ours = social.read_chat(|log| log.get(&conversation, &id).is_some_and(|message| message.from == me));
+    if !ours {
+        return Err("Only your own messages can be deleted.".into());
+    }
+    Ok(social.chat(|log| {
+        log.delete(&conversation, &id);
+        log.messages(&conversation).to_vec()
     }))
+}
+
+/// Tells whoever's in the conversation that we're writing (at most every few seconds).
+#[tauri::command]
+pub async fn send_typing(conversation: String, app: AppHandle, social: State<'_, Social>) -> Result<(), String> {
+    let now = now_ms();
+    {
+        let mut sent = social.typing_sent.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if sent.get(&conversation).is_some_and(|at| now - at < TYPING_EVERY_MS) {
+            return Ok(());
+        }
+        sent.insert(conversation.clone(), now);
+    }
+    let me = social.my_code();
+    let (to, party_id) = recipients(&social, &conversation, &me)?;
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        for code in to {
+            let _ = send(&app, &code, &Message::Typing { party_id: party_id.clone() }).await;
+        }
+    });
+    Ok(())
 }

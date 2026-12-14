@@ -139,7 +139,7 @@ export function InstancePage({ instanceId, initialTab, backTo, onBack }: { insta
     return (
       <Page>
         <BackButton label={BACK_LABELS[backTo] ?? "Back"} onBack={onBack} />
-        <EmptyState title="That instance isn't here anymore" body="It may have been deleted. Its worlds' restore points are still in the Journal." actions={<Button onClick={onBack}>Go back</Button>} />
+        <EmptyState pose="map" title="That instance isn't here anymore" body="It may have been deleted. Its worlds' restore points are still in the Journal." actions={<Button onClick={onBack}>Go back</Button>} />
       </Page>
     );
   }
@@ -311,7 +311,7 @@ export function InstancePage({ instanceId, initialTab, backTo, onBack }: { insta
 
 function Stat({ icon, label, value }: { icon?: ReactNode; label: string; value: string }) {
   return (
-    <div className="rounded-2xl border border-cream/7 bg-ink-800 px-4 py-3.5">
+    <div className="ui-well rounded-2xl border border-cream/7 bg-ink-800 px-4 py-3.5">
       <dt className="flex items-center gap-1.5 text-xs font-semibold text-mute">
         {icon}
         {label}

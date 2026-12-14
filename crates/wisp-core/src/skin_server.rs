@@ -54,9 +54,11 @@ pub enum Who<'a> {
     Joining(&'a str),
 }
 
-/// How long a server's login waits for a player's Wisp to hand in their skin (it does as their
-/// game connects, a second or two through a tunnel), before letting them in without one.
-pub const HAND_IN_WAIT: Duration = Duration::from_secs(6);
+/// How long a server's login waits for a player's Wisp to hand in their skin, before letting them
+/// in without one. Their Wisp hands it in as their game starts, for the Wisp servers in its list;
+/// for an address typed in the game, only as it connects, which through a tunnel such as playit's
+/// is a few round trips (a knock, then the skin): seconds, not a moment.
+pub const HAND_IN_WAIT: Duration = Duration::from_secs(10);
 
 /// Keys besides its own whose skin data the game should trust (base64 DER public keys): servers
 /// hosted with Wisp that sign with their own.

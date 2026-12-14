@@ -2,6 +2,7 @@ import { testerBuild } from "../../data/api";
 import { LoaderCircle, PanelLeftClose, PanelLeftOpen, Play, Plus, Settings } from "lucide-react";
 import { m, type Variants } from "motion/react";
 import { useEffect, useState, type FocusEvent, type PointerEvent } from "react";
+import { preloadPage } from "../../lib/preload";
 import { cn } from "../../lib/cn";
 import { useScrollEdges } from "../../lib/hooks";
 import { instanceLabel, timeAgo } from "../../lib/format";
@@ -77,6 +78,19 @@ export function Sidebar({ revealed, logoVisible }: SidebarProps) {
           onBlur: hideTip,
         }
       : {};
+
+  // Pointing at an entry fetches its page's code, so the click opens it without a blank moment.
+  const withPreload = (id: string, tip: ReturnType<TipFor>) => ({
+    ...tip,
+    onPointerEnter: (event: PointerEvent<HTMLElement>) => {
+      preloadPage(id);
+      tip.onPointerEnter?.(event);
+    },
+    onFocus: (event: FocusEvent<HTMLElement>) => {
+      preloadPage(id);
+      tip.onFocus?.(event);
+    },
+  });
 
   // A project's page belongs to Discover, a world's to Worlds.
   const activeIndex = NAV_ITEMS.findIndex((item) => item.id === navParent(page));
@@ -157,7 +171,7 @@ export function Sidebar({ revealed, logoVisible }: SidebarProps) {
                     event.preventDefault();
                     navigate(item.id);
                   }}
-                  {...tipFor(item.label, shortcut)}
+                  {...withPreload(item.id, tipFor(item.label, shortcut))}
                   className={cn(
                     "group relative z-10 flex h-[46px] items-center gap-3.5 rounded-full px-4 text-[15px] font-semibold transition-colors duration-200",
                     active ? "text-ink-900" : "lit text-cream-400 hover:bg-cream/5 hover:text-cream",
@@ -213,7 +227,7 @@ export function Sidebar({ revealed, logoVisible }: SidebarProps) {
               aria-keyshortcuts={isMac ? "Meta+," : "Control+,"}
               title={collapsed ? undefined : `Settings (${modKey},)`}
               onClick={() => navigate("settings")}
-              {...tipFor("Settings", `${modKey},`)}
+              {...withPreload("settings", tipFor("Settings", `${modKey},`))}
               className={cn(
                 "group/gear relative grid size-10 shrink-0 place-items-center rounded-xl transition-colors duration-200",
                 page === "settings" ? "tail bg-cream text-ink-900 [--tail:18px]" : "text-mute hover:bg-cream/6 hover:text-cream",

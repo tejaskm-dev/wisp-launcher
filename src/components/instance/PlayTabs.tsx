@@ -31,7 +31,7 @@ export function WorldsTab({ instance, locked }: { instance: Instance; locked: bo
   }
   if (worlds.length === 0) {
     return (
-      <EmptyState
+      <EmptyState pose="map"
         title="No worlds yet"
         body={`Worlds you make in ${instance.name} show up here, each with its own journal and restore points.`}
         actions={
@@ -45,7 +45,7 @@ export function WorldsTab({ instance, locked }: { instance: Instance; locked: bo
   return (
     <ul className="grid grid-cols-[repeat(auto-fill,minmax(240px,1fr))] gap-3">
       {worlds.map((world) => (
-        <li key={world.id} className="group relative overflow-hidden rounded-[20px] border border-cream/7 bg-ink-800 transition-colors hover:border-cream/15">
+        <li key={world.id} className="ui-card group relative overflow-hidden rounded-[20px] border border-cream/7 bg-ink-800 transition-colors hover:border-cream/15">
           <button type="button" onClick={() => openWorld(world.id)} className="block w-full text-left">
             <WorldThumb world={world} className="aspect-[16/9] w-full" />
             <div className="px-4 pb-4 pt-3">
@@ -98,7 +98,7 @@ export function ScreenshotsTab({ instance }: { instance: Instance }) {
     );
   }
   if (shots.length === 0) {
-    return <EmptyState art={<Images size={36} className="text-mute" aria-hidden="true" />} title="No screenshots yet" body="Press F2 while you play and the screenshot lands here, with the world it was taken in." />;
+    return <EmptyState pose="wave" art={<Images size={36} className="text-mute" aria-hidden="true" />} title="No screenshots yet" body="Press F2 while you play and the screenshot lands here, with the world it was taken in." />;
   }
   return (
     <>
@@ -139,7 +139,7 @@ export function JournalTab({ instance }: { instance: Instance }) {
     <div className="flex max-w-[860px] flex-col gap-4">
       <NoteComposer placeholder={`A note about ${instance.name}…`} autoFocus={false} onSave={async (text) => void (await addNote(instance.id, null, text))} />
       {journal.failed ? (
-        <EmptyState title="Couldn't read the journal" body="Something went wrong reading it." actions={<Button onClick={journal.retry}>Try again</Button>} />
+        <EmptyState pose="sleep" title="Couldn't read the journal" body="Something went wrong reading it." actions={<Button onClick={journal.retry}>Try again</Button>} />
       ) : journal.entries === null ? (
         <Loading label="Loading the journal" className="flex flex-col gap-3">
           <Skeleton className="h-20 w-full rounded-2xl" />
@@ -210,7 +210,7 @@ export function ServersTab({ instance, locked }: { instance: Instance; locked: b
           {servers.map((server) => {
             const status = statuses[server.address];
             return (
-              <li key={server.address} className="flex items-center gap-3.5 rounded-2xl border border-cream/6 bg-ink-800 px-3.5 py-3">
+              <li key={server.address} className="ui-well flex items-center gap-3.5 rounded-2xl border border-cream/6 bg-ink-800 px-3.5 py-3">
                 {server.icon ? (
                   <img src={server.icon} alt="" className="size-11 shrink-0 rounded-xl [image-rendering:pixelated]" />
                 ) : (
@@ -250,14 +250,14 @@ export function ServersTab({ instance, locked }: { instance: Instance; locked: b
           })}
         </ul>
       )}
-      <form onSubmit={add} className="flex flex-wrap items-end gap-2.5 rounded-2xl border border-cream/7 bg-ink-850 p-3.5">
+      <form onSubmit={add} className="ui-well flex flex-wrap items-end gap-2.5 rounded-2xl border border-cream/7 bg-ink-850 p-3.5">
         <label className="flex min-w-[160px] flex-1 flex-col gap-1">
           <span className="text-xs font-semibold text-mute">Name</span>
-          <input value={name} onChange={(event) => setName(event.target.value)} placeholder="Our server" className="h-10 rounded-xl border border-cream/12 bg-ink-900/50 px-3 text-sm outline-none focus:border-cream/35" />
+          <input value={name} onChange={(event) => setName(event.target.value)} placeholder="Our server" className="ui-field h-10 rounded-xl border border-cream/12 bg-ink-900/50 px-3 text-sm outline-none focus:border-cream/35" />
         </label>
         <label className="flex min-w-[200px] flex-[2] flex-col gap-1">
           <span className="text-xs font-semibold text-mute">Address</span>
-          <input value={address} onChange={(event) => setAddress(event.target.value)} placeholder="play.example.com" spellCheck={false} className="h-10 rounded-xl border border-cream/12 bg-ink-900/50 px-3 font-mono text-sm outline-none focus:border-cream/35" />
+          <input value={address} onChange={(event) => setAddress(event.target.value)} placeholder="play.example.com" spellCheck={false} className="ui-field h-10 rounded-xl border border-cream/12 bg-ink-900/50 px-3 font-mono text-sm outline-none focus:border-cream/35" />
         </label>
         <Button type="submit" variant="secondary" icon={Plus} disabled={!address.trim() || busy !== null} className="h-10 px-4 text-[13px]">
           Add server

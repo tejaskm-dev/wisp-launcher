@@ -1,11 +1,14 @@
 import { Gamepad2, LayoutDashboard, LogIn, Play, Power, Sparkles, UserRound } from "lucide-react";
 import type { IntroMode, MotionPreference, StartPage, WhilePlaying } from "../../data/types";
+import { blendLook, switchLook } from "../../lib/lookSwitch";
 import { modKey } from "../../lib/platform";
 import { useApp } from "../../state/AppContext";
 import { Button } from "../ui/Button";
 import { Panel } from "../ui/Page";
 import { Segmented, type SegmentOption } from "../ui/Segmented";
 import { Toggle } from "../ui/Toggle";
+import { LookPicker } from "./LookPicker";
+import { MaterialPicker, ViewPicker } from "./NativePickers";
 import { Choice, Divider, Row, type SectionProps } from "./parts";
 
 const START_PAGES: { value: StartPage; label: string }[] = [
@@ -90,6 +93,22 @@ export function AppearanceSection({ settings, update }: SectionProps) {
   return (
     <>
       <Panel title="Look and feel" icon={<Sparkles size={19} aria-hidden="true" />}>
+        <Row label="Interface" description="Switches at once, and you can come back any time." stacked>
+          <LookPicker value={settings.look} onChange={(look, origin) => switchLook(look, () => update({ look }), origin)} />
+        </Row>
+        {settings.look === "native" && (
+          <>
+            <Divider />
+            <Row label="Button style" description="What Native's buttons, blocks and frames are made of." stacked>
+              <MaterialPicker value={settings.material} onChange={(material) => blendLook(() => update({ material }))} />
+            </Row>
+            <Divider />
+            <Row label="World" description="The picture behind the window. It drifts slowly behind Home." stacked>
+              <ViewPicker value={settings.nativeView} onChange={(nativeView) => blendLook(() => update({ nativeView }))} />
+            </Row>
+          </>
+        )}
+        <Divider />
         <Row label="Startup animation" description="Plays when Wisp opens. Any key or click skips it.">
           <div className="flex items-center gap-2">
             <Segmented label="Startup animation" value={settings.intro} options={INTRO_MODES} onChange={(intro) => update({ intro })} />
@@ -117,7 +136,11 @@ export function AppearanceSection({ settings, update }: SectionProps) {
         />
       </Panel>
 
-      <Panel title="Home page" icon={<LayoutDashboard size={19} aria-hidden="true" />} description="Pick what Home shows below the hero and cloud sync.">
+      <Panel
+        title="Home page"
+        icon={<LayoutDashboard size={19} aria-hidden="true" />}
+        description={settings.look !== "classic" ? "Pick what shows when you scroll down Home." : "Pick what Home shows below the hero and cloud sync."}
+      >
         <Toggle label="Your worlds" description="Worlds from every instance, newest first." checked={sections.worlds} onChange={(value) => setSection("worlds", value)} />
         <Divider />
         <Toggle label="Quick actions" description="Shortcuts for new instances, modpacks and sync." checked={sections.quickActions} onChange={(value) => setSection("quickActions", value)} />

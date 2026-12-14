@@ -149,7 +149,7 @@ export function HostedServerPage({ serverId, backTo, onBack }: { serverId: strin
     return (
       <Page>
         <BackButton label={BACK_LABELS[backTo] ?? "Back"} onBack={onBack} />
-        <EmptyState title="That server isn't here anymore" body="It may have been deleted. Its folder went to the Trash." actions={<Button onClick={onBack}>Go back</Button>} />
+        <EmptyState pose="map" title="That server isn't here anymore" body="It may have been deleted. Its folder went to the Trash." actions={<Button onClick={onBack}>Go back</Button>} />
       </Page>
     );
   }
@@ -333,7 +333,7 @@ function MemoryStat({ server, onChange }: { server: HostedView; onChange: (serve
         type="button"
         onClick={() => setOpen((shown) => !shown)}
         aria-expanded={open}
-        className="rounded-2xl border border-cream/7 bg-ink-800 px-4 py-3.5 text-left transition-colors hover:border-cream/20"
+        className="ui-card rounded-2xl border border-cream/7 bg-ink-800 px-4 py-3.5 text-left transition-colors hover:border-cream/20"
       >
         <span className="flex items-center gap-1.5 text-xs font-semibold text-mute">
           <Cpu size={13} aria-hidden="true" />
@@ -353,7 +353,7 @@ function MemoryStat({ server, onChange }: { server: HostedView; onChange: (serve
 
 function Stat({ icon, label, value }: { icon: ReactNode; label: string; value: string }) {
   return (
-    <div className="rounded-2xl border border-cream/7 bg-ink-800 px-4 py-3.5">
+    <div className="ui-well rounded-2xl border border-cream/7 bg-ink-800 px-4 py-3.5">
       <dt className="flex items-center gap-1.5 text-xs font-semibold text-mute">
         {icon}
         {label}
@@ -633,7 +633,7 @@ function PlayersTab({ server }: { server: HostedView }) {
               }}
               className="mt-2 flex gap-2"
             >
-              <label className="flex h-10 min-w-0 flex-1 items-center rounded-xl border border-cream/12 bg-ink-900/60 px-3 focus-within:border-cream/35">
+              <label className="flex h-10 min-w-0 flex-1 items-center ui-field rounded-xl border border-cream/12 bg-ink-900/60 px-3 focus-within:border-cream/35">
                 <span className="sr-only">Player name</span>
                 <input
                   value={name}
@@ -781,7 +781,7 @@ function SettingsTab({ server, onChange, onDeleted }: { server: HostedView; onCh
                 ) : field.kind === "choice" ? (
                   <Select label={field.label} value={value(field.key) || (field.choices?.[0]?.value ?? "")} options={field.choices ?? []} onChange={(picked) => setEdits((current) => ({ ...current, [field.key]: picked }))} className="w-44" />
                 ) : (
-                  <label className="flex h-10 w-44 items-center rounded-xl border border-cream/12 bg-ink-900/60 px-3 focus-within:border-cream/35">
+                  <label className="flex h-10 w-44 items-center ui-field rounded-xl border border-cream/12 bg-ink-900/60 px-3 focus-within:border-cream/35">
                     <span className="sr-only">{field.label}</span>
                     <input
                       value={value(field.key)}
@@ -803,7 +803,7 @@ function SettingsTab({ server, onChange, onDeleted }: { server: HostedView; onCh
                       <input
                         value={value(key)}
                         onChange={(event) => setEdits((current) => ({ ...current, [key]: event.target.value }))}
-                        className="h-9 min-w-0 flex-1 rounded-lg border border-cream/12 bg-ink-900/60 px-2.5 font-mono text-xs text-cream outline-none focus:border-cream/35"
+                        className="ui-field h-9 min-w-0 flex-1 rounded-lg border border-cream/12 bg-ink-900/60 px-2.5 font-mono text-xs text-cream outline-none focus:border-cream/35"
                       />
                     </label>
                   ))}
@@ -935,7 +935,7 @@ function RunningSection({ server, update }: { server: HostedView; update: (chang
             placeholder="-Dsome.setting=true"
             spellCheck={false}
             aria-label="Java arguments"
-            className="h-9 rounded-xl border border-cream/12 bg-ink-900/60 px-3 font-mono text-xs text-cream outline-none placeholder:text-mute-2 focus:border-cream/35"
+            className="h-9 ui-field rounded-xl border border-cream/12 bg-ink-900/60 px-3 font-mono text-xs text-cream outline-none placeholder:text-mute-2 focus:border-cream/35"
           />
           <p className="text-xs text-mute">Added after Wisp's own, so yours win. Applies from the next start.</p>
         </form>

@@ -20,5 +20,8 @@ export default defineConfig({
     cssTarget: ["safari16", "chrome120"],
     // The UI loads from local disk as one chunk; warn only if it grows past ~400 KB minified.
     chunkSizeWarningLimit: 400,
+    // Azure's and Native's pictures, and the startups' pieces, stay files rather than inlined text: only
+    // the look that's on (and, for Native, the one button style that's picked) is ever loaded.
+    assetsInlineLimit: (file) => (/[\\/]assets[\\/](azure|native|modern[\\/]intro)[\\/]/.test(file) ? false : undefined),
   },
 });

@@ -32,7 +32,7 @@ export function Chips<T extends string>({
             onClick={() => onChange(option.value)}
             className={cn(
               "flex h-9 items-center gap-1.5 rounded-full border px-3.5 text-[13px] font-bold transition-colors duration-200",
-              selected ? "border-cream bg-cream text-ink-900" : "lit border-cream/12 text-cream-300 hover:border-cream/30 hover:text-cream",
+              selected ? "ui-chip-on border-cream bg-cream text-ink-900" : "ui-chip lit border-cream/12 text-cream-300 hover:border-cream/30 hover:text-cream",
             )}
           >
             {selected && <Sparkle className="-ml-0.5 size-2.5 text-ember" />}

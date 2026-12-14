@@ -575,7 +575,7 @@ export function SkinEditor({ name: initialName, model: initialModel, source, lay
           <ArrowLeft size={16} aria-hidden="true" />
           Skins
         </button>
-        <label className="flex h-11 min-w-[220px] flex-1 items-center rounded-xl border border-cream/12 bg-ink-800 px-3.5 focus-within:border-cream/35 sm:max-w-[320px]">
+        <label className="ui-field flex h-11 min-w-[220px] flex-1 items-center rounded-xl border border-cream/12 bg-ink-800 px-3.5 focus-within:border-cream/35 sm:max-w-[320px]">
           <span className="sr-only">Skin name</span>
           <input value={name} onChange={(event) => setName(event.target.value)} maxLength={48} spellCheck={false} className="min-w-0 flex-1 bg-transparent font-display text-lg font-bold text-cream outline-none" />
         </label>
@@ -659,7 +659,7 @@ export function SkinEditor({ name: initialName, model: initialModel, source, lay
         </div>
 
         <div className="flex w-full flex-col gap-4 lg:w-[400px]">
-          <div className="rounded-[22px] border border-cream/8 bg-ink-800 p-3">
+          <div className="ui-panel rounded-[22px] border border-cream/8 bg-ink-800 p-3">
             <canvas
               ref={flat}
               width={SIZE * ZOOM}
@@ -699,7 +699,7 @@ export function SkinEditor({ name: initialName, model: initialModel, source, lay
             onRemove={removeLayer}
           />
 
-          <div className="flex flex-col gap-4 rounded-[22px] border border-cream/8 bg-ink-800 p-4">
+          <div className="ui-panel flex flex-col gap-4 rounded-[22px] border border-cream/8 bg-ink-800 p-4">
             <div className="flex items-center gap-2">
               <h3 className="text-[11px] font-bold uppercase tracking-[0.13em] text-mute-2">Colour</h3>
               <button type="button" onClick={startOver} className="ml-auto rounded-full px-3 py-1.5 text-xs font-bold text-cream-300 hover:bg-cream/8 hover:text-cream">
@@ -726,7 +726,7 @@ export function SkinEditor({ name: initialName, model: initialModel, source, lay
                 ))}
               </div>
               {recolorFrom && (
-                <div className="mt-3 flex flex-col gap-2.5 rounded-xl bg-ink-900/60 p-3">
+                <div className="ui-well mt-3 flex flex-col gap-2.5 rounded-xl bg-ink-900/60 p-3">
                   <p className="flex items-center gap-2 text-xs text-cream-300">
                     <span className="size-4 rounded ring-1 ring-cream/20" style={{ background: recolorFrom }} aria-hidden="true" />
                     to
@@ -807,7 +807,7 @@ function LayersPanel(props: LayersPanelProps) {
   const top = [...layers].reverse();
 
   return (
-    <section aria-label="Layers" className="flex flex-col gap-3 rounded-[22px] border border-cream/8 bg-ink-800 p-4">
+    <section aria-label="Layers" className="ui-panel flex flex-col gap-3 rounded-[22px] border border-cream/8 bg-ink-800 p-4">
       <div className="flex items-center gap-2">
         <h3 className="flex items-center gap-2 text-[11px] font-bold uppercase tracking-[0.13em] text-mute-2">
           <Layers size={13} aria-hidden="true" />

@@ -185,7 +185,7 @@ export function NewInstanceDialog({ open, onClose }: { open: boolean; onClose: (
       }
     >
       <form id={FORM_ID} onSubmit={submit} className="flex flex-col gap-6">
-        <div className="flex flex-col gap-3 rounded-[18px] bg-cream/4 p-3.5">
+        <div className="ui-well flex flex-col gap-3 rounded-[18px] bg-cream/4 p-3.5">
           <div className="flex items-center gap-4">
             <button
               type="button"
@@ -247,8 +247,8 @@ export function NewInstanceDialog({ open, onClose }: { open: boolean; onClose: (
           {versions.status === "error" ? (
             <ErrorState title="Couldn't load versions" body="Mojang's version list didn't load. Check your connection." onRetry={retryVersions} />
           ) : (
-            <div className="overflow-hidden rounded-[18px] border border-cream/8 bg-ink-900/50">
-              <label className="flex items-center gap-2.5 border-b border-cream/8 px-3.5 text-mute focus-within:text-cream-300">
+            <div className="ui-well overflow-hidden rounded-[18px] border border-cream/8 bg-ink-900/50">
+              <label className="ui-divider-b flex items-center gap-2.5 border-b border-cream/8 px-3.5 text-mute focus-within:text-cream-300">
                 <Search size={15} aria-hidden="true" />
                 <span className="sr-only">Find a version</span>
                 <input

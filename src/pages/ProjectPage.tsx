@@ -209,7 +209,7 @@ function Overview({ project }: { project: ProjectDetails }) {
         )}
         <article
           onClick={openLinksExternally}
-          className="prose-wisp min-w-0 rounded-[24px] border border-cream/8 bg-ink-800 p-6"
+          className="ui-panel prose-wisp min-w-0 rounded-[24px] border border-cream/8 bg-ink-800 p-6"
           // Sanitised in renderMarkdown: no scripts, frames, forms or styles survive.
           dangerouslySetInnerHTML={{ __html: html || "<p>No description.</p>" }}
         />
@@ -297,7 +297,7 @@ function Overview({ project }: { project: ProjectDetails }) {
 
 function SideCard({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <section className="flex flex-col gap-2.5 rounded-[20px] border border-cream/8 bg-ink-800 p-4">
+    <section className="ui-panel flex flex-col gap-2.5 rounded-[20px] border border-cream/8 bg-ink-800 p-4">
       <h2 className="text-xs font-bold uppercase tracking-[0.12em] text-mute-2">{title}</h2>
       {children}
     </section>
@@ -315,7 +315,7 @@ function Gallery({ project }: { project: ProjectDetails }) {
             <button
               type="button"
               onClick={() => setOpen(index)}
-              className="group flex w-full flex-col overflow-hidden rounded-[18px] border border-cream/8 bg-ink-800 text-left transition-colors hover:border-cream/25"
+              className="ui-card group flex w-full flex-col overflow-hidden rounded-[18px] border border-cream/8 bg-ink-800 text-left transition-colors hover:border-cream/25"
             >
               <img src={entry.url} alt={entry.title ?? ""} loading="lazy" decoding="async" className="aspect-video w-full object-cover" />
               {entry.title && <span className="truncate px-3.5 py-2.5 text-sm font-semibold">{entry.title}</span>}
@@ -480,7 +480,7 @@ function VersionRow({
             <ChevronDown size={13} className={cn("transition-transform", expanded && "rotate-180")} aria-hidden="true" />
           </button>
           {installable && (
-            <button type="button" onClick={onInstall} className="h-8 rounded-full bg-cream/10 px-3.5 text-xs font-bold transition-colors hover:bg-cream hover:text-ink-900">
+            <button type="button" onClick={onInstall} className="ui-btn-secondary h-8 rounded-full bg-cream/10 px-3.5 text-xs font-bold transition-colors hover:bg-cream hover:text-ink-900">
               {projectType === "modpack" ? "Install" : "Add"}
             </button>
           )}
