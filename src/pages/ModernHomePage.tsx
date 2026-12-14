@@ -1,6 +1,6 @@
 import { Box, ChevronDown, Download, Globe, Plus, SquareArrowOutUpRight } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import { FriendAvatar } from "../components/friends/FriendAvatar";
 import { useSocial } from "../components/friends/useSocial";
 import { describeLaunch, type LaunchView } from "../components/launch/describe";
@@ -21,9 +21,13 @@ import { playTime, worldMode } from "../components/worlds/WorldArt";
 import type { Friend, HomeSnapshot, Instance, ServerCard, WorldSummary } from "../data/types";
 import { cn } from "../lib/cn";
 import { instanceLabel, timeAgo } from "../lib/format";
+import { useLook } from "../lib/look";
 import { easeOutExpo, stagger } from "../lib/motion";
 import { useApp } from "../state/AppContext";
 import { requestFriendsView } from "../state/friendsNav";
+
+/** Native's player, and the renderer behind it, load only when Native's Home shows. */
+const NativePlayer = lazy(() => import("../components/modern/NativePlayer").then((module) => ({ default: module.NativePlayer })));
 
 /** A wipe in blocks, the way a Minecraft world loads in chunks. */
 const blocky = (progress: number) => Math.ceil(progress * 9) / 9;
@@ -40,6 +44,7 @@ const CHIP = "flex h-10 items-center gap-2 rounded-full border border-cream/14 b
  */
 export function ModernHomePage({ entrance }: { entrance: Entrance }) {
   const app = useApp();
+  const look = useLook();
   const { home, now, navigate, openNewInstance, launches, launchWorlds, play, stop, settings, openWorld, importWorlds, requestInstall } = app;
   const sections = settings?.home ?? { worlds: true, quickActions: true, modpacks: true, news: true };
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -101,6 +106,12 @@ export function ModernHomePage({ entrance }: { entrance: Entrance }) {
       {/* The first screen: the hero, centred over the scene's open sky, and the shelf at its foot. */}
       <div className="flex min-h-[calc(100vh-64px-26px)] flex-col px-8 pb-7">
         <div className="home-stage flex flex-1 items-center justify-end py-6">
+          {/* Native: your player, at the play box. */}
+          {look === "native" && home !== null && (
+            <Suspense fallback={<div className="native-player" />}>
+              <NativePlayer />
+            </Suspense>
+          )}
           <div className="home-hero mr-[3%] flex w-[min(620px,56%)] flex-col items-center text-center">
             {home === null ? (
               <HeroLoading />
