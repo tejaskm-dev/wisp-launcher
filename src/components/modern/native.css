@@ -476,18 +476,72 @@
 
 /* ── Home: the bottom dock ── */
 
-/* The hero drops to the foot of the world as a dock: what you'll play on the left, Play on the right. */
+/* The hero drops to the foot of the world as a dock: what you'll play on the left, Play on the right.
+   Above it, your player (NativePlayer.tsx) at the dock as at a table. */
 :root[data-skin="native"][data-look] .home-stage {
-  align-items: flex-end;
-  justify-content: center;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
   padding-bottom: 12px;
+}
+.native-player {
+  position: relative;
+  z-index: 1;
+  flex: 1 1 0;
+  min-height: 0;
+  max-height: 720px;
+  width: min(840px, 88%);
+  pointer-events: none;
+}
+/* The player's space above the dock (placed per pose by NativePlayer.tsx). Only this part takes the
+   pointer: the picture reaching down over the dock doesn't. */
+.native-player-figure {
+  position: absolute;
+  bottom: 0;
+  transform: translateX(-50%);
+  pointer-events: auto;
+}
+.native-player-still {
+  position: absolute;
+  top: 0;
+  left: 0;
+  max-width: none;
+  pointer-events: none;
+}
+/* What you can do with the player, beside them on the left while you hover them. No gap between, so
+   the pointer can cross to the buttons. */
+.native-player-actions {
+  position: absolute;
+  right: 100%;
+  bottom: 18px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  padding-right: 6px;
+  opacity: 0;
+  translate: 6px 0;
+  pointer-events: none;
+  transition:
+    opacity 0.18s ease,
+    translate 0.18s ease;
+}
+.native-player-figure:is(:hover, :focus-within) .native-player-actions {
+  opacity: 1;
+  translate: 0 0;
+  pointer-events: auto;
+}
+@media (prefers-reduced-motion: reduce) {
+  .native-player-actions {
+    translate: 0 0;
+  }
 }
 :root[data-skin="native"][data-look] .home-hero {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   column-gap: 28px;
   align-items: center;
-  width: min(900px, 94%);
+  width: min(840px, 88%);
   margin: 0;
   padding: 20px 22px 20px 26px;
   text-align: left;
@@ -535,7 +589,7 @@
   display: none;
 }
 :root[data-skin="native"][data-look] .home-hero h1 {
-  font-size: clamp(34px, 4.2vw, 58px);
+  font-size: clamp(32px, 3.9vw, 54px);
 }
 
 /* ── The Play button (ParchmentButton.tsx) ── */
