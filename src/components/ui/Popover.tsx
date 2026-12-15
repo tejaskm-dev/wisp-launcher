@@ -18,25 +18,44 @@ interface PopoverProps {
   className?: string;
 }
 
+/** Where it ends up: as asked, or turned over to the side with more room. */
+type Side = Placement | "top-end";
+
 type Position = { left?: number; right?: number; top?: number; bottom?: number };
 
 const GAP = 8;
+/** How far it keeps from the window's edge. */
+const EDGE = 12;
+/** With less room than this on the side asked for, it opens on the other side if that has more. */
+const ROOMY = 220;
 
-function place(rect: DOMRect, placement: Placement): Position {
-  switch (placement) {
+/** Where the panel goes, and how tall it may be before it scrolls inside itself. */
+function place(rect: DOMRect, placement: Placement): { side: Side; position: Position; room: number } {
+  const below = window.innerHeight - rect.bottom - GAP - EDGE;
+  const above = rect.top - GAP - EDGE;
+  let side: Side = placement;
+  if (placement !== "right-end" && placement !== "top-start" && below < ROOMY && above > below) {
+    side = placement === "bottom-start" ? "top-start" : "top-end";
+  } else if (placement === "top-start" && above < ROOMY && below > above) {
+    side = "bottom-start";
+  }
+  switch (side) {
     case "top-start":
-      return { left: rect.left, bottom: window.innerHeight - rect.top + GAP };
+      return { side, room: above, position: { left: rect.left, bottom: window.innerHeight - rect.top + GAP } };
+    case "top-end":
+      return { side, room: above, position: { right: window.innerWidth - rect.right, bottom: window.innerHeight - rect.top + GAP } };
     case "bottom-start":
-      return { left: rect.left, top: rect.bottom + GAP };
+      return { side, room: below, position: { left: rect.left, top: rect.bottom + GAP } };
     case "bottom-end":
-      return { right: window.innerWidth - rect.right, top: rect.bottom + GAP };
+      return { side, room: below, position: { right: window.innerWidth - rect.right, top: rect.bottom + GAP } };
     case "right-end":
-      return { left: rect.right + GAP + 4, bottom: window.innerHeight - rect.bottom };
+      return { side, room: rect.bottom - EDGE, position: { left: rect.right + GAP + 4, bottom: window.innerHeight - rect.bottom } };
   }
 }
 
-const ORIGIN: Record<Placement, string> = {
+const ORIGIN: Record<Side, string> = {
   "top-start": "bottom left",
+  "top-end": "bottom right",
   "bottom-start": "top left",
   "bottom-end": "top right",
   "right-end": "bottom left",
@@ -46,18 +65,21 @@ const FOCUSABLE = "button:not(:disabled), [href], input:not(:disabled)";
 
 /**
  * A floating panel (menus, pickers), with the ghost's tail at its corner. Rendered into <body> so
- * no scroll container clips it.
- * Closes on Escape, an outside click or scrolling; arrow keys move between its buttons.
+ * no scroll container clips it. It keeps inside the window, opening on the side with more room,
+ * and a long one scrolls inside itself (never the page behind it).
+ * Closes on Escape, an outside click or scrolling elsewhere; arrow keys move between its buttons.
  */
 export function Popover({ open, anchorRef, placement, onClose, label, children, className }: PopoverProps) {
-  const [position, setPosition] = useState<Position | null>(null);
+  const [placed, setPlaced] = useState<ReturnType<typeof place> | null>(null);
+  const position = placed?.position;
   const panelRef = useRef<HTMLDivElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
   const close = useLatest(onClose);
 
   useLayoutEffect(() => {
     const anchor = anchorRef.current;
     if (!open || !anchor) return;
-    const update = () => setPosition(place(anchor.getBoundingClientRect(), placement));
+    const update = () => setPlaced(place(anchor.getBoundingClientRect(), placement));
     update();
     window.addEventListener("resize", update);
     return () => window.removeEventListener("resize", update);
@@ -113,29 +135,41 @@ export function Popover({ open, anchorRef, placement, onClose, label, children, 
       current?.querySelector<HTMLElement>("[aria-checked='true']") ??
       current?.querySelector<HTMLElement>(FOCUSABLE);
     target?.focus({ preventScroll: true });
+    // In a list taller than the panel, bring the chosen row into view (within the panel only).
+    const body = bodyRef.current;
+    if (target && body && body.scrollHeight > body.clientHeight) {
+      const room = body.getBoundingClientRect();
+      const row = target.getBoundingClientRect();
+      if (row.bottom > room.bottom) body.scrollTop += row.bottom - room.bottom + 8;
+    }
   }, [open, position]);
 
-  const fromSide = placement === "right-end";
-  const fromAbove = placement === "top-start";
+  const side = placed?.side ?? placement;
+  const fromSide = side === "right-end";
+  const fromAbove = side === "top-start" || side === "top-end";
 
   return createPortal(
     <AnimatePresence>
-      {open && position && (
+      {open && placed && (
         <m.div
           ref={panelRef}
           role="dialog"
           aria-label={label}
-          style={{ position: "fixed", ...position, transformOrigin: ORIGIN[placement] }}
+          style={{ position: "fixed", ...placed.position, maxHeight: Math.max(placed.room, 96), transformOrigin: ORIGIN[side] }}
           initial={{ opacity: 0, scale: 0.95, x: fromSide ? -6 : 0, y: fromSide ? 0 : fromAbove ? 6 : -6 }}
           animate={{ opacity: 1, scale: 1, x: 0, y: 0 }}
           exit={{ opacity: 0, scale: 0.96, x: fromSide ? -4 : 0, y: fromSide ? 0 : fromAbove ? 4 : -4, transition: { duration: 0.14, ease: [0.4, 0, 1, 1] } }}
           transition={{ type: "spring", stiffness: 560, damping: 36 }}
           className={cn(
-            "ui-popover tail z-[70] rounded-[18px] bg-ink-700 p-1.5 shadow-[inset_0_1px_0_rgba(244,238,228,0.07)] [--tail:26px] [filter:drop-shadow(0_24px_40px_rgba(0,0,0,0.72))]",
+            "ui-popover tail z-[70] flex flex-col rounded-[18px] bg-ink-700 p-1.5 shadow-[inset_0_1px_0_rgba(244,238,228,0.07)] [--tail:26px] [filter:drop-shadow(0_24px_40px_rgba(0,0,0,0.72))]",
             className,
           )}
         >
-          {children}
+          {/* The panel itself keeps overflow visible, so its tail isn't cut off; this scrolls. Its
+              4px of padding (taken back by the margin) leaves room for focus rings at the edge. */}
+          <div ref={bodyRef} className="-m-1 min-h-0 overflow-y-auto overscroll-contain p-1">
+            {children}
+          </div>
         </m.div>
       )}
     </AnimatePresence>,
