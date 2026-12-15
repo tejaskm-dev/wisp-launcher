@@ -140,31 +140,36 @@
     linear-gradient(180deg, rgb(32 44 102 / 0.8), rgb(17 24 62 / 0.88));
   box-shadow: 0 26px 50px -30px rgb(var(--azure-cyan) / 0.22);
 }
-/* The frame is a silver hairline with a faint lavender edge below, in place of the walnut. */
+/* The frame is Azure's indigo plank with its silver inlay and stepped corners, laid over the edge the
+   way Wisp lays its walnut (the plank is cut like Wisp's field piece, so the same slicing works). */
 :root[data-skin="azure"][data-look] :is(.wisp-surface, .ui-panel, .wisp-card, .ui-card, .ui-empty)::before {
-  border: 1px solid rgb(227 233 246 / 0.16);
-  border-image: none;
-  box-shadow:
-    inset 0 1px 0 rgb(227 233 246 / 0.1),
-    inset 0 -1px 0 rgb(var(--azure-lavender) / 0.12);
+  border: 0 solid transparent;
+  border-image: url("../../assets/azure/kit/plank.webp") 18 22 / 8px 10px stretch;
+  background-image: var(--paint-border-image);
+}
+/* Panels: a heavier frame (Wisp caps its corners with brass; Azure's plank stands alone). */
+:root[data-skin="azure"][data-look] :is(.wisp-surface, .ui-panel, .ui-empty)::before {
+  border-image-width: 9px 11px;
 }
 :root[data-skin="azure"][data-look] :is(.wisp-surface, .ui-panel, .ui-empty)::after {
   background: none;
 }
+/* Pointing at a card lights its inlay in spirit light, and a chosen card keeps it lit. */
 :root[data-skin="azure"][data-look] :is(.wisp-card, .ui-card):is(:hover, :focus-within, [aria-pressed="true"])::before {
-  border-color: rgb(var(--azure-cyan) / 0.55);
-  border-image: none;
-  filter: drop-shadow(0 0 6px rgb(var(--azure-cyan) / 0.35));
+  border-image-source: url("../../assets/azure/kit/plank.webp");
+  filter: brightness(1.35) drop-shadow(0 0 6px rgb(var(--azure-cyan) / 0.4));
 }
+/* The frame's corners are stepped, so nothing under it is rounded. */
 :root[data-skin="azure"][data-look] :is(.wisp-surface, .ui-panel, .wisp-card, .ui-card, .ui-empty, .ui-stage) {
-  border-radius: 4px;
+  border-radius: 0;
 }
 :root[data-skin="azure"][data-look] .ui-empty {
   background: radial-gradient(ellipse at 50% 0%, rgb(var(--azure-cyan) / 0.08), transparent 65%), rgb(14 20 54 / 0.6);
 }
 :root[data-skin="azure"][data-look] .ui-stage::before {
-  border: 1px solid rgb(227 233 246 / 0.2);
-  border-image: none;
+  border: 0 solid transparent;
+  border-image: url("../../assets/azure/kit/plank.webp") 18 22 / 10px 12px stretch;
+  background-image: var(--paint-border-image);
 }
 :root[data-skin="azure"][data-look] .ui-stage::after {
   background: none;
