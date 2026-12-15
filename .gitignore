@@ -13,3 +13,8 @@ src-tauri/gen/
 
 # Written by the release workflow when updates are set up.
 src-tauri/tauri.updates.conf.json
+
+# Generated source art and screen recordings: kept on this computer only (large, and the
+# repository is public). What the app uses is cut from these into src/assets.
+design/art/
+design/recordings/

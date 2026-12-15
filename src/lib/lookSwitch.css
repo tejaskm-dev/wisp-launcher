@@ -22,7 +22,22 @@
 :root[data-look-switch]::view-transition-new(root) {
   -webkit-mask-image: radial-gradient(circle at var(--look-x, 50%) var(--look-y, 50%), #000 calc(var(--look-reveal) - 140px), transparent var(--look-reveal));
   mask-image: radial-gradient(circle at var(--look-x, 50%) var(--look-y, 50%), #000 calc(var(--look-reveal) - 140px), transparent var(--look-reveal));
-  animation: look-reveal 1.1s cubic-bezier(0.65, 0, 0.35, 1) both;
+  animation:
+    look-reveal 1.1s cubic-bezier(0.65, 0, 0.35, 1) both,
+    look-hold 0.1s step-end both;
+}
+/* In the app, WebKit draws the transition's first frame with the scale already running but before
+   the circle's mask is on: for that one frame the whole new look showed over the old (a flash on
+   every switch, seen in a screen recording at 55 frames a second). So the new look stays see-through
+   for its first 100 ms, while the circle is still under 10px and too faint to see. Opacity animates
+   alongside the scale, so it holds from the very first frame. */
+@keyframes look-hold {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
 }
 @keyframes look-reveal {
   from {
