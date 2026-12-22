@@ -36,6 +36,7 @@ pub fn note(app: &AppHandle, server: Option<&str>, level: Level, area: &str, tex
     if let Some(log) = log_of(app) {
         let _ = log.write(&entry);
     }
+    crate::logs::from_netlog(entry.server.as_deref(), entry.join.as_deref(), entry.level, &entry.area, &entry.text);
     let _ = app.emit(CONNECTIONS_EVENT, &entry);
 }
 

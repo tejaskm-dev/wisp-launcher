@@ -34,7 +34,10 @@ pub async fn get_server_statuses(addresses: Vec<String>, refresh: Option<bool>, 
     let mut asking = HashSet::new();
     let missing: Vec<String> = addresses.iter().filter(|address| !known.contains_key(*address) && asking.insert((*address).clone())).cloned().collect();
     if !missing.is_empty() {
+        let count = missing.len();
         let answers = servers::statuses(missing).await;
+        let online = answers.iter().filter(|s| s.online).count();
+        crate::logs::noise(wisp_core::applog::Category::Connections, "multiplayer", &format!("Pinged {count} server(s) ({online} online)"));
         let mut cached = cache.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         for status in answers {
             // A server hosted with Wisp says which key its skins are signed with: trust it, so

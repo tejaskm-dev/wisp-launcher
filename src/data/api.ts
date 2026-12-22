@@ -85,6 +85,12 @@ import type {
   LogFile,
   PackUpdates,
   PackUpdated,
+  AppLogDay,
+  AppLogEntry,
+  AppLogPage,
+  AppLogQuery,
+  AppLogUsage,
+  UiLogInput,
   ExportOptions,
   ExportedFile,
   ChatMessage,
@@ -773,3 +779,43 @@ export const readInstanceLog = (id: string, name: string) => call<string>("read_
 export const checkPackUpdates = (id: string) => call<PackUpdates>("check_pack_updates", { id }, () => Promise.resolve({ sameGame: null, newerGame: null }));
 export const updateInstancePack = (id: string, versionId: string, gameVersions: string[]) =>
   call<PackUpdated>("update_instance_pack", { id, versionId, gameVersions }, (p) => p.needsDesktop("Updating modpacks"));
+
+// ── Complete application logs (src-tauri/src/logs.rs) ──
+
+/** Available local calendar days containing logs, newest first. */
+export const getAppLogDays = (utcOffsetMinutes: number) =>
+  call<AppLogDay[]>("get_app_log_days", { utcOffsetMinutes }, (p) => p.appLogDays(utcOffsetMinutes));
+
+/** Queries log entries matching filters, ordered oldest → newest for live tail display. */
+export const queryAppLogs = (query: AppLogQuery) =>
+  call<AppLogPage>("query_app_logs", { query }, (p) => p.queryAppLogs(query));
+
+export const getAppLogUsage = () =>
+  call<AppLogUsage>("get_app_log_usage", undefined, (p) => p.appLogUsage());
+
+/** Exports matching entries via the system save dialog. Resolves to null when cancelled. */
+export const exportAppLog = (query: AppLogQuery, format: "txt" | "jsonl", label?: string) =>
+  call<string | null>("export_app_log", { query, format, label }, (p) => p.needsDesktop("Exporting logs"));
+
+/** Clears all logs, or only entries inside `[startMs, endMs)`. Returns bytes freed. */
+export const clearAppLogs = (startMs?: number | null, endMs?: number | null) =>
+  call<number>("clear_app_logs", { startMs: startMs ?? null, endMs: endMs ?? null }, (p) => p.clearAppLogs(startMs ?? null, endMs ?? null));
+
+export const openLogsFolder = () =>
+  call<void>("open_logs_folder", undefined, (p) => p.needsDesktop("Opening the logs folder"));
+
+/** Sends a batch of UI/frontend events to Wisp's unified log. */
+export const recordUiLog = (entries: UiLogInput[]) =>
+  call<void>("record_ui_log", { entries }, (p) => p.recordUiLog(entries));
+
+/** Calls `handler` with each batch of newly recorded log entries. */
+export function onAppLog(handler: (entries: AppLogEntry[]) => void): () => void {
+  if (!isDesktop) return () => {};
+  const stop = listen<AppLogEntry[]>("app-log", (event) => handler(event.payload));
+  // Entries are only sent while someone's looking.
+  void invoke("watch_app_logs", { on: true });
+  return () => {
+    void invoke("watch_app_logs", { on: false });
+    void stop.then((unlisten) => unlisten());
+  };
+}

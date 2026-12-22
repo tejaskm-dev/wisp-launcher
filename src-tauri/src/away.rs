@@ -52,6 +52,7 @@ impl Away {
 
 /// Closes the window for a game, remembering where it was, and puts up the tray icon.
 pub fn close_for_game(app: &AppHandle) {
+    crate::logs::detail(wisp_core::applog::Category::Startup, "away", "Closed window to tray while game runs");
     close_to_tray(app, "Wisp is waiting for your game");
 }
 
@@ -62,6 +63,7 @@ pub fn hide_for_hosting(app: &AppHandle) {
     let Some(window) = app.get_webview_window(MAIN) else {
         return;
     };
+    crate::logs::detail(wisp_core::applog::Category::Startup, "away", "Hidden window to tray while hosting a server");
     app.state::<Away>().hidden.store(true, Ordering::SeqCst);
     show_tray(app, "Wisp is hosting a server");
     let _ = window.hide();
@@ -92,6 +94,7 @@ pub fn come_back(app: &AppHandle) {
     if placement.is_none() && !hidden && !away.tray.load(Ordering::SeqCst) {
         return;
     }
+    crate::logs::detail(wisp_core::applog::Category::Startup, "away", "Reopening main window from tray");
     hide_tray(app);
     if let Some(window) = app.get_webview_window(MAIN) {
         let _ = window.unminimize();

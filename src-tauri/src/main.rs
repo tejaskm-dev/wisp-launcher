@@ -10,6 +10,7 @@ mod hosting;
 mod imports;
 mod instance_page;
 mod library;
+mod logs;
 mod multiplayer;
 mod notifications;
 mod playit;
@@ -293,11 +294,50 @@ async fn set_settings(
     if previous.sync != next.sync {
         sync::wake(&app);
     }
+    if previous.logs != next.logs {
+        logs::apply_prefs(&next.logs);
+    }
+    if previous.curseforge_api_key != next.curseforge_api_key {
+        logs::set_secrets(log_secrets(&next));
+    }
+    if previous != next {
+        let changed = changed_setting_keys(&previous, &next);
+        if !changed.is_empty() {
+            logs::info(wisp_core::applog::Category::Settings, "settings", &format!("Updated settings: {}", changed.join(", ")));
+        }
+    }
     // A new look (or Native button style) brings its own icon.
     if app_icon::changes(&previous, &next) {
         app_icon::follow(&app);
     }
     Ok(next)
+}
+
+fn log_secrets(settings: &Settings) -> Vec<String> {
+    let mut secrets = Vec::new();
+    if !settings.curseforge_api_key.trim().is_empty() {
+        secrets.push(settings.curseforge_api_key.trim().to_string());
+    }
+    if let Some(seed) = skin_seed() {
+        secrets.push(seed);
+    }
+    secrets
+}
+
+fn changed_setting_keys(previous: &Settings, next: &Settings) -> Vec<String> {
+    let (Ok(serde_json::Value::Object(a)), Ok(serde_json::Value::Object(b))) =
+        (serde_json::to_value(previous), serde_json::to_value(next))
+    else {
+        return Vec::new();
+    };
+    let mut changed = Vec::new();
+    for (key, next_val) in &b {
+        if a.get(key) != Some(next_val) {
+            changed.push(key.clone());
+        }
+    }
+    changed.sort();
+    changed
 }
 
 #[tauri::command]
@@ -719,9 +759,67 @@ async fn play(
     if brings_skin {
         learn_skin_keys(&app, &id, &options.game_dir).await;
     }
+    let instance_name = options.instance.name.clone();
+    let instance_label_text = instance_label(&options.instance);
+    let quick_play_world = match &options.quick_play {
+        Some(QuickPlay::World(world)) => Some(world.clone()),
+        _ => None,
+    };
+    let quick_play_summary = match &options.quick_play {
+        Some(QuickPlay::World(world)) => format!(", world \"{world}\""),
+        Some(QuickPlay::Server(address)) => format!(", server {address}"),
+        None => String::new(),
+    };
+    logs::info_instance(
+        wisp_core::applog::Category::Launch,
+        "launch",
+        &id,
+        Some(&instance_name),
+        &format!("Launching \"{instance_name}\" ({instance_label_text}, {} MB RAM{quick_play_summary})", options.memory_mb),
+    );
     // When the game window came up (0 until it does), for the journal.
     let started_at = AtomicI64::new(0);
+    let download_logged = std::sync::atomic::AtomicBool::new(false);
+    let downloaded_logged = std::sync::atomic::AtomicBool::new(false);
     let report = |update: LaunchUpdate| {
+        match &update {
+            LaunchUpdate::Checking => {
+                logs::detail(wisp_core::applog::Category::Launch, "launch", &format!("Checking game files for \"{instance_name}\""));
+            }
+            LaunchUpdate::Downloading { done_bytes, total_bytes, done_files, total_files } => {
+                if !download_logged.swap(true, Ordering::Relaxed) {
+                    logs::info_instance(wisp_core::applog::Category::Launch, "launch", &id, Some(&instance_name), &format!("Downloading {total_files} game files ({total_bytes} bytes)"));
+                } else if done_files == total_files && *total_files > 0 && !downloaded_logged.swap(true, Ordering::Relaxed) {
+                    logs::info_instance(wisp_core::applog::Category::Launch, "launch", &id, Some(&instance_name), &format!("Downloaded {done_files}/{total_files} game files ({done_bytes} bytes)"));
+                }
+            }
+            LaunchUpdate::Installing { loader } => {
+                logs::info_instance(wisp_core::applog::Category::Launch, "launch", &id, Some(&instance_name), &format!("Running {loader} installer"));
+            }
+            LaunchUpdate::Fixing { message } => {
+                logs::info_instance(wisp_core::applog::Category::Fixes, "doctor", &id, Some(&instance_name), message);
+            }
+            LaunchUpdate::Starting => {
+                logs::info_instance(wisp_core::applog::Category::Launch, "launch", &id, Some(&instance_name), "Started Minecraft Java process");
+            }
+            LaunchUpdate::Running { .. } => {
+                logs::info_instance(wisp_core::applog::Category::Launch, "launch", &id, Some(&instance_name), "Minecraft window is up and running");
+            }
+            LaunchUpdate::Saving { world } => {
+                logs::info_instance(wisp_core::applog::Category::Worlds, "launch", &id, Some(&instance_name), &format!("Backing up world \"{world}\""));
+            }
+            LaunchUpdate::Exited { code, crashed, .. } => {
+                let text = format!("Minecraft exited (code: {code:?}, crashed: {crashed})");
+                if *crashed {
+                    logs::error_instance(wisp_core::applog::Category::Launch, "launch", &id, Some(&instance_name), &text);
+                } else {
+                    logs::info_instance(wisp_core::applog::Category::Launch, "launch", &id, Some(&instance_name), &text);
+                }
+            }
+            LaunchUpdate::Failed { message, .. } => {
+                logs::error_instance(wisp_core::applog::Category::Launch, "launch", &id, Some(&instance_name), &format!("Launch failed: {message}"));
+            }
+        }
         if let LaunchUpdate::Running { started_at: at } = update {
             started_at.store(at, Ordering::Relaxed);
             if let Some(paths) = app.try_state::<Paths>() {
@@ -823,6 +921,21 @@ async fn play(
         }
         // What players say on the servers it joins shows in Friends too.
         prepared.on_line(server_chat::listen_to_game(&app, &id, &options.account.name));
+        // Every Minecraft stdout/stderr line goes into the unified log (parsed milestones + raw Extreme lines).
+        let (mc_tracker, mc_hook) = logs::minecraft_listener(id.clone(), instance_name.clone(), quick_play_world.clone());
+        prepared.on_stream_line(mc_hook);
+        logs::record(
+            wisp_core::applog::LogEntry::new(
+                now_ms(),
+                wisp_core::applog::LogLevel::Debug,
+                wisp_core::applog::Category::Launch,
+                "launch::command",
+                &format!("Starting Java ({}) with {} JVM args, {} game args", prepared.main_class(), prepared.jvm_args().len(), prepared.game_args().len()),
+            )
+            .tier(wisp_core::applog::Verbosity::Detailed)
+            .instance(Some(&id), Some(&instance_name))
+            .detail(format!("Java: {}\nMain: {}\nJVM: {}\nGame: {}", prepared.java().display(), prepared.main_class(), prepared.jvm_args().join(" "), prepared.game_args().join(" "))),
+        );
         if let Some(launches) = app.try_state::<Launches>()
             && let Some(slot) = launches
                 .0
@@ -836,7 +949,9 @@ async fn play(
                 None => (None, None),
             };
         }
-        let exit = match launch::run(prepared, &report, stop_requested, now_ms).await {
+        let exit = launch::run(prepared, &report, stop_requested, now_ms).await;
+        logs::finish_minecraft(&mc_tracker);
+        let exit = match exit {
             Ok(exit) => exit,
             Err(error) => break Err(error),
         };
@@ -969,7 +1084,7 @@ async fn play(
 }
 
 #[tauri::command]
-async fn stop_instance(id: String, launches: State<'_, Launches>) -> Result<(), String> {
+async fn stop_instance(id: String, launches: State<'_, Launches>, paths: State<'_, Paths>) -> Result<(), String> {
     if let Some(slot) = launches
         .0
         .lock()
@@ -977,6 +1092,8 @@ async fn stop_instance(id: String, launches: State<'_, Launches>) -> Result<(), 
         .get_mut(&id)
         && let Some(stop) = slot.stop.take()
     {
+        let name = paths.instances().get(&id).map(|i| i.name);
+        logs::info_instance(wisp_core::applog::Category::Launch, "launch", &id, name.as_deref(), "Requested stop for running game");
         let _ = stop.send(());
     }
     Ok(())
@@ -1014,6 +1131,7 @@ async fn add_offline_account(name: String, paths: State<'_, Paths>, app: AppHand
         .accounts()
         .add_offline(&name)
         .map_err(|error| error.to_string())?;
+    logs::info(wisp_core::applog::Category::Accounts, "accounts", &format!("Added offline account \"{}\"", account.name));
     // Friends find you by the name you play as now.
     social::file_card_soon(&app);
     Ok(account)
@@ -1025,6 +1143,7 @@ async fn remove_account(id: String, paths: State<'_, Paths>, app: AppHandle) -> 
         .accounts()
         .remove(&id)
         .map_err(|error| error.to_string())?;
+    logs::info(wisp_core::applog::Category::Accounts, "accounts", &format!("Removed account {id}"));
     social::file_card_soon(&app);
     Ok(())
 }
@@ -1075,7 +1194,7 @@ async fn update_instance(
     patch: InstancePatch,
     paths: State<'_, Paths>,
 ) -> Result<Instance, String> {
-    paths
+    let updated = paths
         .instances()
         .update(&id, |instance| {
             if let Some(name) = patch.name {
@@ -1085,7 +1204,9 @@ async fn update_instance(
                 instance.icon = (!icon.is_empty()).then_some(icon);
             }
         })
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+    logs::info_instance(wisp_core::applog::Category::Instances, "instances", &id, Some(&updated.name), &format!("Updated instance \"{}\"", updated.name));
+    Ok(updated)
 }
 
 /// Adds the performance mods to an instance, moving a vanilla one to Fabric first.
@@ -1106,9 +1227,12 @@ async fn speed_up_instance(
         return Err("Quit the game first: its mods can't change while it's running.".into());
     }
     let concurrency = current_settings(&settings).concurrent_downloads as usize;
-    wisp_core::performance::speed_up(&network.downloads, &paths.instances(), &instance_id, concurrency)
+    let res = wisp_core::performance::speed_up(&network.downloads, &paths.instances(), &instance_id, concurrency)
         .await
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+    let name = paths.instances().get(&instance_id).map(|i| i.name);
+    logs::info_instance(wisp_core::applog::Category::Mods, "performance", &instance_id, name.as_deref(), "Added performance mods to instance");
+    Ok(res)
 }
 
 #[tauri::command]
@@ -1125,10 +1249,13 @@ async fn delete_instance(
     {
         return Err("Stop the game before deleting its instance.".into());
     }
+    let name = paths.instances().get(&id).map(|i| i.name);
     paths
         .instances()
         .delete(&id)
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+    logs::warn_instance(wisp_core::applog::Category::Instances, "instances", &id, name.as_deref(), &format!("Deleted instance \"{}\"", name.as_deref().unwrap_or(&id)));
+    Ok(())
 }
 
 #[tauri::command]
@@ -1523,7 +1650,9 @@ async fn delete_java_runtime(
         return Err("Close Minecraft first: a running game may be using this Java.".into());
     }
     launch::remove_runtime(&paths.data.join("runtimes"), &component, &platform)
-        .map_err(|error| format!("Couldn't delete it: {error}"))
+        .map_err(|error| format!("Couldn't delete it: {error}"))?;
+    logs::info(wisp_core::applog::Category::System, "java", &format!("Deleted Java runtime {component} ({platform})"));
+    Ok(())
 }
 
 #[tauri::command]
@@ -1558,10 +1687,12 @@ async fn clear_cache(
         return Err("Wait for installs to finish first.".into());
     }
     let dir = paths.data.clone();
-    tauri::async_runtime::spawn_blocking(move || storage::clear_cache(&dir))
+    let freed = tauri::async_runtime::spawn_blocking(move || storage::clear_cache(&dir))
         .await
         .map_err(|error| error.to_string())?
-        .map_err(|error| format!("Couldn't clear everything: {error}"))
+        .map_err(|error| format!("Couldn't clear everything: {error}"))?;
+    logs::info(wisp_core::applog::Category::System, "storage", &format!("Cleared cache ({freed} bytes freed)"));
+    Ok(freed)
 }
 
 /// The skin server (see wisp_core::skin_server), started with the first game on an offline account
@@ -1756,6 +1887,16 @@ fn note_problems(data: &std::path::Path) {
             use std::io::Write;
             let _ = file.write_all(line.as_bytes());
         }
+        logs::record(
+            wisp_core::applog::LogEntry::new(
+                now_ms(),
+                wisp_core::applog::LogLevel::Fatal,
+                wisp_core::applog::Category::System,
+                "panic",
+                &format!("Panic in [{}]: {message}", thread.name().unwrap_or("?")),
+            )
+            .detail(format!("{message}\nat {place}")),
+        );
         previous(info);
     }));
 }
@@ -1791,6 +1932,7 @@ fn main() {
         // folder, each think only its own servers run, and both answer friends (one saying a
         // server isn't running). Opening Wisp again brings up the one already running instead.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            logs::detail(wisp_core::applog::Category::Startup, "single_instance", "Second launch brought existing window forward");
             match app.get_webview_window(away::MAIN) {
                 Some(window) => {
                     let _ = window.unminimize();
@@ -1817,13 +1959,42 @@ fn main() {
         .manage(multiplayer::StatusCache::default())
         .manage(sync::SyncHub::default())
         .manage(hosting::Hosting::default())
-        .setup(|app| {
+        .setup(move |app| {
+            let setup_start = Instant::now();
             let data = app.path().app_data_dir()?;
-            note_problems(&data);
             let settings_path = app.path().app_config_dir()?.join("settings.json");
-            app.manage(SettingsState(SyncMutex::new(Settings::load(
-                &settings_path,
-            ))));
+            let loaded_settings = Settings::load(&settings_path);
+            logs::init(app.handle(), &data, &loaded_settings.logs, log_secrets(&loaded_settings));
+            note_problems(&data);
+            logs::record(
+                wisp_core::applog::LogEntry::new(
+                    now_ms(),
+                    wisp_core::applog::LogLevel::Info,
+                    wisp_core::applog::Category::Startup,
+                    "main",
+                    &format!(
+                        "Wisp {} starting ({}/{}, tester: {})",
+                        env!("CARGO_PKG_VERSION"),
+                        std::env::consts::OS,
+                        std::env::consts::ARCH,
+                        tester_updates::on()
+                    ),
+                )
+                .data(serde_json::json!({
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "os": std::env::consts::OS,
+                    "arch": std::env::consts::ARCH,
+                    "tester": tester_updates::on(),
+                    "updatesOn": updates,
+                    "offlineAccounts": OFFLINE_ACCOUNTS,
+                    "look": loaded_settings.look,
+                    "memoryMb": loaded_settings.memory_mb,
+                    "whilePlaying": loaded_settings.while_playing,
+                    "logRetentionDays": loaded_settings.logs.retention_days,
+                    "logMaxTotalMb": loaded_settings.logs.max_total_mb,
+                })),
+            );
+            app.manage(SettingsState(SyncMutex::new(loaded_settings)));
             app.manage(social::Social::new(data.join("social")));
             app.manage(notifications::Notifications::new(data.clone()));
             app.manage(server_chat::ServerChatState::new(data.join("social")));
@@ -1832,13 +2003,20 @@ fn main() {
                 settings: settings_path,
             });
             app_icon::show(app.handle());
+            logs::detail(wisp_core::applog::Category::Startup, "setup", "App icon configured");
             playit::manage(app);
+            logs::detail(wisp_core::applog::Category::Startup, "setup", "Starting background subsystems (hosting, friends, chat, sync, game_fixes)");
             wisp_core::sync::finish_cut_off_servers(&app.state::<Paths>().data.join("servers"));
             hosting::start_with_wisp(app.handle());
             social::start_if_enabled(app.handle());
             server_chat::start(app.handle());
             sync::start(app.handle());
             game_fixes::start(app.handle().clone());
+            logs::info(
+                wisp_core::applog::Category::Startup,
+                "setup",
+                &format!("Wisp ready in {} ms", setup_start.elapsed().as_millis()),
+            );
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -2076,7 +2254,15 @@ fn main() {
             self_update::check_for_update,
             self_update::install_update,
             tester_updates::get_tester_code,
-            tester_updates::join_tester_builds
+            tester_updates::join_tester_builds,
+            logs::watch_app_logs,
+            logs::get_app_log_days,
+            logs::query_app_logs,
+            logs::export_app_log,
+            logs::clear_app_logs,
+            logs::get_app_log_usage,
+            logs::open_logs_folder,
+            logs::record_ui_log
         ]);
     let builder = if updates {
         let updater = tauri_plugin_updater::Builder::new();
@@ -2109,7 +2295,13 @@ fn main() {
                 away::hide_for_hosting(app);
             }
             // Quitting with servers running: they stop (and save) first.
-            tauri::RunEvent::ExitRequested { api, .. } if hosting::hold_exit_for_servers(app) => api.prevent_exit(),
+            tauri::RunEvent::ExitRequested { api, .. } if hosting::hold_exit_for_servers(app) => {
+                logs::info(wisp_core::applog::Category::Startup, "exit", "Holding exit to stop running servers");
+                api.prevent_exit();
+            }
+            tauri::RunEvent::Exit => {
+                logs::info(wisp_core::applog::Category::Startup, "exit", "Wisp exiting");
+            }
             // Clicking the Dock icon while the window is closed for a game opens it.
             #[cfg(target_os = "macos")]
             tauri::RunEvent::Reopen { .. } => away::come_back(app),

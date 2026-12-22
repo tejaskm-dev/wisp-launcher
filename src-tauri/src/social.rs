@@ -733,6 +733,7 @@ pub async fn start(app: &AppHandle) -> Result<(), String> {
                 }
                 retry_undelivered(&app).await;
                 hello = false;
+                crate::logs::noise(wisp_core::applog::Category::Friends, "social::heartbeat", "Sent presence heartbeat to friends");
                 changed(&app);
                 tokio::time::sleep(social::PRESENCE_EVERY).await;
             }
@@ -749,8 +750,14 @@ pub fn start_if_enabled(app: &AppHandle) {
     }
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        if start(&app).await.is_ok() {
-            changed(&app);
+        match start(&app).await {
+            Ok(()) => {
+                crate::logs::info(wisp_core::applog::Category::Friends, "social", "Friends service connected to relays");
+                changed(&app);
+            }
+            Err(error) => {
+                crate::logs::warn(wisp_core::applog::Category::Friends, "social", &format!("Friends service failed to start: {error}"));
+            }
         }
     });
 }

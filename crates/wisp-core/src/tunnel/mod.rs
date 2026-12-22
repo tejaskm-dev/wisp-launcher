@@ -53,6 +53,8 @@ pub enum TunnelError {
     Unreachable,
     #[error("something answered there, but it isn't their Wisp")]
     NotTheirs,
+    #[error("the connection was cut off before their Wisp answered: {0}")]
+    CutOff(String),
     #[error("their Wisp didn't let this computer in")]
     Refused,
     #[error("the link dropped: {0}")]
@@ -1147,7 +1149,7 @@ pub async fn ask_door(address: &str, keys: &Keys, ask: &Ask) -> Result<(Link, St
     let seen = Arc::new(std::sync::Mutex::new(None));
     let first = Arc::new(keys.first_meeting_tls(&provider, seen.clone())?);
     let started = std::time::Instant::now();
-    let (dialer, mut stream) = tokio::time::timeout(Duration::from_secs(14), door::Dialer::knock(address, first, &mut String::new())).await.map_err(|_| TunnelError::Unreachable)?.map_err(|error| if matches!(error, TunnelError::NotTheirs) { TunnelError::Unreachable } else { error })?;
+    let (dialer, mut stream) = tokio::time::timeout(Duration::from_secs(14), door::Dialer::knock(address, first, &mut String::new())).await.map_err(|_| TunnelError::Unreachable)?.map_err(|error| if matches!(error, TunnelError::NotTheirs | TunnelError::CutOff(_)) { TunnelError::Unreachable } else { error })?;
     let fingerprint = seen.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone().ok_or(TunnelError::Unreachable)?;
     let bytes = serde_json::to_vec(ask).map_err(|error| TunnelError::Setup(error.to_string()))?;
     stream.write_all(&[ASK]).await?;
@@ -1429,6 +1431,63 @@ mod tests {
         let not_wisp = ask_door(&plain_address.to_string(), &Keys::new().unwrap(), &Ask { name: "Friend".into(), uuid: "ab".repeat(16) }).await;
         assert!(matches!(not_wisp, Err(TunnelError::Unreachable)), "{:?}", not_wisp.err());
         assert!(started.elapsed() < Duration::from_secs(9));
+    }
+
+    /// Reads one Minecraft packet, length first. None if it isn't one.
+    async fn game_packet(from: &mut TcpStream) -> Option<Vec<u8>> {
+        let length = from.read_u8().await.ok()?;
+        // Everything a joining game sends first fits in one length byte.
+        if length == 0 || length > 127 {
+            return None;
+        }
+        let mut packet = vec![0; usize::from(length) + 1];
+        packet[0] = length;
+        from.read_exact(&mut packet[1..]).await.ok()?;
+        Some(packet)
+    }
+
+    /// Forwards to `door` the way playit does (measured Dec 2026): what follows a login handshake
+    /// has to be a login packet, or the connection is cut and the server never hears of it.
+    async fn like_playit(door: u16) -> SocketAddr {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut from, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut first = game_packet(&mut from).await?;
+                    if first.last() == Some(&2) {
+                        let login = game_packet(&mut from).await?;
+                        if login[1] != 0 {
+                            return None;
+                        }
+                        first.extend(login);
+                    }
+                    let mut to = TcpStream::connect((Ipv4Addr::LOCALHOST, door)).await.ok()?;
+                    to.write_all(&first).await.ok()?;
+                    tokio::io::copy_bidirectional(&mut from, &mut to).await.ok()
+                });
+            }
+        });
+        address
+    }
+
+    #[tokio::test]
+    async fn a_wisp_gets_in_through_a_tunnel_that_only_passes_minecraft() {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let keys = Keys::new().unwrap();
+        let service = Arc::new(Service::default());
+        *service.manifest.write().unwrap() = br#"{"tunnel":true}"#.to_vec();
+        *service.on_ask.write().unwrap() = Some(Arc::new(|_: &Ask| true));
+        let door = door::Door::open(0, "127.0.0.1:9".parse().unwrap(), &keys, service).await.unwrap();
+        let tunnel = like_playit(door.port()).await.to_string();
+        let (link, _) = ask_door(&tunnel, &Keys::new().unwrap(), &Ask { name: "Friend".into(), uuid: "ab".repeat(16) }).await.unwrap();
+        assert_eq!(link.manifest().await.unwrap(), br#"{"tunnel":true}"#);
+
+        // And a friend held to the host's certificate, as with Join on a friend.
+        let friend = Endpoint::open(local()).await.unwrap();
+        keys.allow(&friend.offer().fingerprint);
+        let to = Offer { candidates: Vec::new(), fingerprint: keys.fingerprint().to_string(), doors: vec![tunnel] };
+        assert_eq!(friend.through_door(&to).await.unwrap().manifest().await.unwrap(), br#"{"tunnel":true}"#);
     }
 
     #[tokio::test]

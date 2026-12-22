@@ -1395,6 +1395,7 @@ export interface Settings {
   externalImages: boolean;
   sync: SyncPrefs;
   journal: JournalPrefs;
+  logs: LogPrefs;
 }
 
 /** A Java runtime Wisp installed (crates/wisp-core/src/launch/java.rs). */
@@ -1808,4 +1809,118 @@ export interface ExportedFile {
   downloads: number;
   bundled: number;
   bytes: number;
+}
+
+// ── Complete application logs (crates/wisp-core/src/applog.rs, src-tauri/src/logs.rs) ──
+
+export type AppLogLevel = "trace" | "debug" | "info" | "warn" | "error" | "fatal";
+
+export type LogVerbosity = "quiet" | "default" | "detailed" | "extreme";
+
+export type LogCategory =
+  | "startup"
+  | "settings"
+  | "instances"
+  | "mods"
+  | "worlds"
+  | "minecraft"
+  | "launch"
+  | "sync"
+  | "hosting"
+  | "connections"
+  | "friends"
+  | "accounts"
+  | "skins"
+  | "updates"
+  | "fixes"
+  | "ui"
+  | "system";
+
+export interface LogPrefs {
+  verbosity: LogVerbosity;
+  hideNoise: boolean;
+  retentionDays: number;
+  maxTotalMb: number;
+}
+
+export interface AppLogEntry {
+  id: string;
+  at: number;
+  level: AppLogLevel;
+  tier: LogVerbosity;
+  category: LogCategory;
+  source: string;
+  instanceId?: string | null;
+  instanceName?: string | null;
+  serverId?: string | null;
+  world?: string | null;
+  noise: boolean;
+  summary: string;
+  detail?: string | null;
+  data?: unknown;
+}
+
+export interface AppLogDay {
+  /** Local calendar date: YYYY-MM-DD. */
+  date: string;
+  count: number;
+  bytes: number;
+  warnCount: number;
+  errorCount: number;
+}
+
+export interface AppLogUsage {
+  bytes: number;
+  files: number;
+  days: number;
+}
+
+export interface AppLogLevelCounts {
+  fatal: number;
+  error: number;
+  warn: number;
+  info: number;
+  debug: number;
+  trace: number;
+}
+
+export interface AppLogInstanceRef {
+  id: string;
+  name: string;
+}
+
+export interface AppLogQuery {
+  startMs?: number | null;
+  endMs?: number | null;
+  verbosity: LogVerbosity;
+  levels?: AppLogLevel[];
+  categories?: LogCategory[];
+  instanceId?: string | null;
+  hideNoise: boolean;
+  search?: string | null;
+  /** Only entries recorded before this one: ids go up in the order entries are recorded. */
+  beforeId?: string | null;
+  limit?: number;
+}
+
+export interface AppLogPage {
+  entries: AppLogEntry[];
+  hasMore: boolean;
+  hiddenNoise: number;
+  counts: AppLogLevelCounts;
+  instances: AppLogInstanceRef[];
+}
+
+export interface UiLogInput {
+  at?: number;
+  level: AppLogLevel;
+  tier?: LogVerbosity;
+  category: LogCategory;
+  source: string;
+  summary: string;
+  detail?: string | null;
+  noise?: boolean;
+  instanceId?: string | null;
+  instanceName?: string | null;
+  data?: unknown;
 }
