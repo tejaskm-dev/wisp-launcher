@@ -161,7 +161,9 @@ function MembersPanel({ server, onChange }: { server: HostedView; onChange: (ser
         onSubmit={(event) => {
           event.preventDefault();
           const who = name.trim();
-          if (who && role) void give(who, role, friend, `${who} is a ${roleName(role)} now`);
+          // Typed or picked, a friend is a friend: their Wisp lists the server.
+          const known = friends.filter((candidate) => candidate.profile.name.toLowerCase() === who.toLowerCase());
+          if (who && role) void give(who, role, friend ?? (known.length === 1 ? known[0].code : null), `${who} is a ${roleName(role)} now`);
         }}
         className="mt-2 flex flex-wrap gap-2"
       >

@@ -507,6 +507,9 @@ async fn handle(app: &AppHandle, received: Received) {
                 if hello {
                     greet(app, &code);
                 }
+                if now_on && !was_on {
+                    crate::hosting::moderation::remind(app, &code);
+                }
                 let name = name_of(&code);
                 if let Some(server) = started_hosting.first() {
                     notify_social(

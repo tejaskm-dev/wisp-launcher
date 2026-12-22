@@ -990,6 +990,13 @@ impl SocialData {
                 let had = self.moderating.iter().position(|known| known.host == from && known.server_id == server_id);
                 match role.map(|role| role.chars().filter(|c| !c.is_control()).take(NAME_LIMIT).collect::<String>()) {
                     Some(role) => {
+                        // The host's Wisp says it again now and then, in case it got lost.
+                        if had.is_some_and(|index| {
+                            let known = &self.moderating[index];
+                            known.server_name == server && known.role == role && known.powers == powers
+                        }) {
+                            return Applied::Nothing;
+                        }
                         let since = had.map_or(now, |index| self.moderating[index].since);
                         if let Some(index) = had {
                             self.moderating.remove(index);
@@ -1639,7 +1646,10 @@ mod tests {
         let given = Message::ServerRole { server_id: "build".into(), server_name: "Build\u{7}".into(), role: Some("Moderator".into()), powers: vec![Power::Kick] };
         assert_eq!(b.apply("r1", alice, bob, given.clone(), 5), Applied::RoleGiven { from: alice.into(), server: "Build".into(), role: "Moderator".into() });
         assert_eq!(b.moderating.len(), 1);
-        assert_eq!(b.apply("r2", eve, bob, given, 6), Applied::Nothing, "only friends hand out roles");
+        assert_eq!(b.apply("r2", eve, bob, given.clone(), 6), Applied::Nothing, "only friends hand out roles");
+        // The host's Wisp repeats it when we come online: nothing new, so nothing to announce.
+        assert_eq!(b.apply("r2b", alice, bob, given, 7), Applied::Nothing);
+        assert_eq!(b.moderating.len(), 1);
         // A changed role keeps when it was first given.
         b.apply("r3", alice, bob, Message::ServerRole { server_id: "build".into(), server_name: "Build".into(), role: Some("Admin".into()), powers: vec![Power::Operator] }, 9);
         assert_eq!((b.moderating.len(), b.moderating[0].role.as_str(), b.moderating[0].since), (1, "Admin", 5));

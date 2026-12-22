@@ -38,6 +38,49 @@ pub(super) async fn tell_member(app: &AppHandle, server: &HostedServer, member: 
     }
 }
 
+/// The friend who plays as `name`, when exactly one does: a role given by typing their name is
+/// theirs to use from their own Wisp too.
+pub(super) fn friend_called(app: &AppHandle, name: &str) -> Option<String> {
+    let social = app.try_state::<crate::social::Social>()?;
+    let data = social.data();
+    let mut called = data.friends.iter().filter(|friend| friend.profile.name.eq_ignore_ascii_case(name));
+    let friend = called.next()?;
+    called.next().is_none().then(|| friend.code.clone())
+}
+
+/// A friend came online: their Wisp hears again about the roles they have here. The first time may
+/// have been lost, or the role given before Wisp knew the player was this friend.
+pub fn remind(app: &AppHandle, friend: &str) {
+    static REMINDED: LazyLock<SyncMutex<std::collections::HashSet<String>>> = LazyLock::new(Default::default);
+    if !lock(&REMINDED).insert(friend.to_string()) {
+        return;
+    }
+    let (app, friend) = (app.clone(), friend.to_string());
+    tauri::async_runtime::spawn(async move {
+        let store = store(&app.state::<Paths>());
+        for server in store.list() {
+            let theirs = |member: &Member| member.friend.as_deref() == Some(&friend) || (member.friend.is_none() && friend_called(&app, &member.name).as_deref() == Some(&friend));
+            let Some(mut member) = server.roles.members.iter().find(|member| theirs(member)).cloned() else {
+                continue;
+            };
+            if member.friend.is_none() {
+                member.friend = Some(friend.clone());
+                let _ = store.update(&server.id, |server| {
+                    server.roles.members.iter_mut().filter(|known| known.name == member.name).for_each(|known| known.friend = member.friend.clone());
+                });
+            }
+            tell_member(&app, &server, &member, server.roles.role(&member.role)).await;
+        }
+    });
+}
+
+/// The server is being deleted: friends with a role on it stop seeing it.
+pub(super) async fn gone(app: &AppHandle, server: &HostedServer) {
+    for member in &server.roles.members {
+        tell_member(app, server, member, None).await;
+    }
+}
+
 /// A member's ask, from the friends channel: done if their role allows it, and answered.
 pub async fn answer(app: AppHandle, from: String, server_id: String, session: String, action: ModAction) {
     let result = act(&app, &from, &server_id, action).await;

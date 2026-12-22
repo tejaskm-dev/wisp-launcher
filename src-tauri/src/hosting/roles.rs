@@ -322,7 +322,7 @@ pub async fn set_server_member(id: String, name: String, role: Option<String>, f
         return Err("That role no longer exists.".into());
     }
     let before = server.roles.role_of(&name).cloned();
-    let had_friend = server.roles.member(&name).and_then(|member| member.friend.clone());
+    let had_friend = server.roles.member(&name).and_then(|member| member.friend.clone()).or_else(|| super::moderation::friend_called(&app, &name));
     let server = store
         .update(&id, |server| {
             server.roles.members.retain(|member| !member.name.eq_ignore_ascii_case(&name));
