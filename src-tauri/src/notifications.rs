@@ -91,6 +91,12 @@ pub fn push(app: &AppHandle, notification: Notification, muted: bool) {
         }
         let _ = builder.show();
     }
+    if shown.category == wisp_core::notifications::Category::Messages {
+        // Never record chat message text on disk; log only the notification title/category.
+        crate::logs::detail(wisp_core::applog::Category::Friends, "notifications", &format!("Notification (Messages): {}", shown.title));
+    } else {
+        crate::logs::detail(wisp_core::applog::Category::System, "notifications", &format!("Notification ({:?}): {}", shown.category, shown.title));
+    }
     emit(app, Some(shown), alert);
 }
 

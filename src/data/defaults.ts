@@ -24,6 +24,7 @@ export const DEFAULT_SETTINGS: Settings = {
   externalImages: true,
   sync: { worlds: true, instances: true, options: true, servers: true, resourcePacks: true, screenshots: false, settleConflicts: true },
   journal: { autoRestorePoints: true, keepRestorePoints: 10, askForNote: true },
+  logs: { verbosity: "default", hideNoise: true, retentionDays: 30, maxTotalMb: 100 },
 };
 
 /** Used if reading the local library fails, so every screen still renders its empty states. */

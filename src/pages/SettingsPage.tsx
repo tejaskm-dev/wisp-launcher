@@ -1,9 +1,10 @@
-import { Bell, Coffee, Gamepad2, HardDrive, Info, NotebookPen, Paintbrush, Plug, Settings2, ShieldCheck, SquareTerminal, type LucideIcon } from "lucide-react";
+import { Bell, Coffee, Gamepad2, HardDrive, Info, NotebookPen, Paintbrush, Plug, ScrollText, Settings2, ShieldCheck, SquareTerminal, type LucideIcon } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
 import { useState, type ComponentType } from "react";
 import { GameSection, HooksSection, JavaSection } from "../components/settings/GameSections";
 import { AppearanceSection, GeneralSection } from "../components/settings/GeneralSections";
 import { JournalSection } from "../components/settings/JournalSection";
+import { LogsSection } from "../components/settings/LogsSection";
 import { NotificationsSection } from "../components/settings/NotificationsSection";
 import type { SectionProps } from "../components/settings/parts";
 import { SourcesSection } from "../components/settings/SourcesSection";
@@ -18,7 +19,7 @@ import { useCurseforge } from "../state/curseforge";
 import { takeRequestedSettingsSection } from "../state/settingsSection";
 import { Sparkle } from "../components/brand/Sparkle";
 
-type SectionId = "general" | "appearance" | "notifications" | "game" | "java" | "hooks" | "journal" | "sources" | "storage" | "privacy" | "about";
+type SectionId = "general" | "appearance" | "notifications" | "game" | "java" | "hooks" | "journal" | "sources" | "storage" | "logs" | "privacy" | "about";
 
 interface Section {
   id: SectionId;
@@ -50,6 +51,7 @@ const GROUPS: { title: string; sections: Section[] }[] = [
     sections: [
       { id: "sources", label: "Mod sources", icon: Plug, view: SourcesSection },
       { id: "storage", label: "Downloads & storage", icon: HardDrive, view: StorageSection },
+      { id: "logs", label: "Logs", icon: ScrollText, view: LogsSection },
       { id: "privacy", label: "Privacy", icon: ShieldCheck, view: PrivacySection },
       { id: "about", label: "About", icon: Info, view: AboutSection },
     ],

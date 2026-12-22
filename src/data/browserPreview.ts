@@ -48,6 +48,12 @@ import type {
   NetEntry,
   ReceivedReport,
   WorldSummary,
+  AppLogDay,
+  AppLogEntry,
+  AppLogPage,
+  AppLogQuery,
+  AppLogUsage,
+  UiLogInput,
 } from "./types";
 
 const LOADERS = [
@@ -1089,3 +1095,119 @@ export const sampleJoinReport = previewReport;
 
 export const serverPlayers = (): Promise<ServerPlayers> =>
   Promise.resolve({ whitelist: [{ uuid: "9a439d5f-cb53-3739-aca3-f8e1ccb9148b", name: "Preview_Player" }], ops: [], banned: [], online: hostingState === "running" ? ["Preview_Player"] : [] });
+
+// ── Preview unified logs (browser dev mode only) ──
+
+const TIER_ORDER = { quiet: 0, default: 1, detailed: 2, extreme: 3 } as const;
+let previewLogSeq = 1;
+const dayAgo = (days: number, mins = 0) => Date.now() - days * 86_400_000 - mins * 60_000;
+let previewLogs: AppLogEntry[] = [
+  { id: "p-01", at: dayAgo(2, 120), level: "info", tier: "default", category: "startup", source: "main", noise: false, summary: "Wisp 0.3.1 starting (windows/x86_64, tester: false)" },
+  { id: "p-02", at: dayAgo(2, 118), level: "info", tier: "default", category: "mods", source: "instance_page::set_item_enabled", instanceId: "fabric", instanceName: "Fabric 26.3", noise: false, summary: "Disabled mods/blur.jar.disabled" },
+  { id: "p-03", at: dayAgo(1, 240), level: "info", tier: "default", category: "startup", source: "main", noise: false, summary: "Wisp 0.3.1 starting (windows/x86_64, tester: false)" },
+  { id: "p-04", at: dayAgo(1, 200), level: "warn", tier: "default", category: "connections", source: "netlog::router", noise: false, summary: "The router didn't open port 25565 (UPnP unavailable)" },
+  { id: "p-05", at: dayAgo(0, 45), level: "info", tier: "default", category: "startup", source: "main", noise: false, summary: "Wisp 0.3.1 starting (windows/x86_64, tester: false)" },
+  { id: "p-06", at: dayAgo(0, 44), level: "debug", tier: "detailed", category: "startup", source: "setup", noise: false, summary: "Starting background subsystems (hosting, friends, chat, sync, game_fixes)" },
+  { id: "p-07", at: dayAgo(0, 43), level: "info", tier: "default", category: "updates", source: "self_update", noise: true, summary: "Checked for updates (up to date)" },
+  { id: "p-08", at: dayAgo(0, 40), level: "info", tier: "default", category: "mods", source: "instance_page::set_item_enabled", instanceId: "fabric", instanceName: "Fabric 26.3", noise: false, summary: "Enabled mods/sodium.jar" },
+  { id: "p-09", at: dayAgo(0, 35), level: "info", tier: "default", category: "launch", source: "launch", instanceId: "fabric", instanceName: "Fabric 26.3", noise: false, summary: "Launching \"Fabric 26.3\" (Fabric 26.3, 4096 MB RAM)" },
+  { id: "p-10", at: dayAgo(0, 34), level: "info", tier: "default", category: "mods", source: "minecraft::mods", instanceId: "fabric", instanceName: "Fabric 26.3", noise: false, summary: "Loaded 2 mods (Fabric)", detail: "fabricloader 0.16.9\nsodium 0.6.0" },
+  { id: "p-11", at: dayAgo(0, 33), level: "trace", tier: "extreme", category: "minecraft", source: "minecraft::output", instanceId: "fabric", instanceName: "Fabric 26.3", noise: false, summary: "[12:00:02] [Render thread/INFO]: Sound engine started", detail: "[12:00:02] [Render thread/INFO]: Sound engine started" },
+  { id: "p-12", at: dayAgo(0, 32), level: "info", tier: "default", category: "worlds", source: "minecraft", instanceId: "fabric", instanceName: "Fabric 26.3", world: "Survival", noise: false, summary: "Loading world \"Survival\"", detail: "[12:01:01] [Server thread/INFO]: Preparing level \"Survival\"" },
+  { id: "p-13", at: dayAgo(0, 20), level: "info", tier: "default", category: "worlds", source: "minecraft", instanceId: "fabric", instanceName: "Fabric 26.3", world: "Survival", noise: false, summary: "Saved and closed world \"Survival\"" },
+  { id: "p-14", at: dayAgo(0, 12), level: "info", tier: "default", category: "friends", source: "social::heartbeat", noise: true, summary: "Sent presence heartbeat to friends" },
+];
+
+const localDateOf = (ms: number, utcOffsetMinutes: number) => {
+  const shifted = new Date(ms + utcOffsetMinutes * 60_000);
+  return shifted.toISOString().slice(0, 10);
+};
+
+export const appLogDays = (utcOffsetMinutes: number): Promise<AppLogDay[]> => {
+  const map = new Map<string, AppLogDay>();
+  for (const entry of previewLogs) {
+    const date = localDateOf(entry.at, utcOffsetMinutes);
+    const cur = map.get(date) ?? { date, count: 0, bytes: 0, warnCount: 0, errorCount: 0 };
+    cur.count += 1;
+    cur.bytes += JSON.stringify(entry).length + 1;
+    if (entry.level === "warn") cur.warnCount += 1;
+    if (entry.level === "error" || entry.level === "fatal") cur.errorCount += 1;
+    map.set(date, cur);
+  }
+  return Promise.resolve([...map.values()].sort((a, b) => b.date.localeCompare(a.date)));
+};
+
+export const queryAppLogs = (query: AppLogQuery): Promise<AppLogPage> => {
+  const needle = query.search?.trim().toLowerCase() ?? "";
+  const counts = { fatal: 0, error: 0, warn: 0, info: 0, debug: 0, trace: 0 };
+  const instances = new Map<string, string>();
+  let hiddenNoise = 0;
+  const matched = previewLogs.filter((entry) => {
+    if (query.startMs != null && entry.at < query.startMs) return false;
+    if (query.endMs != null && entry.at >= query.endMs) return false;
+    if (entry.instanceId && entry.instanceName) instances.set(entry.instanceId, entry.instanceName);
+    if (TIER_ORDER[entry.tier] > TIER_ORDER[query.verbosity]) return false;
+    if (query.levels?.length && !query.levels.includes(entry.level)) return false;
+    if (query.categories?.length && !query.categories.includes(entry.category)) return false;
+    if (query.instanceId && entry.instanceId !== query.instanceId) return false;
+    if (needle) {
+      const hay = `${entry.summary} ${entry.detail ?? ""} ${entry.source} ${entry.category} ${entry.instanceName ?? ""} ${entry.world ?? ""}`.toLowerCase();
+      if (!hay.includes(needle)) return false;
+    }
+    if (query.hideNoise && entry.noise) {
+      hiddenNoise += 1;
+      return false;
+    }
+    counts[entry.level] += 1;
+    return true;
+  });
+  const limit = query.limit ?? 400;
+  const slice = matched.slice(-limit);
+  return Promise.resolve({
+    entries: slice,
+    hasMore: matched.length > slice.length,
+    hiddenNoise,
+    counts,
+    instances: [...instances.entries()].map(([id, name]) => ({ id, name })),
+    oldestAt: slice[0]?.at ?? null,
+    oldestId: slice[0]?.id ?? null,
+  });
+};
+
+export const appLogUsage = (): Promise<AppLogUsage> => {
+  const days = new Set(previewLogs.map((e) => new Date(e.at).toISOString().slice(0, 10))).size;
+  const bytes = previewLogs.reduce((sum, e) => sum + JSON.stringify(e).length + 1, 0);
+  return Promise.resolve({ bytes, files: Math.max(days, 1), days });
+};
+
+export const clearAppLogs = (startMs: number | null, endMs: number | null): Promise<number> => {
+  const before = previewLogs.reduce((sum, e) => sum + JSON.stringify(e).length + 1, 0);
+  previewLogs = previewLogs.filter((entry) => {
+    if (startMs == null && endMs == null) return false;
+    const inStart = startMs == null || entry.at >= startMs;
+    const inEnd = endMs == null || entry.at < endMs;
+    return !(inStart && inEnd);
+  });
+  const after = previewLogs.reduce((sum, e) => sum + JSON.stringify(e).length + 1, 0);
+  return Promise.resolve(Math.max(0, before - after));
+};
+
+export const recordUiLog = (entries: UiLogInput[]): Promise<void> => {
+  for (const input of entries) {
+    previewLogs.push({
+      id: `ui-${previewLogSeq++}`,
+      at: input.at ?? Date.now(),
+      level: input.level,
+      tier: input.tier ?? (input.level === "error" || input.level === "fatal" ? "quiet" : "detailed"),
+      category: input.category,
+      source: input.source,
+      summary: input.summary,
+      detail: input.detail ?? null,
+      noise: input.noise ?? false,
+      instanceId: input.instanceId ?? null,
+      instanceName: input.instanceName ?? null,
+      data: input.data,
+    });
+  }
+  return Promise.resolve();
+};

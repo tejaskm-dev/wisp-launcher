@@ -28,6 +28,8 @@ pub fn journal_changed(app: &AppHandle) {
 
 /// Writes a journal entry, best effort: history is nice to have, never worth failing an action.
 pub fn note_event(app: &AppHandle, instance_id: Option<&str>, world: Option<&str>, event: Event) {
+    let instance_name = instance_id.and_then(|id| app.try_state::<Paths>()?.instances().get(id).map(|inst| inst.name));
+    crate::logs::from_journal(instance_id, instance_name.as_deref(), world, &event);
     if let Some(paths) = app.try_state::<Paths>()
         && paths.journal().append(instance_id, world, now_ms(), event).is_ok()
     {

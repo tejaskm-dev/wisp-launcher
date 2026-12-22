@@ -55,8 +55,19 @@ pub async fn check_for_update(app: AppHandle, on: State<'_, UpdatesOn>, offered:
         tokio::time::sleep(Duration::from_secs(1)).await;
         found = updater.check().await;
     }
-    let found = found.map_err(|error| error.to_string())?;
+    let found = match found {
+        Ok(found) => found,
+        Err(error) => {
+            crate::logs::warn(wisp_core::applog::Category::Updates, "self_update", &format!("Update check failed: {error}"));
+            return Err(error.to_string());
+        }
+    };
     let newer = found.as_ref().map(|update| Newer { version: update.version.clone(), notes: update.body.clone().unwrap_or_default() });
+    if let Some(next) = &newer {
+        crate::logs::info(wisp_core::applog::Category::Updates, "self_update", &format!("Update available: {}", next.version));
+    } else {
+        crate::logs::noise(wisp_core::applog::Category::Updates, "self_update", "Checked for updates (up to date)");
+    }
     *offered.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = found;
     Ok(newer)
 }
@@ -66,6 +77,7 @@ pub async fn check_for_update(app: AppHandle, on: State<'_, UpdatesOn>, offered:
 #[tauri::command]
 pub async fn install_update(offered: State<'_, Offered>, on_progress: Channel<Progress>) -> Result<(), String> {
     let update = offered.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone().ok_or("There's no newer Wisp right now.")?;
+    crate::logs::info(wisp_core::applog::Category::Updates, "self_update", &format!("Installing update {}", update.version));
     install(update, tester_updates::own_key()?, on_progress).await
 }
 

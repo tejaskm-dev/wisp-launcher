@@ -248,8 +248,18 @@ pub fn start(app: &AppHandle) {
             }
             last_full = Instant::now();
             delay = match run_now(&app, None).await {
-                Ok(overview) => next_delay(&overview, any_playing(&app)),
-                Err(_) => Duration::from_secs(120),
+                Ok(overview) => {
+                    match overview.phase {
+                        Phase::Idle | Phase::Off => crate::logs::noise(wisp_core::applog::Category::Sync, "sync::loop", &format!("Sync finished ({:?})", overview.phase)),
+                        Phase::Failed | Phase::Unreachable => crate::logs::warn(wisp_core::applog::Category::Sync, "sync::loop", &format!("Sync {:?}: {}", overview.phase, overview.message.as_deref().unwrap_or("unknown error"))),
+                        phase => crate::logs::detail(wisp_core::applog::Category::Sync, "sync::loop", &format!("Sync phase: {phase:?}")),
+                    }
+                    next_delay(&overview, any_playing(&app))
+                }
+                Err(error) => {
+                    crate::logs::warn(wisp_core::applog::Category::Sync, "sync::loop", &format!("Sync failed: {error}"));
+                    Duration::from_secs(120)
+                }
             };
         }
     });
@@ -331,6 +341,7 @@ pub async fn start_sync(path: String, app: AppHandle) -> Result<Overview, String
         return Err("That folder isn't there any more.".into());
     }
     let overview = locked(&app, MakesWay::Yes, move |ctx| sync::connect(ctx, &folder).map_err(|error| format!("Couldn't set up sync there: {error}")), |overview| Some(overview.clone())).await?;
+    crate::logs::info(wisp_core::applog::Category::Sync, "sync", "Enabled cloud sync");
     start(&app);
     Ok(overview)
 }
@@ -338,17 +349,21 @@ pub async fn start_sync(path: String, app: AppHandle) -> Result<Overview, String
 /// Turns sync off here. Nothing is deleted anywhere.
 #[tauri::command]
 pub async fn stop_sync(app: AppHandle) -> Result<Overview, String> {
-    locked(&app, MakesWay::No, |ctx| sync::disconnect(ctx).map_err(|error| error.to_string()), |overview| Some(overview.clone())).await
+    let overview = locked(&app, MakesWay::No, |ctx| sync::disconnect(ctx).map_err(|error| error.to_string()), |overview| Some(overview.clone())).await?;
+    crate::logs::info(wisp_core::applog::Category::Sync, "sync", "Turned off cloud sync");
+    Ok(overview)
 }
 
 #[tauri::command]
 pub async fn sync_now(app: AppHandle) -> Result<Overview, String> {
+    crate::logs::info(wisp_core::applog::Category::Sync, "sync", "Manual sync started");
     run_now(&app, None).await
 }
 
 /// Settles a world that changed here and on another computer.
 #[tauri::command]
 pub async fn resolve_sync(key: String, resolution: Resolution, app: AppHandle) -> Result<Overview, String> {
+    crate::logs::info(wisp_core::applog::Category::Sync, "sync", &format!("Resolved sync conflict for {key} ({resolution:?})"));
     locked(&app, MakesWay::No, move |ctx| sync::resolve(ctx, &key, resolution).map_err(|error| error.to_string()), |overview| Some(overview.clone())).await
 }
 

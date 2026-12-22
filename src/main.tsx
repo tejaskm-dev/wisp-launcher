@@ -7,12 +7,17 @@ import "@fontsource/instrument-serif/400-italic.css";
 import "@fontsource-variable/pixelify-sans";
 import "./index.css";
 import App from "./App";
+import { ErrorBoundary } from "./components/ErrorBoundary";
+import { installUiErrorLogging } from "./lib/appLog";
 import { startWispLight } from "./lib/wispLight";
 
+installUiErrorLogging();
 startWispLight();
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <App />
+    <ErrorBoundary>
+      <App />
+    </ErrorBoundary>
   </StrictMode>,
 );

@@ -27,10 +27,13 @@ pub fn start(app: AppHandle) {
             let at_once = current_settings(&app.state::<SettingsState>()).concurrent_downloads as usize;
             let found = refresh(&client, &files, at_once, &|| !playing(&app)).await;
             if let Some(body) = in_words(&found) {
+                crate::logs::info(wisp_core::applog::Category::Updates, "game_fixes", &body);
                 let now = now_ms();
                 let mut notification = Notification::new(format!("game-fixes:{now}"), Category::System, "Mojang's latest fixes are in", now).body(body);
                 notification.group = Some("game-fixes".into());
                 notifications::push(&app, notification, false);
+            } else {
+                crate::logs::noise(wisp_core::applog::Category::Updates, "game_fixes", "Checked Mojang version and Java fixes (nothing new)");
             }
             // A game that started meanwhile cut the look short: finish it once they're done.
             tokio::time::sleep(if playing(&app) { WHILE_PLAYING } else { BETWEEN_LOOKS }).await;
