@@ -42,7 +42,9 @@ pub mod turnaround;
 pub mod versions;
 pub mod worlds;
 
+mod disk;
 mod http;
+mod swap;
 
 pub use http::{Error, HttpClient, download_client, http_client};
 

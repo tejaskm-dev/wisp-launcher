@@ -105,6 +105,8 @@ pub enum InstanceError {
 }
 
 const MANIFEST: &str = "instance.json";
+/// Where an instance goes to be deleted, inside the instances folder.
+const DELETING: &str = ".deleting";
 /// What an instance does differently on this computer (see `LocalSettings`).
 const LOCAL: &str = "local.json";
 
@@ -163,6 +165,12 @@ pub struct InstanceStore {
     root: PathBuf,
 }
 
+/// Held while an instance's file is read, changed and written back.
+pub(crate) fn changing() -> std::sync::MutexGuard<'static, ()> {
+    static CHANGING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    CHANGING.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 impl InstanceStore {
     pub fn new(root: impl Into<PathBuf>) -> Self {
         Self { root: root.into() }
@@ -203,6 +211,8 @@ impl InstanceStore {
         id: &str,
         change: impl FnOnce(&mut Instance),
     ) -> Result<Instance, InstanceError> {
+        // Read, changed and written by one at a time, or one change would undo another.
+        let _changing = changing();
         let mut instance = self.get(id).ok_or(InstanceError::NotFound)?;
         change(&mut instance);
         instance.name = instance.name.trim().to_string();
@@ -210,14 +220,20 @@ impl InstanceStore {
             return Err(InstanceError::EmptyName);
         }
         let json = serde_json::to_vec_pretty(&instance).map_err(std::io::Error::other)?;
-        std::fs::write(self.root.join(id).join(MANIFEST), json)?;
+        crate::disk::write(&self.root.join(id).join(MANIFEST), &json)?;
         Ok(instance)
     }
 
-    /// Deletes an instance and everything in it (worlds included).
+    /// Deletes an instance and everything in it (worlds included). It's gone from the list at
+    /// once: nothing ever sees half of one and takes the rest for removed.
     pub fn delete(&self, id: &str) -> Result<(), InstanceError> {
         let dir = self.dir_of(id).ok_or(InstanceError::NotFound)?;
-        std::fs::remove_dir_all(dir)?;
+        // What an earlier crash left of this goes too.
+        let going = self.root.join(DELETING);
+        let _ = std::fs::remove_dir_all(&going);
+        std::fs::create_dir_all(&going)?;
+        std::fs::rename(dir, going.join(id))?;
+        std::fs::remove_dir_all(going)?;
         Ok(())
     }
 
@@ -277,7 +293,7 @@ impl InstanceStore {
             sync_id: None,
         };
         let json = serde_json::to_vec_pretty(&instance).map_err(std::io::Error::other)?;
-        std::fs::write(dir.join(MANIFEST), json)?;
+        crate::disk::write(&dir.join(MANIFEST), &json)?;
         Ok(instance)
     }
 
@@ -309,7 +325,7 @@ impl InstanceStore {
     pub fn set_local_settings(&self, id: &str, settings: &LocalSettings) -> Result<(), InstanceError> {
         let dir = self.dir_of(id).ok_or(InstanceError::NotFound)?;
         let json = serde_json::to_vec_pretty(settings).map_err(std::io::Error::other)?;
-        std::fs::write(dir.join(LOCAL), json)?;
+        crate::disk::write(&dir.join(LOCAL), &json)?;
         Ok(())
     }
 
@@ -340,7 +356,7 @@ impl InstanceStore {
         }
         let instance = Instance { id: new_id, name: name.to_string(), created: now_ms, last_played: None, sync_id: None, ..original };
         let json = serde_json::to_vec_pretty(&instance).map_err(std::io::Error::other)?;
-        std::fs::write(target.join(MANIFEST), json)?;
+        crate::disk::write(&target.join(MANIFEST), &json)?;
         Ok(instance)
     }
 }

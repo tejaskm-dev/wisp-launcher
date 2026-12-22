@@ -1,6 +1,6 @@
 import { X } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
-import { useEffect, useId, type ReactNode } from "react";
+import { useEffect, useId, useRef, type ReactNode } from "react";
 import { useModern } from "../../lib/look";
 
 interface DialogProps {
@@ -20,9 +20,40 @@ const UNROLL = { duration: 0.62, ease: [0.65, 0, 0.35, 1] } as const;
 const ROLL_UP = { duration: 0.4, ease: [0.65, 0, 0.35, 1] } as const;
 const ROLLED = ROLL_UP.duration - 0.06;
 
+/** What Tab can reach inside a dialog. */
+const REACHABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
 export function Dialog({ open, onClose, title, description, children, footer, wide = false }: DialogProps) {
   const titleId = useId();
   const modern = useModern();
+  const dialog = useRef<HTMLDivElement>(null);
+
+  // The keyboard goes with the dialog: in when it opens, round and round inside it, and back to
+  // where it was when it closes. A field that already took it (autoFocus) keeps it.
+  useEffect(() => {
+    if (!open) return;
+    const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const inside = () => dialog.current?.contains(document.activeElement) ?? false;
+    const took = inside();
+    if (!took) dialog.current?.focus({ preventScroll: true });
+    const onTab = (event: KeyboardEvent) => {
+      if (event.key !== "Tab" || !dialog.current) return;
+      const reachable = [...dialog.current.querySelectorAll<HTMLElement>(REACHABLE)];
+      const first = reachable[0];
+      const last = reachable.at(-1);
+      if (!first || !last) return;
+      const at = document.activeElement;
+      if (!inside() || (event.shiftKey ? at === first || at === dialog.current : at === last)) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+      }
+    };
+    window.addEventListener("keydown", onTab);
+    return () => {
+      window.removeEventListener("keydown", onTab);
+      if (!took && before?.isConnected && (inside() || document.activeElement === document.body)) before.focus({ preventScroll: true });
+    };
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -68,8 +99,10 @@ export function Dialog({ open, onClose, title, description, children, footer, wi
         >
           <div aria-hidden="true" onClick={onClose} className="ui-dialog-backdrop absolute inset-0 bg-ink-950/75" />
           <m.div
+            ref={dialog}
             role="dialog"
             aria-modal="true"
+            tabIndex={-1}
             aria-labelledby={titleId}
             initial={modern ? { opacity: 0, y: -8 } : { opacity: 0, y: 18, scale: 0.97 }}
             animate={modern ? { opacity: 1, y: 0 } : { opacity: 1, y: 0, scale: 1 }}
@@ -78,8 +111,8 @@ export function Dialog({ open, onClose, title, description, children, footer, wi
             className={
               modern
                 ? // The frame: rods and cloth together, its shadow following the cloth as it unrolls.
-                  `relative mt-10 w-full ${width} [filter:drop-shadow(0_40px_60px_rgba(0,0,0,0.7))]`
-                : `ui-dialog tail relative flex max-h-[calc(100dvh-3rem)] w-full ${width} flex-col rounded-[26px] bg-ink-800 shadow-[inset_0_1px_0_rgba(244,238,228,0.06)] [--tail:46px] [filter:drop-shadow(0_40px_70px_rgba(0,0,0,0.75))]`
+                  `relative mt-10 w-full outline-none ${width} [filter:drop-shadow(0_40px_60px_rgba(0,0,0,0.7))]`
+                : `ui-dialog tail relative flex max-h-[calc(100dvh-3rem)] w-full ${width} flex-col rounded-[26px] outline-none bg-ink-800 shadow-[inset_0_1px_0_rgba(244,238,228,0.06)] [--tail:46px] [filter:drop-shadow(0_40px_70px_rgba(0,0,0,0.75))]`
             }
           >
             {modern ? (

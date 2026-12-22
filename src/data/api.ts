@@ -7,8 +7,12 @@ import type {
   CloudFolder,
   LaunchCheck,
   SyncActivity,
+  SyncCheck,
   SyncOverview,
+  SyncPlan,
   SyncResolution,
+  SyncSignIn,
+  SyncVersion,
   Category,
   CurseForgeStatus,
   FixedEvent,
@@ -614,20 +618,18 @@ export function projectUrl(project: Pick<ProjectDetails, "id" | "projectType" | 
 
 // ── Cloud sync ──
 
-const SYNC_OFF: SyncOverview = { phase: "off", folder: null, message: null, lastSynced: null, devices: [], items: [], usage: null };
-
 export const getSync = () => call<SyncOverview>("get_sync", undefined, (p) => p.sync());
 /** The cloud folders on this computer (iCloud Drive, OneDrive...), the likeliest first. */
 export const getSyncFolders = () => call<CloudFolder[]>("get_sync_folders", undefined, (p) => p.syncFolders());
 /** Lets the player pick any folder; null when they cancelled. */
-export const pickSyncFolder = () => call<string | null>("pick_sync_folder", undefined, () => Promise.resolve(null));
+export const pickSyncFolder = () => call<string | null>("pick_sync_folder", undefined, (p) => p.pickSyncFolder());
 /** Turns sync on with a cloud folder (Wisp's folder goes inside it) and syncs. */
-export const startSync = (path: string) => call<SyncOverview>("start_sync", { path }, (p) => p.needsDesktop("Cloud sync"));
-export const stopSync = () => call<SyncOverview>("stop_sync", undefined, () => Promise.resolve(SYNC_OFF));
-export const syncNow = () => call<SyncOverview>("sync_now", undefined, () => Promise.resolve(SYNC_OFF));
-export const resolveSync = (key: string, resolution: SyncResolution) => call<SyncOverview>("resolve_sync", { key, resolution }, () => Promise.resolve(SYNC_OFF));
-export const bringSyncItem = (key: string) => call<SyncOverview>("bring_sync_item", { key }, () => Promise.resolve(SYNC_OFF));
-export const removeSyncItem = (key: string) => call<SyncOverview>("remove_sync_item", { key }, () => Promise.resolve(SYNC_OFF));
+export const startSync = (path: string) => call<SyncOverview>("start_sync", { path }, (p) => p.startSync());
+export const stopSync = () => call<SyncOverview>("stop_sync", undefined, (p) => p.stopSync());
+export const syncNow = () => call<SyncOverview>("sync_now", undefined, (p) => p.syncNow());
+export const resolveSync = (key: string, resolution: SyncResolution) => call<SyncOverview>("resolve_sync", { key, resolution }, (p) => p.settleSyncItem(key));
+export const bringSyncItem = (key: string) => call<SyncOverview>("bring_sync_item", { key }, (p) => p.settleSyncItem(key));
+export const removeSyncItem = (key: string) => call<SyncOverview>("remove_sync_item", { key }, (p) => p.dropSyncItem(key));
 export const openSyncFolder = () => call<void>("open_sync_folder", undefined, () => Promise.resolve());
 /** Just before Play: brings the newest copy and says what to decide first. */
 export const checkLaunch = (instanceId: string) =>
@@ -642,10 +644,30 @@ export function onSyncChange(handler: (overview: SyncOverview) => void): () => v
 
 /** What's moving right now, as it moves (null when it's done). */
 export function onSyncActivity(handler: (activity: SyncActivity | null) => void): () => void {
-  if (!isDesktop) return () => {};
+  if (!isDesktop) {
+    // The preview acts one out when its URL asks for it (?sync=syncing), and is silent otherwise.
+    const stop = browserPreview().then((p) => p.onSyncActivity(handler), () => () => {});
+    return () => void stop.then((end) => end());
+  }
   const stop = listen<SyncActivity | null>("sync-activity", (event) => handler(event.payload));
   return () => void stop.then((unlisten) => unlisten());
 }
+
+/** What turning sync on with a folder would move, and whether it would work. Writes nothing. */
+export const planSync = (path: string) => call<SyncPlan>("plan_sync", { path }, (p) => p.planSync(path));
+/** The versions of a world or instance the cloud holds, newest first. */
+export const getSyncHistory = (key: string) => call<SyncVersion[]>("get_sync_history", { key }, (p) => p.syncHistory(key));
+/**
+ * Brings an older version back. A world comes back beside the current one with `asCopy`, or
+ * replaces it everywhere; an instance always goes back everywhere.
+ */
+export const restoreSyncVersion = (key: string, commit: string, asCopy: boolean) =>
+  call<SyncOverview>("restore_sync_version", { key, commit, asCopy }, (p) => p.restoreSyncVersion(key, commit, asCopy));
+/** Reads every file in the sync folder, and writes damaged ones again. Slow. */
+export const checkSync = () => call<SyncCheck>("check_sync", undefined, (p) => p.checkSync());
+/** The clouds this build can sign in to without their app (none in most builds). */
+export const getSyncSignIns = () => call<SyncSignIn[]>("get_sync_sign_ins", undefined, (p) => p.syncSignIns());
+export const signInSync = (kind: SyncSignIn["kind"]) => call<SyncOverview>("sign_in_sync", { kind }, (p) => p.startSync());
 
 // ── An instance's own page (src-tauri/src/instance_page.rs) ──
 

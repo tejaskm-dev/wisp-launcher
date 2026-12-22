@@ -7256,6 +7256,7 @@ dependencies = [
  "hickory-resolver",
  "igd-next",
  "image",
+ "libc",
  "md-5",
  "nostr",
  "nostr-sdk",

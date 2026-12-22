@@ -4,7 +4,7 @@
 //!
 //!   cargo run -p wisp-core --example sync_smoke --release
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -54,7 +54,7 @@ impl Computer {
     fn with<T>(&self, fetch: &dyn Fetch, act: impl FnOnce(&Context) -> T) -> T {
         let quiet = |_: Option<Activity>| {};
         let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
-        let ctx = Context { data: &self.data, instances: &self.instances, snapshots: &self.snapshots, prefs: &self.prefs, device: &self.device, fetch, activity: &quiet, now };
+        let ctx = Context { data: &self.data, instances: &self.instances, snapshots: &self.snapshots, prefs: &self.prefs, device: &self.device, fetch, activity: &quiet, playing: &|_| false, hold: &|_, work| { work(); true }, stop: &|| false, keep_restore_points: 10, now };
         act(&ctx)
     }
 }
@@ -82,7 +82,7 @@ fn summary(label: &str, overview: &Overview, took: f64) {
     }
     println!("{label}: {took:.2}s, {:?}, {counts:?}", overview.phase);
     for item in &overview.items {
-        if let ItemState::Failed { message } = &item.state {
+        if let ItemState::Failed { message, .. } = &item.state {
             println!("  FAILED {}: {message}", item.name);
         }
     }
@@ -142,7 +142,6 @@ fn main() {
 
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
     let net = Net { client: http_client().unwrap(), runtime: runtime.handle().clone() };
-    let none = HashSet::new();
 
     let started = Instant::now();
     let first = laptop.with(&net, |ctx| sync::connect(ctx, &cloud).unwrap());
@@ -150,7 +149,7 @@ fn main() {
     println!("  sync folder: {:.1} MB", wisp_core::storage::dir_size(&cloud) as f64 / 1e6);
 
     let started = Instant::now();
-    let again = laptop.with(&net, |ctx| sync::run(ctx, Scope::Everything, &none, &none).unwrap());
+    let again = laptop.with(&net, |ctx| sync::run(ctx, Scope::Everything).unwrap());
     summary("laptop, nothing changed", &again, started.elapsed().as_secs_f64());
 
     let started = Instant::now();
@@ -172,7 +171,7 @@ fn main() {
     println!("  {same} of {} instances identical on both", desktop.instances.list().len());
 
     let started = Instant::now();
-    let steady = desktop.with(&net, |ctx| sync::run(ctx, Scope::Everything, &none, &none).unwrap());
+    let steady = desktop.with(&net, |ctx| sync::run(ctx, Scope::Everything).unwrap());
     summary("desktop, nothing changed", &steady, started.elapsed().as_secs_f64());
 
     // Play on the desktop: change a region file in the biggest world.
@@ -198,10 +197,10 @@ fn main() {
         bytes[100] ^= 0xff;
         std::fs::write(&region, &bytes).unwrap();
         let started = Instant::now();
-        let after = desktop.with(&net, |ctx| sync::run(ctx, Scope::Instance(&instance.id), &none, &none).unwrap());
+        let after = desktop.with(&net, |ctx| sync::run(ctx, Scope::Instance(&instance.id)).unwrap());
         summary("desktop sends a played world", &after, started.elapsed().as_secs_f64());
         let started = Instant::now();
-        let pulled = laptop.with(&net, |ctx| sync::run(ctx, Scope::Everything, &none, &none).unwrap());
+        let pulled = laptop.with(&net, |ctx| sync::run(ctx, Scope::Everything).unwrap());
         summary("laptop brings it", &pulled, started.elapsed().as_secs_f64());
         let laptop_region = laptop.instances.list().into_iter().find(|candidate| candidate.sync_id == instance.sync_id).and_then(|here| laptop.instances.game_dir(&here.id)).map(|game| game.join(region.strip_prefix(desktop.instances.game_dir(&instance.id).unwrap()).unwrap()));
         println!("  region file matches: {}", laptop_region.is_some_and(|path| std::fs::read(path).ok() == Some(bytes)));

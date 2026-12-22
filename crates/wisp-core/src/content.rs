@@ -149,9 +149,7 @@ impl ContentIndex {
 
     pub(crate) fn save(&self, items: &[InstalledContent]) -> std::io::Result<()> {
         let json = serde_json::to_vec_pretty(items).map_err(std::io::Error::other)?;
-        let partial = self.instance_dir.join("content.json.part");
-        std::fs::write(&partial, json)?;
-        std::fs::rename(partial, self.instance_dir.join(INDEX))
+        crate::disk::write(&self.instance_dir.join(INDEX), &json)
     }
 
     pub(crate) fn game_dir(&self) -> PathBuf {
