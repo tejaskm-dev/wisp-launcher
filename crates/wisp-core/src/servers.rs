@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -385,13 +385,42 @@ pub async fn statuses(addresses: Vec<String>) -> Vec<ServerStatus> {
 /// Where to connect: an address without a port may point elsewhere through an SRV record, the
 /// way the game looks it up.
 pub async fn resolve(address: &ServerAddress) -> (String, u16) {
+    let (host, port, _) = resolve_surely(address).await;
+    (host, port)
+}
+
+/// Where to connect, and whether that's certain: false when no DNS server said whether the address
+/// points at another port, so the usual one is only a guess.
+pub async fn resolve_surely(address: &ServerAddress) -> (String, u16, bool) {
     if let Some(port) = address.port {
-        return (address.host.clone(), port);
+        return (address.host.clone(), port, true);
     }
     if address.host.parse::<std::net::IpAddr>().is_ok() || address.host.eq_ignore_ascii_case("localhost") {
-        return (address.host.clone(), DEFAULT_PORT);
+        return (address.host.clone(), DEFAULT_PORT, true);
     }
-    srv(&address.host).await.unwrap_or_else(|| (address.host.clone(), DEFAULT_PORT))
+    match srv(resolver(), &address.host).await {
+        Srv::Points(host, port) => {
+            pointed().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(address.host.to_ascii_lowercase(), (host.clone(), port));
+            (host, port, true)
+        }
+        Srv::Plain => (address.host.clone(), DEFAULT_PORT, true),
+        Srv::Unknown => (address.host.clone(), DEFAULT_PORT, false),
+    }
+}
+
+/// Where addresses without a port turned out to point, as last looked up.
+fn pointed() -> &'static Mutex<HashMap<String, (String, u16)>> {
+    static POINTED: OnceLock<Mutex<HashMap<String, (String, u16)>>> = OnceLock::new();
+    POINTED.get_or_init(Mutex::default)
+}
+
+/// The same address with its port written out (`name.tun.ply.gg:63623`), once a lookup found that
+/// it points at one. Whoever gets this needs no SRV lookup of their own, which some computers' DNS
+/// settings make fail.
+pub fn with_port(text: &str) -> Option<String> {
+    let address = ServerAddress::parse(text).ok().filter(|address| address.port.is_none())?;
+    let known = pointed().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    known.get(&address.host.to_ascii_lowercase()).map(|(host, port)| format!("{host}:{port}"))
 }
 
 fn resolver() -> Option<&'static hickory_resolver::TokioResolver> {
@@ -399,7 +428,7 @@ fn resolver() -> Option<&'static hickory_resolver::TokioResolver> {
     // The computer's own DNS settings; without them, no SRV lookups (never someone else's DNS).
     RESOLVER
         .get_or_init(|| match hickory_resolver::TokioResolver::builder_tokio() {
-            Ok(builder) => builder.build().ok(),
+            Ok(builder) => impatient(builder).build().ok(),
             Err(_) => system_nameservers(),
         })
         .as_ref()
@@ -420,13 +449,38 @@ fn system_nameservers() -> Option<hickory_resolver::TokioResolver> {
         return None;
     }
     let provider = hickory_resolver::net::runtime::TokioRuntimeProvider::default();
-    hickory_resolver::TokioResolver::builder_with_config(ResolverConfig::from_name_servers(servers), provider).build().ok()
+    impatient(hickory_resolver::TokioResolver::builder_with_config(ResolverConfig::from_name_servers(servers), provider)).build().ok()
 }
 
-async fn srv(host: &str) -> Option<(String, u16)> {
+/// Asks every DNS server the computer lists at once and takes the first answer. Windows lists those
+/// of VPNs and virtual networks too, and asking a dead one first used up all the time there was.
+fn impatient<P: hickory_resolver::net::runtime::RuntimeProvider>(mut builder: hickory_resolver::ResolverBuilder<P>) -> hickory_resolver::ResolverBuilder<P> {
+    let options = builder.options_mut();
+    options.num_concurrent_reqs = 16;
+    options.timeout = Duration::from_secs(2);
+    options.attempts = 2;
+    builder
+}
+
+/// What an address's SRV record says.
+#[derive(Debug, PartialEq)]
+enum Srv {
+    Points(String, u16),
+    /// There isn't one: the address is the server's own.
+    Plain,
+    /// No DNS server answered.
+    Unknown,
+}
+
+async fn srv(resolver: Option<&hickory_resolver::TokioResolver>, host: &str) -> Srv {
     use hickory_resolver::proto::rr::RData;
+    let Some(resolver) = resolver else { return Srv::Unknown };
     let name = format!("_minecraft._tcp.{}.", host.trim_end_matches('.'));
-    let lookup = tokio::time::timeout(Duration::from_secs(3), resolver()?.srv_lookup(name)).await.ok()?.ok()?;
+    let lookup = match tokio::time::timeout(Duration::from_secs(6), resolver.srv_lookup(name)).await {
+        Ok(Ok(lookup)) => lookup,
+        Ok(Err(error)) if error.is_no_records_found() => return Srv::Plain,
+        _ => return Srv::Unknown,
+    };
     lookup
         .answers()
         .iter()
@@ -436,7 +490,7 @@ async fn srv(host: &str) -> Option<(String, u16)> {
         })
         .filter(|(_, target, _)| !target.is_empty())
         .min_by_key(|(priority, _, _)| *priority)
-        .map(|(_, target, port)| (target, port))
+        .map_or(Srv::Plain, |(_, target, port)| Srv::Points(target, port))
 }
 
 /// The handshake and status request, then a ping for the round trip. The handshake carries the
@@ -823,6 +877,58 @@ mod tests {
         assert!(ServerAddress::parse("example.net:99999").is_err());
         assert_eq!(address_key("Example.NET"), address_key("example.net:25565"));
         assert_ne!(address_key("example.net"), address_key("example.net:25566"));
+    }
+
+    /// A DNS server on this computer that points every name at port 63623 of `real.example`.
+    async fn dns_that_answers() -> std::net::SocketAddr {
+        let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let address = socket.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut packet = [0u8; 512];
+            while let Ok((size, from)) = socket.recv_from(&mut packet).await {
+                // The question ends after its name's closing zero, its type and its class.
+                let end = 12 + packet[12..size].iter().position(|byte| *byte == 0).unwrap() + 5;
+                let mut answer = packet[..end].to_vec();
+                answer[2..12].copy_from_slice(&[0x81, 0x80, 0, 1, 0, 1, 0, 0, 0, 0]);
+                let target = b"\x04real\x07example\x00";
+                answer.extend_from_slice(&[0xc0, 12, 0, 33, 0, 1, 0, 0, 0, 60, 0, 6 + target.len() as u8, 0, 1, 0, 1]);
+                answer.extend_from_slice(&63623u16.to_be_bytes());
+                answer.extend_from_slice(target);
+                let _ = socket.send_to(&answer, from).await;
+            }
+        });
+        address
+    }
+
+    #[tokio::test]
+    async fn finds_a_servers_port_past_dead_dns_servers() {
+        use hickory_resolver::config::{NameServerConfig, ResolverConfig};
+        // Three that never answer (a VPN's, say), then the one that works.
+        let silent: Vec<_> = (0..3).map(|_| std::net::UdpSocket::bind("127.0.0.1:0").unwrap()).collect();
+        let at = |address: std::net::SocketAddr| {
+            let mut server = NameServerConfig::udp(address.ip());
+            server.connections.iter_mut().for_each(|connection| connection.port = address.port());
+            server
+        };
+        let dead: Vec<_> = silent.iter().map(|socket| at(socket.local_addr().unwrap())).collect();
+        let resolver = |servers: Vec<NameServerConfig>| {
+            impatient(hickory_resolver::TokioResolver::builder_with_config(ResolverConfig::from_name_servers(servers), hickory_resolver::net::runtime::TokioRuntimeProvider::default())).build().unwrap()
+        };
+        let mut all = dead.clone();
+        all.push(at(dns_that_answers().await));
+        let began = Instant::now();
+        assert_eq!(srv(Some(&resolver(all)), "abc.tun.example").await, Srv::Points("real.example".into(), 63623));
+        assert!(began.elapsed() < Duration::from_secs(1), "took {:?}", began.elapsed());
+        // Nobody answering is not the same as there being no other port.
+        assert_eq!(srv(Some(&resolver(dead)), "abc.tun.example").await, Srv::Unknown);
+    }
+
+    #[test]
+    fn writes_out_a_port_it_has_looked_up() {
+        assert_eq!(with_port("never-seen.example"), None);
+        pointed().lock().unwrap().insert("abc.tun.example".into(), ("abc.tun.example".into(), 63623));
+        assert_eq!(with_port("ABC.tun.example").as_deref(), Some("abc.tun.example:63623"));
+        assert_eq!(with_port("abc.tun.example:25570"), None);
     }
 
     #[test]

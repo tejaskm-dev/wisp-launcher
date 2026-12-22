@@ -18,7 +18,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::client::TlsStream;
 
 use super::{DoorNote, Keys, Service, TunnelError, answer, answer_stranger, fingerprint_of, provider};
-use crate::servers::{ServerAddress, resolve};
+use crate::servers::{ServerAddress, resolve_surely};
 
 /// The link's protocol through a door, as both sides name it in TLS.
 pub const ALPN: &[u8] = b"wisp-door/1";
@@ -303,16 +303,21 @@ pub(crate) struct Dialer {
 impl Dialer {
     /// Finds the door at `text` (`host` or `host:port`, looked up the way the game does), and
     /// opens a first connection through it, which shows it's the Wisp `tls` expects.
-    pub(crate) async fn knock(text: &str, tls: Arc<rustls::ClientConfig>) -> Result<(Self, TlsStream<TcpStream>), TunnelError> {
+    /// `went` gets what happened, in words, for the connection log.
+    pub(crate) async fn knock(text: &str, tls: Arc<rustls::ClientConfig>, went: &mut String) -> Result<(Self, TlsStream<TcpStream>), TunnelError> {
         let parsed = ServerAddress::parse(text).map_err(|_| TunnelError::Unreachable)?;
-        let (target, port) = resolve(&parsed).await;
+        let (target, port, sure) = resolve_surely(&parsed).await;
+        let guess = if sure { "" } else { ", a guess: this computer's DNS didn't say which port it uses" };
+        *went = format!("couldn't find {target} (DNS)");
         let mut found: Vec<SocketAddr> = tokio::time::timeout(CONNECT_WITHIN, tokio::net::lookup_host((target.as_str(), port))).await.map_err(|_| TunnelError::Unreachable)??.collect();
         // IPv4 first: tunnels and routers' openings are nearly always there.
         found.sort_by_key(|address| !address.is_ipv4());
         for address in found.into_iter().take(3) {
             let dialer = Self { address, host: parsed.host.clone(), tls: tls.clone() };
-            if let Ok(stream) = dialer.dial().await {
-                return Ok((dialer, stream));
+            match dialer.dial().await {
+                Ok(stream) => return Ok((dialer, stream)),
+                Err(TunnelError::NotTheirs) => *went = format!("{address} answered, but it isn't their Wisp (port {port}{guess})"),
+                Err(_) => *went = format!("{address} didn't answer (port {port}{guess})"),
             }
         }
         Err(TunnelError::Unreachable)
@@ -335,7 +340,7 @@ impl Dialer {
         let name = ServerName::try_from("wisp").map_err(|error| TunnelError::Setup(error.to_string()))?;
         let connector = tokio_rustls::TlsConnector::from(self.tls.clone());
         // A handshake that fails means it isn't the Wisp described.
-        tokio::time::timeout(TLS_WITHIN, connector.connect(name, stream)).await.map_err(|_| TunnelError::Unreachable)?.map_err(|_| TunnelError::Unreachable)
+        tokio::time::timeout(TLS_WITHIN, connector.connect(name, stream)).await.map_err(|_| TunnelError::NotTheirs)?.map_err(|_| TunnelError::NotTheirs)
     }
 }
 
