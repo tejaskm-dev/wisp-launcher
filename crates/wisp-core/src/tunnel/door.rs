@@ -2,9 +2,10 @@
 //! game's connection through to the server, which listens on a port of its own on this computer.
 //!
 //! Another Wisp knocks differently. Its connection opens like a game's, with a Minecraft
-//! handshake (so it gets through anything that forwards Minecraft, playit's tunnels and proxies
-//! that route by the address included), but the address in it ends in a mark no game sends. Then
-//! the connection turns into TLS, each side checking the other's certificate as on the direct
+//! handshake and the login packet a game sends after it (so it gets through anything that forwards
+//! Minecraft: proxies that route by the address, and playit's tunnels, which cut off a login that
+//! doesn't go on like a game's). But the address in it ends in a mark no game sends. Then the
+//! connection turns into TLS, each side checking the other's certificate as on the direct
 //! link, and on it runs one of the link's streams. So a friend whose router stops the direct link
 //! still joins with everything, the mods and their skin, through whatever address the server has.
 
@@ -22,8 +23,12 @@ use crate::servers::{ServerAddress, resolve_surely};
 
 /// The link's protocol through a door, as both sides name it in TLS.
 pub const ALPN: &[u8] = b"wisp-door/1";
-/// What another Wisp puts at the end of the address in its handshake.
-const MARK: &str = "\0WISP1";
+/// What another Wisp puts at the end of the address in its handshake, when a login packet follows.
+const MARK: &str = "\0WISP2";
+/// The same with nothing between the handshake and TLS, the only kind Wisps up to 0.3.1 know.
+const BARE_MARK: &str = "\0WISP1";
+/// Who the login packet says is joining. Only what forwards the connection ever reads it.
+const LOGIN_NAME: &str = "Wisp_Link";
 /// The protocol number in that handshake (any would do: no server reads it).
 const PROTOCOL: u32 = 773;
 /// The longest first packet read before deciding: a handshake is far shorter.
@@ -82,10 +87,10 @@ impl Drop for Door {
 /// gets its stream.
 async fn take(mut stream: TcpStream, from: SocketAddr, server: SocketAddr, tls: Arc<rustls::ServerConfig>, service: &Service, keys: &Keys) -> Result<(), TunnelError> {
     let _ = stream.set_nodelay(true);
-    let Ok(Ok((start, wisp))) = tokio::time::timeout(FIRST_WITHIN, first_packet(&mut stream)).await else {
+    let Ok(Ok((start, kind))) = tokio::time::timeout(FIRST_WITHIN, first_packet(&mut stream)).await else {
         return Ok(());
     };
-    if !wisp {
+    if kind == Start::Game {
         let ping = next_state(&start) == Some(1);
         let mut to_server = match tokio::time::timeout(CONNECT_WITHIN, TcpStream::connect(server)).await {
             Ok(Ok(to_server)) => to_server,
@@ -110,6 +115,9 @@ async fn take(mut stream: TcpStream, from: SocketAddr, server: SocketAddr, tls: 
         service.door_note(DoorNote::GameEnded { from, after: began.elapsed(), broke: ended.err().map(|error| error.to_string()) });
         return Ok(());
     }
+    if kind == (Start::Wisp { login: true }) && !matches!(tokio::time::timeout(FIRST_WITHIN, skip_login(&mut stream)).await, Ok(Ok(()))) {
+        return Ok(());
+    }
     let acceptor = tokio_rustls::TlsAcceptor::from(tls);
     let Ok(Ok(tls)) = tokio::time::timeout(TLS_WITHIN, acceptor.accept(stream)).await else {
         return Ok(());
@@ -124,22 +132,30 @@ async fn take(mut stream: TcpStream, from: SocketAddr, server: SocketAddr, tls: 
     }
 }
 
+/// How a connection starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Start {
+    Game,
+    /// Another Wisp, with its TLS right after the handshake or after a login packet.
+    Wisp { login: bool },
+}
+
 /// Reads a connection's first packet, exactly (nothing past it), and says whether another Wisp
 /// sent it. Anything that isn't a modern handshake, an old game's ping say, is passed on as it came.
-async fn first_packet(stream: &mut TcpStream) -> std::io::Result<(Vec<u8>, bool)> {
+async fn first_packet(stream: &mut TcpStream) -> std::io::Result<(Vec<u8>, Start)> {
     let mut read = Vec::with_capacity(64);
     let first = stream.read_u8().await?;
     read.push(first);
     // Games before 1.7 ping with 0xFE.
     if first == 0xFE {
-        return Ok((read, false));
+        return Ok((read, Start::Game));
     }
     let mut length = u32::from(first & 0x7f);
     let mut byte = first;
     let mut shift = 7;
     while byte & 0x80 != 0 {
         if shift > 14 {
-            return Ok((read, false));
+            return Ok((read, Start::Game));
         }
         byte = stream.read_u8().await?;
         read.push(byte);
@@ -148,13 +164,34 @@ async fn first_packet(stream: &mut TcpStream) -> std::io::Result<(Vec<u8>, bool)
     }
     let length = length as usize;
     if length == 0 || length > LONGEST_FIRST {
-        return Ok((read, false));
+        return Ok((read, Start::Game));
     }
     let body = read.len();
     read.resize(body + length, 0);
     stream.read_exact(&mut read[body..]).await?;
-    let wisp = handshake_address(&read[body..]).is_some_and(|address| address.ends_with(MARK));
-    Ok((read, wisp))
+    let start = match handshake_address(&read[body..]) {
+        Some(address) if address.ends_with(MARK) => Start::Wisp { login: true },
+        Some(address) if address.ends_with(BARE_MARK) => Start::Wisp { login: false },
+        _ => Start::Game,
+    };
+    Ok((read, start))
+}
+
+/// Reads another Wisp's login packet, exactly, and drops it: TLS starts right after it.
+async fn skip_login(stream: &mut TcpStream) -> std::io::Result<()> {
+    let mut length = 0usize;
+    for shift in [0, 7, 14] {
+        let byte = stream.read_u8().await?;
+        length |= usize::from(byte & 0x7f) << shift;
+        if byte & 0x80 == 0 {
+            break;
+        }
+    }
+    if length > LONGEST_FIRST {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    stream.read_exact(&mut vec![0; length]).await?;
+    Ok(())
 }
 
 /// A server-list ping through the door: the server's answer gets a `"wisp"` field (games ignore
@@ -274,22 +311,45 @@ fn handshake_address(body: &[u8]) -> Option<String> {
     String::from_utf8(bytes.to_vec()).ok()
 }
 
-/// The handshake another Wisp opens with: to `host` (as it was typed, since proxies route by it)
-/// on `port`, marked.
-fn preamble(host: &str, port: u16) -> Vec<u8> {
-    let address: String = host.chars().take(200).collect::<String>() + MARK;
+/// How a Wisp opens its connection before TLS.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Opening {
+    /// Like a game joining, login packet and all.
+    Login,
+    /// For a host whose Wisp is 0.3.1 or older, which takes TLS right after the handshake. It says
+    /// it's asking for the server list, since playit lets anything follow that.
+    Bare,
+}
+
+/// What another Wisp opens with: a handshake to `host` (as it was typed, since proxies route by
+/// it) on `port`, marked, and what a game would send next.
+fn preamble(host: &str, port: u16, opening: Opening) -> Vec<u8> {
+    let (mark, next) = match opening {
+        Opening::Login => (MARK, 2),
+        Opening::Bare => (BARE_MARK, 1),
+    };
+    let address: String = host.chars().take(200).collect::<String>() + mark;
     let mut body = Vec::with_capacity(address.len() + 16);
     write_varint(0, &mut body);
     write_varint(PROTOCOL, &mut body);
     write_varint(address.len() as u32, &mut body);
     body.extend_from_slice(address.as_bytes());
     body.extend_from_slice(&port.to_be_bytes());
-    // "Login", as a game joining would say.
-    write_varint(2, &mut body);
-    let mut packet = Vec::with_capacity(body.len() + 3);
-    write_varint(body.len() as u32, &mut packet);
-    packet.extend(body);
-    packet
+    write_varint(next, &mut body);
+    let mut packets = Vec::with_capacity(body.len() + 32);
+    write_varint(body.len() as u32, &mut packets);
+    packets.extend(body);
+    if opening == Opening::Login {
+        let mut login = Vec::with_capacity(LOGIN_NAME.len() + 18);
+        write_varint(0, &mut login);
+        write_varint(LOGIN_NAME.len() as u32, &mut login);
+        login.extend_from_slice(LOGIN_NAME.as_bytes());
+        // The player's id, sixteen bytes.
+        login.extend_from_slice(&[0; 16]);
+        write_varint(login.len() as u32, &mut packets);
+        packets.extend(login);
+    }
+    packets
 }
 
 /// How a friend's Wisp opens connections through a host's door.
@@ -297,6 +357,8 @@ pub(crate) struct Dialer {
     address: SocketAddr,
     /// The host as it was given, for the handshake.
     host: String,
+    /// The opening the host's Wisp took.
+    opening: Opening,
     tls: Arc<rustls::ClientConfig>,
 }
 
@@ -313,11 +375,17 @@ impl Dialer {
         // IPv4 first: tunnels and routers' openings are nearly always there.
         found.sort_by_key(|address| !address.is_ipv4());
         for address in found.into_iter().take(3) {
-            let dialer = Self { address, host: parsed.host.clone(), tls: tls.clone() };
-            match dialer.dial().await {
-                Ok(stream) => return Ok((dialer, stream)),
-                Err(TunnelError::NotTheirs) => *went = format!("{address} answered, but it isn't their Wisp (port {port}{guess})"),
-                Err(_) => *went = format!("{address} didn't answer (port {port}{guess})"),
+            for opening in [Opening::Login, Opening::Bare] {
+                let dialer = Self { address, host: parsed.host.clone(), opening, tls: tls.clone() };
+                match dialer.dial().await {
+                    Ok(stream) => return Ok((dialer, stream)),
+                    Err(TunnelError::NotTheirs) => *went = format!("{address} answered, but it isn't their Wisp (port {port}{guess})"),
+                    Err(TunnelError::CutOff(why)) => *went = format!("{address} took the connection, then cut it off before their Wisp answered: {why} (port {port}{guess})"),
+                    Err(_) => {
+                        *went = format!("{address} didn't answer (port {port}{guess})");
+                        break;
+                    }
+                }
             }
         }
         Err(TunnelError::Unreachable)
@@ -336,11 +404,16 @@ impl Dialer {
     pub(crate) async fn dial(&self) -> Result<TlsStream<TcpStream>, TunnelError> {
         let mut stream = tokio::time::timeout(CONNECT_WITHIN, TcpStream::connect(self.address)).await.map_err(|_| TunnelError::Unreachable)?.map_err(|_| TunnelError::Unreachable)?;
         let _ = stream.set_nodelay(true);
-        stream.write_all(&preamble(&self.host, self.address.port())).await?;
+        stream.write_all(&preamble(&self.host, self.address.port(), self.opening)).await.map_err(|error| TunnelError::CutOff(error.to_string()))?;
         let name = ServerName::try_from("wisp").map_err(|error| TunnelError::Setup(error.to_string()))?;
         let connector = tokio_rustls::TlsConnector::from(self.tls.clone());
-        // A handshake that fails means it isn't the Wisp described.
-        tokio::time::timeout(TLS_WITHIN, connector.connect(name, stream)).await.map_err(|_| TunnelError::NotTheirs)?.map_err(|_| TunnelError::NotTheirs)
+        let shaken = tokio::time::timeout(TLS_WITHIN, connector.connect(name, stream)).await.map_err(|_| TunnelError::Unreachable)?;
+        // TLS that doesn't add up means it isn't the Wisp described. A connection that ends in the
+        // middle says something on the way, or the server, didn't take it.
+        shaken.map_err(|error| match error.kind() {
+            std::io::ErrorKind::InvalidData | std::io::ErrorKind::InvalidInput | std::io::ErrorKind::Other => TunnelError::NotTheirs,
+            _ => TunnelError::CutOff(error.to_string()),
+        })
     }
 }
 
@@ -350,7 +423,7 @@ mod tests {
 
     #[test]
     fn its_handshake_reads_back_and_a_games_doesnt_carry_the_mark() {
-        let packet = preamble("abc.joinmc.link", 25565);
+        let packet = preamble("abc.joinmc.link", 25565, Opening::Bare);
         let mut at = 0;
         let length = read_varint(&packet, &mut at).unwrap() as usize;
         assert_eq!(packet.len(), at + length);
@@ -379,7 +452,7 @@ mod tests {
         write_varint(status.len() as u32, &mut handshake);
         handshake.extend(status);
         assert_eq!(next_state(&handshake), Some(1));
-        assert_eq!(next_state(&preamble("x", 1)), Some(2));
+        assert_eq!(next_state(&preamble("x", 1, Opening::Login)), Some(2));
         let json = r#"{"version":{"name":"1.21.4","protocol":769},"description":"Hi"}"#;
         let mut body = Vec::new();
         write_varint(0, &mut body);
