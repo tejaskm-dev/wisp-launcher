@@ -1,5 +1,4 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
-import type { Update } from "@tauri-apps/plugin-updater";
 import { useSyncExternalStore } from "react";
 import { isDesktop, testerBuild } from "../data/api";
 
@@ -12,12 +11,12 @@ export type UpdateState =
   | { phase: "idle"; checkedAt: number | null }
   | { phase: "checking" }
   | { phase: "available"; version: string; notes: string; later: boolean }
-  | { phase: "downloading"; version: string; done: number; total: number | null }
+  | { phase: "downloading"; version: string; done: number; total: number | null; connecting: boolean }
   | { phase: "restarting"; version: string }
   | { phase: "failed"; message: string; version: string | null };
 
 let state: UpdateState = { phase: "idle", checkedAt: null };
-let pending: Update | null = null;
+let offered: string | null = null;
 const listeners = new Set<() => void>();
 
 function set(next: UpdateState) {
@@ -61,11 +60,9 @@ export async function checkForUpdate() {
   if (state.phase === "checking" || state.phase === "downloading" || state.phase === "restarting") return;
   set({ phase: "checking" });
   try {
-    // Loaded only when it's needed, so it stays out of the startup bundle.
-    const { check } = await import("@tauri-apps/plugin-updater");
-    const update = await check();
-    pending = update;
-    if (update) set({ phase: "available", version: update.version, notes: update.body?.trim() ?? "", later: false });
+    const update = await invoke<{ version: string; notes: string } | null>("check_for_update");
+    offered = update?.version ?? null;
+    if (update) set({ phase: "available", version: update.version, notes: update.notes.trim(), later: false });
     else set({ phase: "idle", checkedAt: Date.now() });
   } catch (error) {
     set({ phase: "failed", message: failure(error), version: null });
@@ -74,26 +71,13 @@ export async function checkForUpdate() {
 
 /** Downloads and installs the update found, then restarts Wisp on it. */
 export async function installUpdate() {
-  const update = pending;
-  if (!update) return;
-  const version = update.version;
-  let done = 0;
-  let total: number | null = null;
-  set({ phase: "downloading", version, done, total });
+  const version = offered;
+  if (!version) return;
+  set({ phase: "downloading", version, done: 0, total: null, connecting: true });
   try {
-    if (testerBuild) {
-      // Tester updates arrive locked; Wisp's own side unlocks them before the updater checks and
-      // installs them (src-tauri/src/tester_updates.rs).
-      const onProgress = new Channel<{ done: number; total: number | null }>();
-      onProgress.onmessage = (progress) => set({ phase: "downloading", version, done: progress.done, total: progress.total });
-      await invoke("install_tester_update", { onProgress });
-    } else {
-      await update.downloadAndInstall((event) => {
-        if (event.event === "Started") total = event.data.contentLength ?? null;
-        else if (event.event === "Progress") done += event.data.chunkLength;
-        set({ phase: "downloading", version, done, total });
-      });
-    }
+    const onProgress = new Channel<{ done: number; total: number | null; connecting: boolean }>();
+    onProgress.onmessage = (progress) => set({ phase: "downloading", version, ...progress });
+    await invoke("install_update", { onProgress });
     set({ phase: "restarting", version });
     const { relaunch } = await import("@tauri-apps/plugin-process");
     await relaunch();

@@ -4,12 +4,18 @@ import { getModeratedServers, moderateServer, onSocialChange } from "../../data/
 import type { ModAction, ModeratedServer, ModView, RolePower } from "../../data/types";
 import { cn } from "../../lib/cn";
 import { useApp } from "../../state/AppContext";
+import { requestFriendsView } from "../../state/friendsNav";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 
 const message = (failure: unknown) => (failure instanceof Error ? failure.message : String(failure));
 
-/** Friends' servers we have a role on: on the Servers page, under the ones hosted here. */
+/** Powers that work from here (the others are for in the game). */
+const FROM_HERE: RolePower[] = ["operator", "kick", "ban", "whitelist", "wisp-console", "wisp-power"];
+/** How often a server listed here is asked how it is. */
+const LOOK_EVERY = 60_000;
+
+/** Friends' servers we have a role on: on the Servers page, with the ones hosted here. */
 export function ModerateSection() {
   const [servers, setServers] = useState<ModeratedServer[]>([]);
   const [open, setOpen] = useState<ModeratedServer | null>(null);
@@ -26,31 +32,66 @@ export function ModerateSection() {
   if (servers.length === 0) return null;
   return (
     <section className="flex flex-col gap-3">
-      <h2 className="text-[11px] font-bold uppercase tracking-[0.13em] text-mute-2">You moderate</h2>
+      <h2 className="text-[11px] font-bold uppercase tracking-[0.13em] text-mute-2">Friends' servers you help run</h2>
       <ul className="grid gap-3 xl:grid-cols-2">
         {servers.map((server) => (
           <li key={`${server.host}/${server.serverId}`} className="flex">
-            <button
-              type="button"
-              onClick={() => setOpen(server)}
-              className="wisp-card ui-card flex flex-1 items-center gap-4 rounded-[22px] border border-cream/10 bg-ink-900/40 p-4 text-left transition-colors hover:border-cream/30"
-            >
-              <span className="grid size-11 shrink-0 place-items-center rounded-2xl bg-cream/8 text-cream-300">
-                <ShieldCheck size={20} aria-hidden="true" />
-              </span>
-              <span className="min-w-0 flex-1">
-                <span className="block truncate font-display text-[15px] font-bold">{server.serverName}</span>
-                <span className="block truncate text-xs text-mute">
-                  {server.hostName}'s server · You're {server.role}
-                </span>
-              </span>
-              <span className="shrink-0 rounded-full border border-cream/15 px-3 py-1.5 text-xs font-bold text-cream-300">Moderate</span>
-            </button>
+            <ModeratedCard server={server} onManage={() => setOpen(server)} />
           </li>
         ))}
       </ul>
       {open && <ModerateDialog server={open} onClose={() => setOpen(null)} />}
     </section>
+  );
+}
+
+/** One of them: how it is now, a way in, and what our role lets us do from here. */
+function ModeratedCard({ server, onManage }: { server: ModeratedServer; onManage: () => void }) {
+  const { navigate } = useApp();
+  const { host, serverId } = server;
+  // Null while the host's Wisp hasn't answered; "away" when it didn't.
+  const [view, setView] = useState<ModView | "away" | null>(null);
+  useEffect(() => {
+    let active = true;
+    const look = () => void moderateServer(host, serverId, { kind: "look" }).then((found) => active && setView(found), () => active && setView("away"));
+    look();
+    const timer = window.setInterval(look, LOOK_EVERY);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [host, serverId]);
+  const running = view !== null && view !== "away" && view.state === "running";
+  const state = view === null ? "Checking" : view === "away" ? `${server.hostName}'s Wisp isn't answering` : `${STATE_WORDS[view.state]}${running ? ` · ${view.players.length} of ${view.maxPlayers} on` : ""}`;
+  return (
+    <article className="wisp-card ui-card flex min-w-0 flex-1 flex-wrap items-center gap-4 rounded-[22px] border border-cream/10 bg-ink-900/40 p-4">
+      <span className="grid size-11 shrink-0 place-items-center rounded-2xl bg-cream/8 text-cream-300">
+        <ShieldCheck size={20} aria-hidden="true" />
+      </span>
+      <div className="min-w-[160px] flex-1">
+        <h3 className="truncate font-display text-[15px] font-bold">{server.serverName}</h3>
+        <p className="truncate text-xs text-mute">
+          {server.hostName}'s server · You're {server.role}
+        </p>
+        <p className={cn("mt-1 flex items-center gap-1.5 text-xs font-bold", running ? "text-moss" : "text-mute")}>
+          <span aria-hidden="true" className={cn("size-1.5 rounded-full", running ? "bg-moss" : "bg-mute-2")} />
+          <span className="truncate">{state}</span>
+        </p>
+      </div>
+      <div className="flex shrink-0 items-center gap-2">
+        {server.powers.some((power) => FROM_HERE.includes(power)) && (
+          <Button variant="secondary" icon={ShieldCheck} className="h-9 px-4 text-xs" onClick={onManage}>
+            Manage
+          </Button>
+        )}
+        <Button icon={Play} className="h-9 px-4 text-xs" disabled={!running} onClick={() => {
+            requestFriendsView({ join: { code: host, serverId } });
+            navigate("friends");
+          }}>
+          Join
+        </Button>
+      </div>
+    </article>
   );
 }
 

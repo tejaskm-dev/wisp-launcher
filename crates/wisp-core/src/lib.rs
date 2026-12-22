@@ -34,6 +34,7 @@ pub mod settings;
 pub mod skin_depth;
 pub mod skin_tidy;
 pub mod skin_server;
+pub mod steady;
 pub mod skins;
 pub mod social;
 pub mod snapshots;

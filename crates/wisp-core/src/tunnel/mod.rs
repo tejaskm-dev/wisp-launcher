@@ -51,6 +51,8 @@ pub enum TunnelError {
     Setup(String),
     #[error("couldn't reach their computer: neither router let the connection through")]
     Unreachable,
+    #[error("something answered there, but it isn't their Wisp")]
+    NotTheirs,
     #[error("their Wisp didn't let this computer in")]
     Refused,
     #[error("the link dropped: {0}")]
@@ -363,9 +365,16 @@ pub struct Endpoint {
     mapping: Option<upnp::Mapping>,
     reach: Reach,
     provider: Arc<CryptoProvider>,
+    /// How each of the host's doors went, in words, for the connection log.
+    knocks: std::sync::Mutex<Vec<String>>,
 }
 
 impl Endpoint {
+    /// How knocking on the host's doors went, one line per door that didn't open.
+    pub fn knocks(&self) -> Vec<String> {
+        self.knocks.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+    }
+
     /// Opens a socket, finds the ways it can be reached, and listens on it.
     pub async fn open(options: OpenOptions) -> Result<Self, TunnelError> {
         Self::open_with(options, Keys::new()?).await
@@ -413,7 +422,7 @@ impl Endpoint {
         let endpoint = quinn::Endpoint::new(quinn::EndpointConfig::default(), Some(server_config), socket, Arc::new(quinn::TokioRuntime))?;
         let mut seen = HashSet::new();
         candidates.retain(|candidate| seen.insert(*candidate));
-        Ok(Self { endpoint, punch, keys, candidates, mapping, reach, provider })
+        Ok(Self { endpoint, punch, keys, candidates, mapping, reach, provider, knocks: std::sync::Mutex::default() })
     }
 
     /// What the other side needs to reach this one.
@@ -595,11 +604,15 @@ impl Endpoint {
                 let started = std::time::Instant::now();
                 // Reaching it and the TLS handshake check it's the Wisp described; its answer to
                 // the hello says it let this side in.
-                let (dialer, stream) = door::Dialer::knock(&address, tls).await?;
+                let mut went = String::new();
+                let (dialer, stream) = match door::Dialer::knock(&address, tls, &mut went).await {
+                    Ok(open) => open,
+                    Err(error) => return Err((error, format!("{address}: {went}."))),
+                };
                 match tokio::time::timeout(Duration::from_secs(8), hello_over(stream)).await {
                     // Three round trips: the connection, TLS, the hello.
                     Ok(Ok(())) => Ok(Link { way: Way::Door(Arc::new(Doorway { dialer, rtt: started.elapsed() / 3, done: tokio::sync::watch::Sender::new(false) })) }),
-                    _ => Err(TunnelError::Refused),
+                    _ => Err((TunnelError::Refused, format!("{address}: their Wisp is there, but it said no."))),
                 }
             });
         }
@@ -610,8 +623,13 @@ impl Endpoint {
                     attempts.abort_all();
                     return Ok(link);
                 }
-                Ok(Err(TunnelError::Refused)) => failure = TunnelError::Refused,
-                _ => {}
+                Ok(Err((error, went))) => {
+                    self.knocks.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push(went);
+                    if matches!(error, TunnelError::Refused) {
+                        failure = error;
+                    }
+                }
+                Err(_) => {}
             }
         }
         Err(failure)
@@ -1129,7 +1147,7 @@ pub async fn ask_door(address: &str, keys: &Keys, ask: &Ask) -> Result<(Link, St
     let seen = Arc::new(std::sync::Mutex::new(None));
     let first = Arc::new(keys.first_meeting_tls(&provider, seen.clone())?);
     let started = std::time::Instant::now();
-    let (dialer, mut stream) = tokio::time::timeout(Duration::from_secs(8), door::Dialer::knock(address, first)).await.map_err(|_| TunnelError::Unreachable)??;
+    let (dialer, mut stream) = tokio::time::timeout(Duration::from_secs(14), door::Dialer::knock(address, first, &mut String::new())).await.map_err(|_| TunnelError::Unreachable)?.map_err(|error| if matches!(error, TunnelError::NotTheirs) { TunnelError::Unreachable } else { error })?;
     let fingerprint = seen.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone().ok_or(TunnelError::Unreachable)?;
     let bytes = serde_json::to_vec(ask).map_err(|error| TunnelError::Setup(error.to_string()))?;
     stream.write_all(&[ASK]).await?;

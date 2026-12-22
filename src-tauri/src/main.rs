@@ -14,6 +14,7 @@ mod multiplayer;
 mod notifications;
 mod playit;
 mod protocol;
+mod self_update;
 mod server_chat;
 mod shared_options;
 mod skins;
@@ -1809,6 +1810,7 @@ fn main() {
         .manage(Launches::default())
         .manage(away::Away::default())
         .manage(UpdatesOn(updates))
+        .manage(self_update::Offered::default())
         .manage(SkinServerState::default())
         .manage(connections::Reports::default())
         .manage(Installs::default())
@@ -2071,7 +2073,8 @@ fn main() {
             sync::get_sync_sign_ins,
             sync::sign_in_sync,
             sync::open_sync_folder,
-            tester_updates::install_tester_update,
+            self_update::check_for_update,
+            self_update::install_update,
             tester_updates::get_tester_code,
             tester_updates::join_tester_builds
         ]);

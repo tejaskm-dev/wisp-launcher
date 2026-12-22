@@ -935,7 +935,12 @@ pub async fn delete_hosted_server(id: String, app: AppHandle) -> Result<(), Stri
     let store = store(&app.state::<Paths>());
     let tunnels: Vec<String> = store.get(&id).map(|server| server.tunnel.into_iter().chain(server.voice.and_then(|voice| voice.tunnel)).collect()).unwrap_or_default();
     let dir = store.dir_of(&id).ok_or(GONE)?;
+    let deleted = store.get(&id);
     blocking(move || crate::library::move_to_trash(&dir)).await?;
+    if let Some(server) = deleted {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move { moderation::gone(&app, &server).await });
+    }
     // Its playit tunnels go too (the game's and voice chat's), so the account has room for
     // another server's.
     for tunnel in tunnels {
@@ -2675,6 +2680,8 @@ fn doors_of(app: &AppHandle, server: &HostedServer) -> Vec<String> {
         doors.push(mapping.external().to_string());
     }
     if let Some(address) = server.address.as_deref().map(str::trim).filter(|address| !address.is_empty()) {
+        // With its port first: a friend whose DNS won't say which port it uses still gets in.
+        doors.extend(wisp_core::servers::with_port(address));
         doors.push(address.to_string());
     }
     let mut seen = HashSet::new();
@@ -2781,6 +2788,9 @@ async fn open_link_to(app: &AppHandle, server: &HostedServer, offer: &Offer, pla
         });
     }
     let mut answer = endpoint.offer();
+    if let Some(address) = server.address.as_deref().and_then(|address| wisp_core::servers::ServerAddress::parse(address).ok()) {
+        let _ = tokio::time::timeout(Duration::from_secs(3), wisp_core::servers::resolve(&address)).await;
+    }
     answer.doors = doors_of(app, server);
     Ok(answer)
 }
@@ -3041,6 +3051,9 @@ async fn join(app: &AppHandle, code: &str, server_id: &str, progress: &(dyn Fn(&
     let link = match endpoint.link_to(&host).await {
         Ok(link) => link,
         Err(error) => {
+            for knock in endpoint.knocks() {
+                netlog(app, None, Level::Warn, "door", &knock);
+            }
             netlog(app, None, Level::Problem, "link", &format!("Couldn't connect after {} ms: {error}", started.elapsed().as_millis()));
             connections::why(Why::Unreachable { has_address: host.doors.iter().any(|door| !is_private_door(door)) });
             endpoint.close().await;
@@ -3548,6 +3561,9 @@ async fn join_by_signal(app: &AppHandle, host: &JoinedHost, server: &wisp_core::
     let link = match endpoint.link_to(&offer).await {
         Ok(link) => link,
         Err(error) => {
+            for knock in endpoint.knocks() {
+                netlog(app, None, Level::Warn, "door", &knock);
+            }
             netlog(app, None, Level::Problem, "link", &format!("Couldn't connect after {} ms: {error}", started.elapsed().as_millis()));
             connections::why(Why::Unreachable { has_address: offer.doors.iter().any(|door| !is_private_door(door)) });
             endpoint.close().await;

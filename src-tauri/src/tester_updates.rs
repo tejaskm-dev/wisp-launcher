@@ -10,12 +10,11 @@
 //! show it so their owner can invite someone. Pasted into any other copy of Wisp that updates
 //! itself, the code brings the newest tester build down in that copy's place.
 
-use serde::Serialize;
 use tauri::ipc::Channel;
-use tauri::{AppHandle, Manager, State, Url};
-use tauri_plugin_updater::{Update, UpdaterExt};
+use tauri::{AppHandle, Manager, Url};
 
-use crate::{Network, UpdatesOn};
+use crate::UpdatesOn;
+use crate::self_update::{self, Progress};
 
 /// The tester code built into tester builds (nothing in any other build).
 const CODE: Option<&str> = option_env!("WISP_TESTER_CODE");
@@ -28,8 +27,6 @@ const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 const MAGIC: &[u8] = b"WTU1";
 const NONCE_LEN: usize = 12;
 const TAG_LEN: usize = 16;
-/// How far a download gets between progress reports.
-const REPORT_EVERY: u64 = 256 * 1024;
 
 type Code = [u8; CODE_LEN];
 
@@ -108,7 +105,7 @@ pub fn newer(current: (u64, u64, u64, &str), offered: (u64, u64, u64, &str)) -> 
 }
 
 /// Unlocks a locked update, in place: `WTU1`, a 12-byte nonce, then AES-256-GCM ciphertext and tag.
-fn open(key: &[u8; 32], mut locked: Vec<u8>) -> Result<Vec<u8>, String> {
+pub fn open(key: &[u8; 32], mut locked: Vec<u8>) -> Result<Vec<u8>, String> {
     use aws_lc_rs::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
     let broken = || "The update didn't arrive whole. Try again in a moment.".to_string();
     let start = MAGIC.len() + NONCE_LEN;
@@ -126,42 +123,9 @@ fn open(key: &[u8; 32], mut locked: Vec<u8>) -> Result<Vec<u8>, String> {
     Ok(locked)
 }
 
-/// How far the download has got, for a progress bar.
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Progress {
-    done: u64,
-    total: Option<u64>,
-}
-
-/// Downloads a locked tester build, unlocks it and installs it. On Windows the installer takes over
-/// from here and starts Wisp again; elsewhere the caller restarts Wisp.
-async fn install(update: Update, key: [u8; 32], network: &Network, on_progress: &Channel<Progress>) -> Result<(), String> {
-    let mut response = network
-        .downloads
-        .get(update.download_url.as_str())
-        .send()
-        .await
-        .and_then(|response| response.error_for_status())
-        .map_err(|error| format!("Couldn't download the update: {error}"))?;
-    let total = response.content_length();
-    let mut locked = Vec::with_capacity(usize::try_from(total.unwrap_or(0)).unwrap_or(0));
-    let mut reported = 0;
-    while let Some(chunk) = response.chunk().await.map_err(|error| format!("The download stopped: {error}"))? {
-        locked.extend_from_slice(&chunk);
-        let done = locked.len() as u64;
-        if done - reported >= REPORT_EVERY || Some(done) == total {
-            reported = done;
-            let _ = on_progress.send(Progress { done, total });
-        }
-    }
-    tauri::async_runtime::spawn_blocking(move || {
-        let bundle = open(&key, locked)?;
-        // The updater checks the bundle against the update's signature before installing it.
-        update.install(bundle).map_err(|error| error.to_string())
-    })
-    .await
-    .map_err(|error| error.to_string())?
+/// The key this build's own updates are locked with (None: they aren't locked).
+pub fn own_key() -> Result<Option<[u8; 32]>, String> {
+    code().map(|code| key_for(&code)).transpose()
 }
 
 /// This build's tester code, to invite someone with. None outside tester builds.
@@ -170,24 +134,10 @@ pub fn get_tester_code() -> Option<String> {
     code().map(|code| format_code(&code))
 }
 
-/// Downloads the tester build the feed offers, unlocks it and installs it.
-#[tauri::command]
-pub async fn install_tester_update(app: AppHandle, network: State<'_, Network>, on_progress: Channel<Progress>) -> Result<(), String> {
-    let code = code().filter(|_| app.state::<UpdatesOn>().0).ok_or("This build doesn't take tester updates.")?;
-    let update = app
-        .updater()
-        .map_err(|error| error.to_string())?
-        .check()
-        .await
-        .map_err(|error| error.to_string())?
-        .ok_or("There's no newer tester build right now.")?;
-    install(update, key_for(&code)?, &network, &on_progress).await
-}
-
 /// Switches this copy of Wisp to tester builds: checks the code against the tester feed, then
 /// brings down the newest tester build, unlocked with the code, in this one's place.
 #[tauri::command]
-pub async fn join_tester_builds(app: AppHandle, network: State<'_, Network>, code: String, on_progress: Channel<Progress>) -> Result<(), String> {
+pub async fn join_tester_builds(app: AppHandle, code: String, on_progress: Channel<Progress>) -> Result<(), String> {
     if on() {
         return Err("This is a tester build already.".into());
     }
@@ -198,8 +148,7 @@ pub async fn join_tester_builds(app: AppHandle, network: State<'_, Network>, cod
         .then(|| tester_feed(&app))
         .flatten()
         .ok_or("This copy of Wisp doesn't update itself, so it can't switch to tester builds.")?;
-    let update = app
-        .updater_builder()
+    let update = self_update::updater(&app)
         .endpoints(vec![feed])
         .and_then(|builder| {
             // Whichever version this copy is, the tester build takes its place.
@@ -214,7 +163,7 @@ pub async fn join_tester_builds(app: AppHandle, network: State<'_, Network>, cod
     if published.is_none() || published != check_for(&code).as_deref() {
         return Err("That tester code doesn't work any more. Ask for the current one.".into());
     }
-    install(update, key_for(&code)?, &network, &on_progress).await
+    self_update::install(update, Some(key_for(&code)?), on_progress).await
 }
 
 /// tester.json, beside the public feed this build updates from.
