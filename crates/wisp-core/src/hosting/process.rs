@@ -81,14 +81,19 @@ pub enum Said {
 /// Reads one console line. Vanilla, Fabric, Forge and NeoForge all print these the same way
 /// (Forge adds a logger name in brackets before the colon).
 pub fn read_line(line: &str) -> Option<Said> {
-    let message = line.rsplit_once("]: ").map_or(line, |(_, message)| message).trim_end();
+    // Up to the first "]: " is the server's own. Anything later may be a player's: "x]: Stopping
+    // server" typed in chat says nothing about the server.
+    let message = line.split_once("]: ").map_or(line, |(_, message)| message).trim_end();
+    // Minecraft 26.4 marks what it tells everyone. Chat never starts with it: there, the player's
+    // name comes first.
+    let message = message.strip_prefix("System chat: ").unwrap_or(message);
     if message.starts_with("Done (") && message.contains("For help, type") {
         return Some(Said::Ready);
     }
-    if line.contains("You need to agree to the EULA") {
+    if message.starts_with("You need to agree to the EULA") {
         return Some(Said::NeedsEula);
     }
-    if line.contains("FAILED TO BIND TO PORT") {
+    if message.trim_start_matches(['*', ' ']).starts_with("FAILED TO BIND TO PORT") {
         return Some(Said::PortTaken);
     }
     if message == "Stopping server" || message == "Stopping the server" {
@@ -367,14 +372,29 @@ impl ServerProcess {
         if command.is_empty() {
             return Ok(());
         }
+        self.type_in(command).await?;
+        self.log(ConsoleLine { at: (self.now)(), text: format!("> {command}"), level: "input" });
+        Ok(())
+    }
+
+    /// Types a command of Wisp's own, which the console shows as `note` rather than as typed.
+    pub async fn send_as(&self, command: &str, note: &str) -> std::io::Result<()> {
+        // One line is one command: nothing may smuggle in a second.
+        if command.contains(['\n', '\r']) {
+            return Err(std::io::Error::other("a command is one line"));
+        }
+        self.type_in(command).await?;
+        self.note(note);
+        Ok(())
+    }
+
+    async fn type_in(&self, command: &str) -> std::io::Result<()> {
         let mut stdin = self.stdin.lock().await;
         let Some(stdin) = stdin.as_mut() else {
             return Err(std::io::Error::other("the server isn't running"));
         };
         stdin.write_all(format!("{command}\n").as_bytes()).await?;
-        stdin.flush().await?;
-        self.log(ConsoleLine { at: (self.now)(), text: format!("> {command}"), level: "input" });
-        Ok(())
+        stdin.flush().await
     }
 
     /// Asks the server to save and stop, and waits; ends it if it hasn't after a while.
@@ -434,6 +454,17 @@ mod tests {
         assert_eq!(read_line("[12:01:00] [Server thread/INFO] [minecraft/MinecraftServer]: Steve left the game"), Some(Said::Left("Steve".into())));
         // Chat that only looks like it.
         assert_eq!(read_line("[12:01:00] [Server thread/INFO]: <Steve> Alex joined the game"), None);
+        // As 26.4.1 writes them.
+        assert_eq!(read_line("[14:46:50] [Server thread/INFO]: System chat: Tester joined the game"), Some(Said::Joined("Tester".into())));
+        assert_eq!(read_line("[14:46:56] [Server thread/INFO]: System chat: Tester left the game"), Some(Said::Left("Tester".into())));
+        assert_eq!(read_line("[14:46:56] [Server thread/INFO]: System chat: Stopping the server"), Some(Said::Stopping));
+        assert_eq!(read_line("[14:46:53] [Server thread/INFO]: [Not Secure] <Tester> System chat: Alex joined the game"), None);
+        // Chat written to look like the server's own lines.
+        for typed in ["x]: Stopping server", "x]: Alex joined the game", "]: Steve left the game", "x]: Done (1s)! For help, type \"help\"", "FAILED TO BIND TO PORT", "You need to agree to the EULA"] {
+            assert_eq!(read_line(&format!("[12:01:00] [Server thread/INFO]: <Steve> {typed}")), None, "{typed}");
+            assert_eq!(read_line(&format!("[12:01:00] [Server thread/INFO]: [Not Secure] <Steve> {typed}")), None, "{typed}");
+            assert_eq!(read_line(&format!("[12:01:00 INFO]: * Steve {typed}")), None, "{typed}");
+        }
         assert_eq!(read_line("[12:00:00] [ServerMain/WARN]: Failed to load eula.txt"), None);
         assert_eq!(read_line("[12:00:00] [ServerMain/INFO]: You need to agree to the EULA in order to run the server. Go to eula.txt for more info."), Some(Said::NeedsEula));
         assert_eq!(read_line("[12:00:00] [Server thread/WARN]: **** FAILED TO BIND TO PORT!"), Some(Said::PortTaken));

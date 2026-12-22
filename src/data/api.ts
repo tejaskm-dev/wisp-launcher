@@ -38,6 +38,11 @@ import type {
   ProjectVersion,
   PublicServer,
   RestorePoint,
+  RolePower,
+  RolesChanged,
+  ModAction,
+  ModeratedServer,
+  ModView,
   SavedServer,
   Screenshot,
   SearchQuery,
@@ -92,9 +97,13 @@ import type {
   ServerSoftware,
   HostingChange,
   JoinProgress,
+  JoinReportView,
+  NetEntry,
+  ReceivedReport,
   NewHostedServer,
   PlayerList,
   ServerChanges,
+  ServerChatSummary,
   ServerPlayers,
 } from "./types";
 
@@ -322,21 +331,46 @@ export const declineServerInvite = (from: string, serverId: string) =>
 export const getChat = (conversation: Conversation) => social<ChatMessage[]>("get_chat", { conversation }, (p) => p.chat(conversation));
 /** Sends a message: it comes back at once as sending, and its ticks move as it goes. */
 export const sendChat = (conversation: Conversation, text: string, replyTo: string | null = null) => social<ChatMessage[]>("send_chat", { conversation, text, replyTo }, (p) => p.send(conversation, text, replyTo));
-export const retryChat = (conversation: Conversation, id: string) => social<ChatMessage[]>("retry_chat", { conversation, id }, (p) => p.chat(conversation));
+export const retryChat = (conversation: Conversation, id: string) => social<ChatMessage[]>("retry_chat", { conversation, id }, (p) => p.retry(conversation, id));
 /** Takes one of your messages out of the conversation here. */
 export const deleteChatMessage = (conversation: Conversation, id: string) => social<ChatMessage[]>("delete_chat_message", { conversation, id }, (p) => p.deleteMessage(conversation, id));
 /** Says you're writing (Wisp sends it at most every few seconds). */
 export const sendTyping = (conversation: Conversation) => social<void>("send_typing", { conversation }, () => undefined);
 /** The conversation on screen (null when you look elsewhere): its messages are read as they come. */
-export const setOpenConversation = (conversation: Conversation | null) => social<void>("set_open_conversation", { conversation }, () => undefined);
+export const setOpenConversation = (conversation: Conversation | null) => social<void>("set_open_conversation", { conversation }, (p) => p.open(conversation));
+
+// Servers' chat (src-tauri/src/server_chat.rs). The chat commands above take `server:` conversations too.
+/** The servers you're in, each with its chat. Works with Friends off. */
+export const getServerChats = () => social<ServerChatSummary[]>("get_server_chats", undefined, (p) => p.serverChats());
+export const setServerChatMuted = (conversation: Conversation, muted: boolean) => social<ServerChatSummary[]>("set_server_chat_muted", { conversation, muted }, (p) => p.muteServerChat(conversation, muted));
+/** Takes a friend's or another server off the list, and deletes its chat kept here. */
+export const forgetServerChat = (conversation: Conversation) => social<ServerChatSummary[]>("forget_server_chat", { conversation }, (p) => p.forgetServerChat(conversation));
+/** Whether friends on a server you host can follow its chat from their Wisp. */
+export const setServerChatShared = (serverId: string, shared: boolean) => social<ServerChatSummary[]>("set_server_chat_shared", { serverId, shared }, (p) => p.shareServerChat(serverId, shared));
+/** Whether a player may write on a server you host from their Wisp. */
+export const setServerChatSilenced = (serverId: string, name: string, silenced: boolean) => social<ServerChatSummary[]>("set_server_chat_silenced", { serverId, name, silenced }, (p) => p.silenceOnServer(serverId, name, silenced));
+
 /** Joins a friend's server: matches their instance, connects, and starts the game. Resolves with the instance playing it. */
 export const joinFriendServer = (code: string, serverId: string) => social<string>("join_friend_server", { code, serverId }, () => Promise.reject(new Error("Joining needs the desktop app.")));
 /** The last steps of joins, for "Copy details" when one fails. */
 export const getJoinLog = () => call<string[]>("get_join_log", undefined, () => Promise.resolve([]));
 
+/** The made-up friends' own events, where the desktop app's come from Rust. */
+function previewEvents(listen: (preview: FriendsPreview) => () => void): () => void {
+  const stop = friendsPreview(listen).catch(() => () => {});
+  return () => void stop.then((unlisten) => unlisten());
+}
+
+/** Calls `handler` when the servers you're in change: one comes up, who's on, a new line. */
+export function onServerChats(handler: () => void): () => void {
+  if (!isDesktop) return previewEvents((p) => p.onServerChats(handler));
+  const stop = listen<null>("server-chats", () => handler());
+  return () => void stop.then((unlisten) => unlisten());
+}
+
 /** Calls `handler` with each chat message's conversation as it arrives (or a receipt moves its ticks). */
 export function onChat(handler: (conversation: Conversation) => void): () => void {
-  if (!isDesktop) return () => {};
+  if (!isDesktop) return previewEvents((p) => p.onChat(handler));
   const stop = listen<Conversation>("chat", (event) => handler(event.payload));
   return () => void stop.then((unlisten) => unlisten());
 }
@@ -366,6 +400,24 @@ export function onNotification(handler: (event: NotificationEvent) => void): () 
   return () => void stop.then((unlisten) => unlisten());
 }
 
+// ── The connection log (src-tauri/src/connections.rs) ──
+
+/** A hosted server's connection log (its ways in, who asked to join, reports), or with null, this player's joins. Oldest first. */
+export const getConnectionLog = (serverId: string | null) => call<NetEntry[]>("get_connection_log", { serverId }, (p) => p.connectionLog(serverId));
+/** Reports players sent about one of your servers, oldest first. */
+export const getReceivedReports = (serverId: string) => call<ReceivedReport[]>("get_received_reports", { serverId }, (p) => p.receivedReports());
+/** A failed join's report, with who it can go to. */
+export const getJoinReport = (id: string) => call<JoinReportView>("get_join_report", { id }, (p) => p.joinReport(id));
+/** Sends a failed join's report to whoever runs the server. Resolves with who got it. */
+export const sendJoinReport = (id: string) => call<string>("send_join_report", { id }, () => new Promise((resolve) => setTimeout(() => resolve("Tejas"), 600)));
+
+/** Calls `handler` with each new connection log entry. */
+export function onConnectionEntry(handler: (entry: NetEntry) => void): () => void {
+  if (!isDesktop) return () => {};
+  const stop = listen<NetEntry>("connections", (event) => handler(event.payload));
+  return () => void stop.then((unlisten) => unlisten());
+}
+
 /** Calls `handler` as joining a friend's server goes along. */
 export function onJoinProgress(handler: (progress: JoinProgress) => void): () => void {
   if (!isDesktop) return () => {};
@@ -392,6 +444,21 @@ export const getServerProperties = (id: string) => call<[string, string][]>("get
 export const setServerProperties = (id: string, values: [string, string][]) => call<[string, string][]>("set_server_properties", { id, values }, hostingNeedsDesktop);
 export const getServerPlayers = (id: string) => call<ServerPlayers>("get_server_players", { id }, (p) => p.serverPlayers());
 export const setServerPlayer = (id: string, list: PlayerList, name: string, add: boolean) => call<ServerPlayers>("set_server_player", { id, list, name, add }, hostingNeedsDesktop);
+/** Gives a player a role, changes theirs, or takes it away (role null). */
+export const setServerMember = (id: string, name: string, role: string | null, friend: string | null = null) =>
+  call<RolesChanged>("set_server_member", { id, name, role, friend }, (p) => p.setServerMember(id, name, role, friend));
+/** Sets the server's roles (a new one has no id yet). */
+export const setServerRoles = (id: string, rolesSent: { id?: string; name: string; powers: RolePower[] }[]) =>
+  call<RolesChanged>("set_server_roles", { id, rolesSent }, (p) => p.setServerRoles(id, rolesSent));
+/** Friends' servers we have a role on. */
+export const getModeratedServers = () => call<ModeratedServer[]>("get_moderated_servers", undefined, (p) => p.moderatedServers());
+/** Asks a friend's Wisp to do something on their server (or, with "look", how it is). */
+export const moderateServer = (host: string, serverId: string, action: ModAction) => call<ModView>("moderate_server", { host, serverId, action }, (p) => p.moderateServer(action));
+/** Sets Simple Voice Chat up: its port, a playit address for it, its settings. */
+export const setUpVoiceChat = (id: string) => call<HostedView>("set_up_voice_chat", { id }, (p) => p.setUpVoiceChat(id));
+/** "Not now": Wisp doesn't ask about voice chat on this server again. */
+export const dismissVoiceChat = (id: string) => call<HostedView>("dismiss_voice_chat", { id }, (p) => p.dismissVoiceChat(id));
+export const removeVoiceChat = (id: string) => call<HostedView>("remove_voice_chat", { id }, hostingNeedsDesktop);
 export const setServerWorld = (id: string, source: { instanceId: string; folder: string }) => call<HostedView>("set_server_world", { id, source }, hostingNeedsDesktop);
 export const getServerBackups = (id: string) => call<RestorePoint[]>("get_server_backups", { id }, () => Promise.resolve([]));
 export const backUpServer = (id: string) => call<RestorePoint>("back_up_server", { id }, hostingNeedsDesktop);
@@ -414,7 +481,7 @@ export const joinServerAddress = (address: string, allowHostFiles = false) => ca
 /** Adds plugin or mod files (and data packs) to a server: the ones given, or picked now. */
 export const addServerFiles = (id: string, files: string[] | null = null) => call<string[]>("add_server_files", { id, files }, hostingNeedsDesktop);
 /** Makes a server from a modpack file (it becomes the server's instance on its first start). */
-export const createServerFromModpack = (request: { path: string; name: string; properties: [string, string][]; eula: boolean }) =>
+export const createServerFromModpack = (request: { path: string; name: string; properties: [string, string][]; eula: boolean; public?: boolean }) =>
   call<HostedView>("create_server_from_modpack", { request }, hostingNeedsDesktop);
 export const putBackServerMod = (id: string, file: string) => call<HostedView>("put_back_server_mod", { id, file }, hostingNeedsDesktop);
 /** Picks a picture for the server's icon in the game's list; resolves false when cancelled. */

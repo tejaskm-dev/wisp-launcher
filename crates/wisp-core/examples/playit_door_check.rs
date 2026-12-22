@@ -81,7 +81,9 @@ async fn main() {
     };
 
     let started = Instant::now();
-    let agent = wisp_core::playit::Agent::start(&secret).await.expect("playit's agent");
+    // What the agent says (connected, dropped, tunnels off) goes to the terminal.
+    let notes: wisp_core::playit::Notes = std::sync::Arc::new(|note| eprintln!("playit: {note:?}"));
+    let agent = wisp_core::playit::Agent::start(&secret, notes).await.expect("playit's agent");
     println!("agent:  up after {} ms", started.elapsed().as_millis());
     tokio::time::sleep(Duration::from_secs(4)).await;
 

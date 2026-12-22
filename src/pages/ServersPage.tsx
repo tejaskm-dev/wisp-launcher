@@ -1,3 +1,4 @@
+import { ModerateSection } from "../components/hosting/ModerateSection";
 import { Check, Compass, Copy, KeyRound, MoreHorizontal, Play, Plus, RefreshCw, Server, ServerCog, Square, Trash2, Users } from "lucide-react";
 import { m } from "motion/react";
 import { useEffect, useRef, useState } from "react";
@@ -24,6 +25,7 @@ import type { JoinProgress, ServerSummary } from "../data/types";
 import { timeAgo } from "../lib/format";
 import { fadeUp } from "../lib/motion";
 import { useApp } from "../state/AppContext";
+import { latestJoinProblem, showJoinProblem } from "../state/joinProblems";
 
 /** Opens Discover on its Servers tab. */
 export function useOpenServerDiscovery() {
@@ -141,6 +143,7 @@ function HostedSection() {
   if (servers === null) return <Skeleton className="h-[132px] rounded-[22px]" />;
   if (servers.length === 0) {
     return (
+      <>
       <m.section variants={fadeUp} className="wisp-surface relative flex flex-wrap items-center gap-5 overflow-hidden rounded-[24px] p-6">
         <div className="pointer-events-none absolute -right-12 -top-16 size-64 rounded-full bg-[radial-gradient(circle,rgba(244,238,228,0.08),transparent_65%)]" />
         <Ghost size={48} floating className="drop-shadow-[0_0_14px_rgba(244,238,228,0.25)]" />
@@ -152,6 +155,8 @@ function HostedSection() {
           Host a server
         </Button>
       </m.section>
+      <ModerateSection />
+      </>
     );
   }
   return (
@@ -171,6 +176,7 @@ function HostedSection() {
           </li>
         ))}
       </ul>
+      <ModerateSection />
       <h2 className="mt-3 text-[11px] font-bold uppercase tracking-[0.13em] text-mute-2">Servers to join</h2>
     </m.section>
   );
@@ -209,7 +215,20 @@ function SavedServerRow({ server, status, onJoinWith }: { server: ServerSummary;
         play(instanceId, null, server.address);
       } else if (result.kind === "needs-consent") setConsent(result);
     } catch (failure: unknown) {
-      notify({ tone: "info", title: `Couldn't join ${server.name}`, body: failure instanceof Error ? failure.message : String(failure) });
+      notify({
+        tone: "info",
+        title: `Couldn't join ${server.name}`,
+        body: failure instanceof Error ? failure.message : String(failure),
+        // Its report comes with the failure; read when pressed, by then it's in.
+        action: {
+          label: "What went wrong",
+          run: () => {
+            const report = latestJoinProblem(server.address);
+            if (report) showJoinProblem(report);
+          },
+        },
+        lifetimeMs: 12_000,
+      });
     } finally {
       setJoining(null);
     }

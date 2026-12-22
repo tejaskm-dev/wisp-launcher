@@ -3,6 +3,7 @@
 
 mod app_icon;
 mod away;
+mod connections;
 mod fixes;
 mod hosting;
 mod imports;
@@ -12,6 +13,7 @@ mod multiplayer;
 mod notifications;
 mod playit;
 mod protocol;
+mod server_chat;
 mod shared_options;
 mod skins;
 mod social;
@@ -548,7 +550,10 @@ async fn launch_instance(
             let joined = skins_state.2.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(&id).cloned();
             match joined {
                 Some(host) => Some(host),
-                None => skins_state.0.get_or_init(|| start_skin_server(paths.data.clone(), skins_state.1.clone(), skins_state.3.clone())).await.clone(),
+                None => {
+                    let names = known_names(&app);
+                    skins_state.0.get_or_init(|| start_skin_server(paths.data.clone(), skins_state.1.clone(), skins_state.3.clone(), names)).await.clone()
+                }
             }
         }
         _ => None,
@@ -812,6 +817,8 @@ async fn play(
             let (app, id) = (app.clone(), id.clone());
             prepared.on_connect(std::sync::Arc::new(move |address| hosting::bring_skin(&app, &id, address)));
         }
+        // What players say on the servers it joins shows in Friends too.
+        prepared.on_line(server_chat::listen_to_game(&app, &id, &options.account.name));
         if let Some(launches) = app.try_state::<Launches>()
             && let Some(slot) = launches
                 .0
@@ -887,6 +894,7 @@ async fn play(
         // A load that failed counts as a crash, whatever Java's exit code said.
         break Ok(Some((launch::Exit { crashed: true, ..exit }, Some(help))));
     };
+    server_chat::game_over(&app, &id);
     // Back from wherever it went while the game ran (harmless if the game never started). A window
     // that closed for the game opens again; one opened from the tray meanwhile is just brought up.
     if app.state::<away::Away>().is_away() {
@@ -1563,7 +1571,28 @@ struct SkinServerState(
     SyncMutex<HashMap<String, wisp_core::skin_server::SkinServer>>,
     /// Other Wisp hosts' skin keys the game trusts (learned from their servers' list answers).
     wisp_core::skin_server::Trusted,
+    /// How players' names are really written (see `known_names`).
+    std::sync::OnceLock<wisp_core::skin_server::KnownNames>,
 );
+
+/// How players' names are really written, as far as this Wisp has seen (read from
+/// skins/known-names.json the first time). Servers hosted here look names up in lower case, and
+/// the skin server answers with these, so an operator or whitelist entry names the right player.
+pub(crate) fn known_names(app: &AppHandle) -> wisp_core::skin_server::KnownNames {
+    let state = app.state::<SkinServerState>();
+    state
+        .4
+        .get_or_init(|| {
+            let path = app.state::<Paths>().data.join("skins").join("known-names.json");
+            std::sync::Arc::new(std::sync::RwLock::new(wisp_core::skin_server::Names::load(path)))
+        })
+        .clone()
+}
+
+/// Learns how a player writes their name (see `known_names`).
+pub(crate) fn learn_name(app: &AppHandle, name: &str) {
+    known_names(app).write().unwrap_or_else(|poisoned| poisoned.into_inner()).learn(name);
+}
 
 /// The seed tester builds make their shared skin key from (a build secret; see
 /// scripts/tester-updates.mjs). WISP_SKIN_SEED in the environment stands in, for trying it out.
@@ -1634,13 +1663,14 @@ fn worn_skin(data: &Path) -> Option<wisp_core::skin_server::Skin> {
 async fn skin_server(app: &AppHandle) -> Option<wisp_core::skin_server::SkinServer> {
     let state = app.state::<SkinServerState>();
     let data = app.state::<Paths>().data.clone();
-    state.0.get_or_init(|| start_skin_server(data, state.1.clone(), state.3.clone())).await.clone()
+    let names = known_names(app);
+    state.0.get_or_init(|| start_skin_server(data, state.1.clone(), state.3.clone(), names)).await.clone()
 }
 
 /// Starts the skin server: it answers for the account playing, wearing the skin worn in Wisp, and
 /// for friends playing on a server hosted here. Anyone else asked for by name is an offline
 /// player (a server looks names up to put them on its whitelist).
-async fn start_skin_server(data: PathBuf, guests: wisp_core::skin_server::Guests, trusted: wisp_core::skin_server::Trusted) -> Option<wisp_core::skin_server::SkinServer> {
+async fn start_skin_server(data: PathBuf, guests: wisp_core::skin_server::Guests, trusted: wisp_core::skin_server::Trusted, names: wisp_core::skin_server::KnownNames) -> Option<wisp_core::skin_server::SkinServer> {
     use wisp_core::skin_server::{self, Player, Who};
     // Tester builds sign with the key they all share (so every tester's game trusts every
     // tester's server); others with this computer's own.
@@ -1681,13 +1711,14 @@ async fn start_skin_server(data: PathBuf, guests: wisp_core::skin_server::Guests
             return found;
         }
         // Anyone else asked for by name is an offline player (a server looks names up for its
-        // whitelist). Not someone logging in: the skin server waits a moment for their skin.
+        // whitelist), named as the skin server's names book writes it. Not someone logging in:
+        // the skin server waits a moment for their skin.
         match who {
             Who::Name(name) if wisp_core::accounts::valid_username(name) => Some(Player { uuid: wisp_core::accounts::offline_uuid(name), name: name.to_string(), skin: None }),
             _ => None,
         }
     });
-    skin_server::start_with(key, lookup, None, Some(trusted), skin_server::HAND_IN_WAIT).await.ok()
+    skin_server::start_named(key, lookup, None, Some(trusted), Some(names), skin_server::HAND_IN_WAIT).await.ok()
 }
 
 /// Whether this build can update itself (see `main`).
@@ -1776,6 +1807,7 @@ fn main() {
         .manage(away::Away::default())
         .manage(UpdatesOn(updates))
         .manage(SkinServerState::default())
+        .manage(connections::Reports::default())
         .manage(Installs::default())
         .manage(multiplayer::StatusCache::default())
         .manage(sync::SyncHub::default())
@@ -1789,6 +1821,7 @@ fn main() {
             ))));
             app.manage(social::Social::new(data.join("social")));
             app.manage(notifications::Notifications::new(data.clone()));
+            app.manage(server_chat::ServerChatState::new(data.join("social")));
             app.manage(Paths {
                 data,
                 settings: settings_path,
@@ -1797,6 +1830,7 @@ fn main() {
             playit::manage(app);
             hosting::start_with_wisp(app.handle());
             social::start_if_enabled(app.handle());
+            server_chat::start(app.handle());
             sync::start(app.handle());
             Ok(())
         })
@@ -1939,6 +1973,11 @@ fn main() {
             social::set_friend_nickname,
             social::set_friend_favorite,
             social::set_friend_muted,
+            server_chat::get_server_chats,
+            server_chat::set_server_chat_muted,
+            server_chat::forget_server_chat,
+            server_chat::set_server_chat_shared,
+            server_chat::set_server_chat_silenced,
             notifications::get_notifications,
             notifications::mark_notification_read,
             notifications::mark_all_notifications_read,
@@ -1947,6 +1986,10 @@ fn main() {
             notifications::test_desktop_notification,
             hosting::get_hosted_servers,
             hosting::get_join_log,
+            connections::get_connection_log,
+            connections::get_join_report,
+            connections::send_join_report,
+            connections::get_received_reports,
             hosting::set_server_platform,
             hosting::put_back_server_mod,
             hosting::set_up_server_address,
@@ -1969,6 +2012,13 @@ fn main() {
             playit::link_playit,
             playit::unlink_playit,
             hosting::get_hosted_server,
+            hosting::roles::set_server_member,
+            hosting::roles::set_server_roles,
+            hosting::moderation::get_moderated_servers,
+            hosting::moderation::moderate_server,
+            hosting::voice::set_up_voice_chat,
+            hosting::voice::dismiss_voice_chat,
+            hosting::voice::remove_voice_chat,
             hosting::create_hosted_server,
             hosting::update_hosted_server,
             hosting::delete_hosted_server,

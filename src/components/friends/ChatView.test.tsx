@@ -44,7 +44,7 @@ async function setup({ closed = null, unreadAtOpen = 0 }: { closed?: string | nu
     />,
   );
   await screen.findByText("bring wood");
-  return { user: userEvent.setup(), juniper, box: screen.getByRole("textbox", { name: "Message" }) as HTMLTextAreaElement, ...handlers };
+  return { user: userEvent.setup(), juniper, box: screen.queryByRole("textbox", { name: "Message" }) as HTMLTextAreaElement, ...handlers };
 }
 
 describe("a conversation", () => {
@@ -131,8 +131,91 @@ describe("a conversation", () => {
   });
 
   it("can't be written in when closed, and says why", async () => {
-    const { box } = await setup({ closed: "Turn Friends on to write" });
-    expect(box.disabled).toBe(true);
-    expect(box.placeholder).toBe("Turn Friends on to write");
+    await setup({ closed: "Turn Friends on to write" });
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+    expect(screen.getByText("Turn Friends on to write")).toBeTruthy();
+  });
+});
+
+describe("a server's chat", () => {
+  beforeEach(() => preview.reset(NOW));
+
+  async function open(conversation: keyof typeof preview.SERVERS, first: string, onSilence?: (from: string) => void) {
+    preview.reset(NOW);
+    const key = preview.SERVERS[conversation];
+    const server = (await preview.serverChats()).find((candidate) => candidate.conversation === key)!;
+    const handlers = { onJoinServer: vi.fn(), onJoinParty: vi.fn(), onFailed: vi.fn() };
+    render(
+      <ChatView
+        conversation={server.conversation}
+        me="me"
+        nameOf={(from) => (from === "me" ? "Tess" : from.slice("mc:".length))}
+        faceOf={() => null}
+        group
+        server
+        closed={server.canSend ? null : server.why}
+        notice={server.notice}
+        onSilence={onSilence}
+        header={<h2>{server.name}</h2>}
+        placeholder={`Message ${server.name}`}
+        now={NOW}
+        {...handlers}
+      />,
+    );
+    await screen.findByText(first);
+    return { user: userEvent.setup(), key, ...handlers };
+  }
+
+  it("shows who said what, and what came from Wisp", async () => {
+    await open("mine", "wasn't me");
+    expect(screen.getAllByText("Steve").length).toBeGreaterThan(0);
+    expect(screen.getByText("following along from Wisp, my game's still downloading the mods").closest("li")!.textContent).toContain("from Wisp");
+    expect(screen.getByText("wasn't me").closest("li")!.textContent).not.toContain("from Wisp");
+    // The game's chat has no replies.
+    expect(screen.queryByRole("button", { name: "Reply" })).toBeNull();
+  });
+
+  it("puts what you write in it, one line at a time", async () => {
+    const { user, key } = await open("mine", "wasn't me");
+    const box = screen.getByRole("textbox", { name: "Message" }) as HTMLTextAreaElement;
+    await user.type(box, "on my{Shift>}{Enter}{/Shift}way");
+    expect(box.value).not.toContain("\n");
+    await user.keyboard("{Enter}");
+    await waitFor(async () => expect((await preview.chat(key)).at(-1)).toMatchObject({ from: "me", text: "on my way", viaWisp: true }));
+  });
+
+  it("takes no more than the game does", async () => {
+    const { user } = await open("mine", "wasn't me");
+    const box = screen.getByRole("textbox", { name: "Message" });
+    await user.click(box);
+    await user.paste("x".repeat(257));
+    expect((screen.getByRole("button", { name: "Send" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("says why a message didn't go, and offers to send it again", async () => {
+    await open("junipers", "is the lighthouse lit yet?");
+    expect(screen.getByText(/Juniper's Wisp didn't answer/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Send again" })).toBeTruthy();
+  });
+
+  it("can't be written in on a server Wisp doesn't host, and says so", async () => {
+    await open("playing", "ty!!");
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.getByText(/only the game can write in it/)).toBeTruthy();
+  });
+
+  it("says when the host's Wisp isn't passing the chat on", async () => {
+    await open("silent", "the gate's open till ten");
+    expect(screen.getAllByRole("status").some((line) => line.textContent?.includes("isn't passing this chat on"))).toBe(true);
+  });
+
+  it("lets a host stop someone writing from Wisp, but only on what came from Wisp", async () => {
+    const onSilence = vi.fn();
+    const { user } = await open("mine", "wasn't me", onSilence);
+    const stops = screen.getAllByRole("button", { name: /writing from Wisp/ });
+    expect(stops.length).toBe(1);
+    await user.click(stops[0]);
+    expect(onSilence).toHaveBeenCalledWith("mc:Juniper");
   });
 });

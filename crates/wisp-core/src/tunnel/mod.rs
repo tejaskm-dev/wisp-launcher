@@ -685,6 +685,37 @@ pub struct Ask {
 /// Decides who joining by address gets in (true lets them in, mods, skin and all).
 pub type OnAsk = Arc<dyn Fn(&Ask) -> bool + Send + Sync>;
 
+/// What happened at the server's door, for the connection log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DoorNote {
+    /// A game came in to play (server-list pings aren't told).
+    Game { from: SocketAddr },
+    /// A game's connection ended: after how long, and the error if it broke rather than closed.
+    GameEnded { from: SocketAddr, after: std::time::Duration, broke: Option<String> },
+    /// Nothing answered behind the door: the server isn't listening (starting, stopped, crashed).
+    ServerDown { from: SocketAddr, error: String },
+    /// Another Wisp knocked: one this server already let in (a friend's), or one asking to join
+    /// by the address (let in if the server would take its player).
+    Wisp { from: SocketAddr, known: bool },
+}
+
+pub type OnDoor = Arc<dyn Fn(DoorNote) + Send + Sync>;
+
+/// Told as a friend's game goes through to the server, before its first byte does: whose link it
+/// came over (their certificate's fingerprint), and the address the server sees it come from. So
+/// when the server says who logged in from there, that's who the friend is. Told again (false) once
+/// it's over: the address may be someone else's next.
+pub type OnPlay = Arc<dyn Fn(&str, SocketAddr, bool) + Send + Sync>;
+
+/// Says it's over however it ends.
+struct Playing(OnPlay, String, SocketAddr);
+
+impl Drop for Playing {
+    fn drop(&mut self) {
+        (self.0)(&self.1, self.2, false);
+    }
+}
+
 /// What the host lets friends on the link reach: the server, the list of what its instance holds,
 /// those files, and (in builds where players sign in through Wisp) its skin server.
 #[derive(Default)]
@@ -705,6 +736,20 @@ pub struct Service {
     pub on_player: RwLock<Option<OnPlayer>>,
     /// Joining by address: whether to let someone in. Without one, nobody is.
     pub on_ask: RwLock<Option<OnAsk>>,
+    /// Told what happens at the door.
+    pub on_door: RwLock<Option<OnDoor>>,
+    /// Told as friends' games go through to the server.
+    pub on_play: RwLock<Option<OnPlay>>,
+}
+
+impl Service {
+    /// Tells `on_door`, if anyone listens.
+    pub fn door_note(&self, note: DoorNote) {
+        let told = self.on_door.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+        if let Some(told) = told {
+            told(note);
+        }
+    }
 }
 
 /// An open link between two Wisps.
@@ -752,6 +797,16 @@ impl Link {
     /// Whether this goes through the server's door rather than straight between the two.
     pub fn through_door(&self) -> bool {
         matches!(self.way, Way::Door(_))
+    }
+
+    /// How it goes and how quick it is, in words: "direct, 34 ms" or "through the server's door at
+    /// wap-eating.tun.ply.gg:64063, 80 ms".
+    pub fn describe(&self) -> String {
+        let rtt = self.rtt().as_millis();
+        match &self.way {
+            Way::Direct(_) => format!("direct link, {rtt} ms round trip"),
+            Way::Door(doorway) => format!("through the server's door at {}, {rtt} ms round trip", doorway.dialer.address()),
+        }
     }
 
     /// The round trip, as the link measures it.
@@ -999,6 +1054,14 @@ pub(crate) async fn answer<W: AsyncWrite + Unpin + Send, R: AsyncRead + Unpin + 
                 return Ok(());
             };
             let server = TcpStream::connect(target).await?;
+            let told = service.on_play.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+            let _playing = match (told, server.local_addr()) {
+                (Some(told), Ok(from)) => {
+                    told(peer, from, true);
+                    Some(Playing(told, peer.to_string(), from))
+                }
+                _ => None,
+            };
             pipe(server, send, recv).await;
         }
         MANIFEST => {
@@ -1263,12 +1326,29 @@ mod tests {
         let fetched = dir.join("got/shared.jar");
         assert_eq!(link.fetch(&hash, &fetched).await.unwrap(), 22);
         assert_eq!(std::fs::read(&fetched).unwrap(), b"a mod through the door");
+        let played = Arc::new(std::sync::Mutex::new(Vec::new()));
+        {
+            let played = played.clone();
+            *service.on_play.write().unwrap() = Some(Arc::new(move |peer: &str, from: SocketAddr, open: bool| played.lock().unwrap().push((peer.to_string(), from, open))));
+        }
         let (port, _forwarding) = link.forward().await.unwrap();
         let mut game = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await.unwrap();
         game.write_all(b"hello").await.unwrap();
         let mut answer = [0u8; 5];
         game.read_exact(&mut answer).await.unwrap();
         assert_eq!(&answer, b"olleh");
+        // Whose link the game came over is told while it's connected, and that it's over right after.
+        let whose = friend.offer().fingerprint;
+        assert!(matches!(&played.lock().unwrap()[..], [(peer, _, true)] if peer.eq_ignore_ascii_case(&whose)));
+        drop(game);
+        for _ in 0..100 {
+            if played.lock().unwrap().len() == 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let told = played.lock().unwrap().clone();
+        assert!(told.len() == 2 && !told[1].2 && told[0].1 == told[1].1, "{told:?}");
         let (skins_port, _skins) = link.forward_skins(0).await.unwrap();
         let mut skins = TcpStream::connect((Ipv4Addr::LOCALHOST, skins_port)).await.unwrap();
         skins.write_all(b"skin").await.unwrap();

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getSocial, onChat, onSocialChange } from "../../data/api";
 import type { SocialView } from "../../data/types";
+import { isServerChat } from "../../lib/friends";
 import { useApp } from "../../state/AppContext";
 
 export const failureText = (failure: unknown) => (failure instanceof Error ? failure.message : String(failure));
@@ -34,7 +35,8 @@ export function useSocial() {
     alive.current = true;
     reload();
     const stopSocial = onSocialChange(reload);
-    const stopChat = onChat(reload);
+    // Servers' chat has its own list (useServerChats), and can be busy.
+    const stopChat = onChat((conversation) => !isServerChat(conversation) && reload());
     const timer = window.setInterval(reload, 30_000);
     return () => {
       alive.current = false;

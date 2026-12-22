@@ -22,6 +22,8 @@ import { Sidebar } from "./components/sidebar/Sidebar";
 import { Toasts } from "./components/Toasts";
 import { TopBar } from "./components/TopBar";
 import { UpdatePanel } from "./components/UpdatePanel";
+import { JoinProblemDialog } from "./components/hosting/JoinProblemDialog";
+import { followJoinProblems } from "./state/joinProblems";
 import {
   canAddOfflineAccounts,
   checkLaunch,
@@ -174,6 +176,8 @@ export default function App() {
       setHome((current) => current ?? EMPTY_HOME);
     }
   }, []);
+  // Failed joins' reports, for "What went wrong".
+  useEffect(() => followJoinProblems(), []);
   useEffect(() => {
     void refreshHome();
   }, [refreshHome]);
@@ -1064,6 +1068,7 @@ export default function App() {
             <LaunchPanel />
           </Toasts>
           {/* A new Wisp is announced in its own window, above everything. */}
+          <JoinProblemDialog />
           <UpdatePanel />
           {modern && lookStartup && (
             <LookStartup key={`startup-${lookStartup.id}`} look={lookName as KitLook} quick={lookStartup.quick} onHandOff={startupHandOff} onDone={startupDone} />

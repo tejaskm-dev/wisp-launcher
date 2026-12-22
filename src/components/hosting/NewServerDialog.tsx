@@ -1,7 +1,19 @@
-import { ExternalLink, FileArchive, Globe2, Server, ShieldCheck } from "lucide-react";
-import { useEffect, useMemo, useState, type FormEvent } from "react";
-import { canAddOfflineAccounts, createHostedServer, createServerFromModpack, getServerSoftwareVersions, getVersions, inspectImportFiles, openExternal, pickImportFiles, startHostedServer } from "../../data/api";
-import type { InspectedFile, Loader, ServerSoftware } from "../../data/types";
+import { Blocks, Box, ExternalLink, FileArchive, Globe2, Layers, Puzzle, Server, ShieldCheck, type LucideIcon } from "lucide-react";
+import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import {
+  canAddOfflineAccounts,
+  createHostedServer,
+  createServerFromModpack,
+  getPlayit,
+  getServerSoftwareVersions,
+  getVersions,
+  inspectImportFiles,
+  linkPlayit,
+  openExternal,
+  pickImportFiles,
+  startHostedServer,
+} from "../../data/api";
+import type { InspectedFile, Loader, PlayitView, ServerSoftware } from "../../data/types";
 import { cn } from "../../lib/cn";
 import { loaderName } from "../../lib/format";
 import { useResource } from "../../lib/useResource";
@@ -13,43 +25,47 @@ import { Chips, type ChipOption } from "../ui/Chips";
 import { Dialog } from "../ui/Dialog";
 import { Segmented, type SegmentOption } from "../ui/Segmented";
 import { Select, type SelectOption } from "../ui/Select";
+import { playitWorks } from "./describe";
 
 const EULA = "https://aka.ms/MinecraftEULA";
 const FORM_ID = "new-server";
 const NEW_WORLD = "";
 
-type Source = "instance" | "fresh" | "pack";
-const SOURCES: SegmentOption<Source>[] = [
-  { value: "instance", label: "From an instance" },
-  { value: "fresh", label: "From scratch" },
-  { value: "pack", label: "From a modpack" },
+/** What kind of server: the first choice, the way hosting sites ask it. */
+type Kind = "vanilla" | "plugins" | "mods" | "modpack";
+const KINDS: { value: Kind; label: string; note: string; icon: LucideIcon }[] = [
+  { value: "vanilla", label: "Vanilla", note: "Plain Minecraft, any version", icon: Box },
+  { value: "plugins", label: "Plugins", note: "Paper and kin, plugins from Modrinth", icon: Puzzle },
+  { value: "mods", label: "Mods", note: "Fabric, NeoForge, Forge or Quilt", icon: Blocks },
+  { value: "modpack", label: "Modpack", note: "A whole pack, from its file", icon: Layers },
 ];
 
-/** What the server runs: plain Minecraft, a plugin server, or a mod loader. */
-type Kind = Loader | ServerSoftware;
-const SOFTWARE: ServerSoftware[] = ["paper", "purpur", "folia", "spigot"];
-const isSoftware = (kind: Kind): kind is ServerSoftware => (SOFTWARE as string[]).includes(kind);
-const KINDS: SelectOption<Kind>[] = [
-  { value: "vanilla", label: "Vanilla", note: "Plain Minecraft" },
-  { value: "paper", label: "Paper", note: "Plugins, and runs faster" },
-  { value: "purpur", label: "Purpur", note: "Paper, with more to set" },
-  { value: "folia", label: "Folia", note: "Paper for very busy servers" },
-  { value: "spigot", label: "Spigot", note: "Plugins; built on first start" },
-  { value: "fabric", label: "Fabric", note: "Mods" },
-  { value: "quilt", label: "Quilt", note: "Mods" },
-  { value: "forge", label: "Forge", note: "Mods" },
-  { value: "neoforge", label: "NeoForge", note: "Mods" },
+const SOFTWARE: ChipOption<ServerSoftware>[] = [
+  { value: "paper", label: "Paper" },
+  { value: "purpur", label: "Purpur" },
+  { value: "folia", label: "Folia" },
+  { value: "spigot", label: "Spigot" },
 ];
-const KIND_NOTE: Partial<Record<Kind, string>> = {
-  paper: "Runs Bukkit, Spigot and Paper plugins, which you add on its Plugins tab. Players join with plain Minecraft.",
+const SOFTWARE_NOTE: Record<ServerSoftware, string> = {
+  paper: "Runs Bukkit, Spigot and Paper plugins, and runs faster than plain Minecraft. Players join with plain Minecraft.",
   purpur: "Paper with extra settings, and the same plugins. Players join with plain Minecraft.",
   folia: "Spreads a busy server over many processor cores. Only plugins made for Folia run on it.",
   spigot: "Runs Bukkit and Spigot plugins. Wisp builds it from source the first time, which takes a few minutes (and Git, outside Windows). Paper runs the same plugins and starts at once.",
-  fabric: "Add its mods on its Mods tab. Friends who join through Wisp get the ones they need by themselves.",
-  quilt: "Add its mods on its Mods tab. Friends who join through Wisp get the ones they need by themselves.",
-  forge: "Add its mods on its Mods tab. Friends who join through Wisp get the ones they need by themselves.",
-  neoforge: "Add its mods on its Mods tab. Friends who join through Wisp get the ones they need by themselves.",
 };
+
+type ModLoader = Exclude<Loader, "vanilla">;
+const LOADERS: ChipOption<ModLoader>[] = [
+  { value: "fabric", label: "Fabric" },
+  { value: "neoforge", label: "NeoForge" },
+  { value: "forge", label: "Forge" },
+  { value: "quilt", label: "Quilt" },
+];
+
+type ModsFrom = "instance" | "empty";
+const MODS_FROM: SegmentOption<ModsFrom>[] = [
+  { value: "instance", label: "One of my instances" },
+  { value: "empty", label: "Start empty" },
+];
 
 type Difficulty = "peaceful" | "easy" | "normal" | "hard";
 const DIFFICULTIES: ChipOption<Difficulty>[] = [
@@ -66,43 +82,73 @@ const GAME_MODES: ChipOption<GameMode>[] = [
   { value: "adventure", label: "Adventure" },
 ];
 
+type Reach = "friends" | "anyone";
+const REACHES: ChipOption<Reach>[] = [
+  { value: "friends", label: "Friends with Wisp" },
+  { value: "anyone", label: "Anyone with the address" },
+];
+
+/** A world picked for a Vanilla server: which instance it's in, and its folder. */
+const worldKey = (instanceId: string, folder: string) => `${instanceId}/${folder}`;
+
 /**
- * Makes a server hosted on this computer. From an instance, it runs that instance's version, loader
- * and mods (and friends who join get the same), and can start from one of its worlds. Mount it
- * fresh for each use, so every open starts from a clean form.
+ * Makes a server hosted on this computer. First what kind (Vanilla, Plugins, Mods, a modpack),
+ * then what goes in it, its world, and who can join. A server made from an instance runs that
+ * instance's version, loader and mods (and friends who join get the same). Mount it fresh for each
+ * use, so every open starts from a clean form.
  */
 export function NewServerDialog({ open, onClose, instanceId: startInstance, world: startWorld }: { open: boolean; onClose: () => void; instanceId?: string | null; world?: string | null }) {
   const { home, notify, openHosted } = useApp();
   const instances = useMemo(() => home?.instances ?? [], [home]);
-  const [source, setSource] = useState<Source>(instances.length > 0 ? "instance" : "fresh");
-  const [instanceId, setInstanceId] = useState(startInstance ?? instances[0]?.id ?? "");
-  const [world, setWorld] = useState(startWorld ?? NEW_WORLD);
+  const moddedInstances = useMemo(() => instances.filter((candidate) => candidate.loader !== "vanilla"), [instances]);
+  const vanillaIds = useMemo(() => new Set(instances.filter((candidate) => candidate.loader === "vanilla").map((candidate) => candidate.id)), [instances]);
+  const started = instances.find((candidate) => candidate.id === startInstance) ?? null;
+
+  const [kind, setKind] = useState<Kind>(started ? (started.loader === "vanilla" ? "vanilla" : "mods") : moddedInstances.length > 0 ? "mods" : "vanilla");
+  // Mods: from one of your instances, or a loader with nothing in it yet.
+  const [modsFrom, setModsFrom] = useState<ModsFrom>(moddedInstances.length > 0 ? "instance" : "empty");
+  const [instanceId, setInstanceId] = useState(started && started.loader !== "vanilla" ? started.id : (moddedInstances[0]?.id ?? ""));
+  const [modWorld, setModWorld] = useState(started && started.loader !== "vanilla" ? (startWorld ?? NEW_WORLD) : NEW_WORLD);
+  const [loader, setLoader] = useState<ModLoader>("fabric");
+  const [software, setSoftware] = useState<ServerSoftware>("paper");
+  // Vanilla: a new world, or one of yours from a Vanilla instance.
+  const [vanillaWorld, setVanillaWorld] = useState(started && started.loader === "vanilla" && startWorld ? worldKey(started.id, startWorld) : NEW_WORLD);
+
   const [versions] = useResource(getVersions);
   const [version, setVersion] = useState<string | null>(null);
-  const [kind, setKind] = useState<Kind>("vanilla");
-  const loader: Loader = isSoftware(kind) ? "vanilla" : kind;
   // Paper and its kin list the versions they have builds for.
   const [softwareVersions, setSoftwareVersions] = useState<string[] | null>(null);
   useEffect(() => {
-    if (!isSoftware(kind) || kind === "spigot") {
+    if (kind !== "plugins" || software === "spigot") {
       setSoftwareVersions(null);
       return;
     }
     let active = true;
     setSoftwareVersions(null);
-    getServerSoftwareVersions(kind).then(
+    getServerSoftwareVersions(software).then(
       (found) => active && setSoftwareVersions(found),
       () => active && setSoftwareVersions([]),
     );
     return () => {
       active = false;
     };
-  }, [kind]);
+  }, [kind, software]);
+
   const [name, setName] = useState("");
   const [difficulty, setDifficulty] = useState<Difficulty>("normal");
   const [gameMode, setGameMode] = useState<GameMode>("survival");
   const [seed, setSeed] = useState("");
+  const [reach, setReach] = useState<Reach>("friends");
   const [eula, setEula] = useState(false);
+  const [playit, setPlayit] = useState<PlayitView | null>(null);
+  useEffect(() => {
+    let active = true;
+    getPlayit().then((found) => active && setPlayit(found), () => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
+
   // From a modpack file: the file, and what it makes.
   const [pack, setPack] = useState<InspectedFile | null>(null);
   const [packError, setPackError] = useState<string | null>(null);
@@ -121,12 +167,19 @@ export function NewServerDialog({ open, onClose, instanceId: startInstance, worl
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const instance = instances.find((candidate) => candidate.id === instanceId) ?? null;
-  const worlds = useMemo(() => (home?.worlds ?? []).filter((candidate) => candidate.instanceId === instanceId), [home, instanceId]);
+  const modInstance = moddedInstances.find((candidate) => candidate.id === instanceId) ?? null;
+  const modWorlds = useMemo(() => (home?.worlds ?? []).filter((candidate) => candidate.instanceId === instanceId), [home, instanceId]);
   // A world picked for another instance doesn't carry over.
   useEffect(() => {
-    if (world !== NEW_WORLD && !worlds.some((candidate) => candidate.folder === world)) setWorld(NEW_WORLD);
-  }, [worlds, world]);
+    if (modWorld !== NEW_WORLD && !modWorlds.some((candidate) => candidate.folder === modWorld)) setModWorld(NEW_WORLD);
+  }, [modWorlds, modWorld]);
+  const vanillaWorlds = useMemo(() => (home?.worlds ?? []).filter((candidate) => vanillaIds.has(candidate.instanceId)), [home, vanillaIds]);
+  const pickedVanilla = vanillaWorld === NEW_WORLD ? null : (vanillaWorlds.find((candidate) => worldKey(candidate.instanceId, candidate.folder) === vanillaWorld) ?? null);
+  const vanillaInstance = pickedVanilla ? (instances.find((candidate) => candidate.id === pickedVanilla.instanceId) ?? null) : null;
+
+  // The instance the server is made from, if any, and the world it starts with.
+  const fromInstance = kind === "mods" && modsFrom === "instance" ? modInstance : kind === "vanilla" ? vanillaInstance : null;
+  const fromWorld = kind === "mods" && modsFrom === "instance" ? (modWorlds.find((candidate) => candidate.folder === modWorld) ?? null) : kind === "vanilla" ? pickedVanilla : null;
 
   const releases = versions.status === "ready" ? versions.data.versions.filter((entry) => entry.kind === "release") : [];
   const latestRelease = versions.status === "ready" ? versions.data.latestRelease : null;
@@ -134,15 +187,12 @@ export function NewServerDialog({ open, onClose, instanceId: startInstance, worl
   const latest = softwareVersions ? (softwareVersions[0] ?? null) : latestRelease;
   const shownVersion = version !== null && offered.includes(version) ? version : latest;
   const versionOptions: SelectOption<string>[] = offered.map((id) => ({ value: id, label: id, note: id === latest ? "Newest" : undefined }));
-  const kindName = KINDS.find((option) => option.value === kind)?.label ?? loaderName(loader);
-  const worldOptions: SelectOption<string>[] = [{ value: NEW_WORLD, label: "A new world" }, ...worlds.map((candidate) => ({ value: candidate.folder, label: candidate.name }))];
+  const runsName = kind === "plugins" ? (SOFTWARE.find((option) => option.value === software)?.label ?? "Paper") : kind === "mods" ? loaderName(loader) : "Vanilla";
 
-  const picked = source === "instance" ? instance : null;
-  const pickedWorld = source === "instance" ? (worlds.find((candidate) => candidate.folder === world) ?? null) : null;
-  const packName = source === "pack" && pack ? (pack.pack?.name ?? pack.fileName.replace(/\.(mrpack|zip)$/i, "")) : null;
-  const suggestedName = packName ?? pickedWorld?.name ?? picked?.name ?? (shownVersion ? `${kindName} ${shownVersion} server` : "My server");
-  const ready = eula && !pending && (source === "instance" ? picked !== null : source === "pack" ? pack !== null : shownVersion !== null);
-  const newWorld = source !== "instance" || world === NEW_WORLD;
+  const packName = kind === "modpack" && pack ? (pack.pack?.name ?? pack.fileName.replace(/\.(mrpack|zip)$/i, "")) : null;
+  const suggestedName = packName ?? fromWorld?.name ?? fromInstance?.name ?? (shownVersion ? `${runsName} ${shownVersion} server` : "My server");
+  const ready = eula && !pending && (kind === "modpack" ? pack !== null : kind === "mods" && modsFrom === "instance" ? modInstance !== null : fromInstance !== null || shownVersion !== null);
+  const newWorld = fromWorld === null;
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -154,33 +204,33 @@ export function NewServerDialog({ open, onClose, instanceId: startInstance, worl
       ["gamemode", gameMode],
     ];
     if (newWorld && seed.trim()) properties.push(["level-seed", seed.trim()]);
+    const isPublic = reach === "anyone";
     try {
-      if (source === "pack" && pack) {
-        const made = await createServerFromModpack({ path: pack.path, name: name.trim() || suggestedName, properties, eula });
-        onClose();
-        openHosted(made.id);
-        // Its first start sets the modpack up, then starts it.
-        await startHostedServer(made.id).catch((failure: unknown) =>
-          notify({ tone: "info", title: `Couldn't start ${made.name}`, body: failure instanceof Error ? failure.message : String(failure) }),
-        );
-        return;
-      }
-      const server = await createHostedServer({
-        name: name.trim() || suggestedName,
-        gameVersion: picked?.gameVersion ?? shownVersion ?? "",
-        loader: picked?.loader ?? loader,
-        loaderVersion: picked?.loaderVersion ?? null,
-        instanceId: picked?.id ?? null,
-        world: picked && !newWorld ? { instanceId: picked.id, folder: world } : null,
-        properties,
-        eula,
-        software: picked || !isSoftware(kind) ? null : kind,
-      });
+      const made =
+        kind === "modpack" && pack
+          ? await createServerFromModpack({ path: pack.path, name: name.trim() || suggestedName, properties, eula, public: isPublic })
+          : await createHostedServer({
+              name: name.trim() || suggestedName,
+              gameVersion: fromInstance?.gameVersion ?? shownVersion ?? "",
+              loader: fromInstance?.loader ?? (kind === "mods" ? loader : "vanilla"),
+              loaderVersion: fromInstance?.loaderVersion ?? null,
+              instanceId: fromInstance?.id ?? null,
+              world: fromInstance && fromWorld ? { instanceId: fromInstance.id, folder: fromWorld.folder } : null,
+              properties,
+              eula,
+              software: kind === "plugins" ? software : null,
+              public: isPublic,
+            });
       onClose();
-      openHosted(server.id);
+      openHosted(made.id);
+      // Anyone with the address: approve playit once in the browser while the server sets up
+      // (Wisp gives every server its address the moment it's approved).
+      if (isPublic && playit?.builtIn && !playitWorks(playit)) {
+        void linkPlayit().catch((failure: unknown) => notify({ tone: "info", title: "Couldn't open playit.gg", body: failure instanceof Error ? failure.message : String(failure) }));
+      }
       // Straight on: setting up the first time downloads the server's files.
-      await startHostedServer(server.id).catch((failure: unknown) =>
-        notify({ tone: "info", title: `Couldn't start ${server.name}`, body: failure instanceof Error ? failure.message : String(failure) }),
+      await startHostedServer(made.id).catch((failure: unknown) =>
+        notify({ tone: "info", title: `Couldn't start ${made.name}`, body: failure instanceof Error ? failure.message : String(failure) }),
       );
     } catch (failure: unknown) {
       setError(failure instanceof Error ? failure.message : String(failure));
@@ -188,12 +238,25 @@ export function NewServerDialog({ open, onClose, instanceId: startInstance, worl
     }
   };
 
+  const versionPicker = (
+    <Field label="Minecraft version">
+      <Select
+      label="Minecraft version"
+      value={shownVersion ?? ""}
+      options={versionOptions.length > 0 ? versionOptions : [{ value: "", label: versions.status === "error" || softwareVersions?.length === 0 ? "Couldn't load the versions" : "Loading versions…" }]}
+        onChange={setVersion}
+        searchable
+      />
+    </Field>
+  );
+
   return (
     <Dialog
       open={open}
       onClose={onClose}
+      wide
       title="Host a server"
-      description="It runs on this computer, and friends join it through Wisp. Nobody else hosts anything, and it costs nothing."
+      description="It runs on this computer and costs nothing. Friends with Wisp join with one click, mods and skins included."
       footer={
         <>
           <Button variant="secondary" onClick={onClose}>
@@ -206,9 +269,99 @@ export function NewServerDialog({ open, onClose, instanceId: startInstance, worl
       }
     >
       <form id={FORM_ID} onSubmit={submit} className="flex flex-col gap-5">
-        <Segmented label="Start" value={source} options={instances.length > 0 ? SOURCES : SOURCES.filter((option) => option.value !== "instance")} onChange={setSource} />
+        <div className="flex flex-col gap-2">
+          <span className="text-[13px] font-semibold text-mute">What kind of server</span>
+          <div role="radiogroup" aria-label="What kind of server" className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+            {KINDS.map((option) => {
+              const chosen = option.value === kind;
+              const Icon = option.icon;
+              return (
+                <button
+                  key={option.value}
+                  type="button"
+                  role="radio"
+                  aria-checked={chosen}
+                  aria-pressed={chosen}
+                  onClick={() => setKind(option.value)}
+                  className={cn(
+                    "ui-card flex flex-col items-start gap-2 rounded-[18px] border p-3.5 text-left transition-colors duration-200",
+                    chosen ? "border-cream/60 bg-cream/10" : "border-cream/10 bg-ink-900/40 hover:border-cream/30",
+                  )}
+                >
+                  <Icon size={20} className={chosen ? "text-cream" : "text-cream-300"} aria-hidden="true" />
+                  <span className="font-display text-[15px] font-bold leading-tight">{option.label}</span>
+                  <span className="text-xs leading-snug text-mute">{option.note}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
 
-        {source === "pack" ? (
+        {kind === "vanilla" && (
+          <div className="flex flex-col gap-4">
+            {vanillaWorlds.length > 0 && (
+              <Field label="World">
+              <Select
+                label="World"
+                value={vanillaWorld}
+                options={[
+                  { value: NEW_WORLD, label: "A new world" },
+                  ...vanillaWorlds.map((candidate) => ({ value: worldKey(candidate.instanceId, candidate.folder), label: candidate.name, note: instances.find((owner) => owner.id === candidate.instanceId)?.name })),
+                ]}
+                onChange={setVanillaWorld}
+              />
+              </Field>
+            )}
+            {vanillaInstance ? (
+              <p className="-mt-2 text-xs leading-relaxed text-mute">
+                The server gets a copy of it and runs Minecraft {vanillaInstance.gameVersion}, like {vanillaInstance.name}. Your singleplayer world stays as it is.
+              </p>
+            ) : (
+              versionPicker
+            )}
+          </div>
+        )}
+
+        {kind === "plugins" && (
+          <div className="flex flex-col gap-4">
+            <div className="flex flex-col gap-2">
+              <span className="text-[13px] font-semibold text-mute">Runs</span>
+              <Chips label="Runs" value={software} options={SOFTWARE} onChange={setSoftware} />
+              <p className="text-xs leading-relaxed text-mute">{SOFTWARE_NOTE[software]} Add plugins on its Plugins tab.</p>
+            </div>
+            {versionPicker}
+          </div>
+        )}
+
+        {kind === "mods" && (
+          <div className="flex flex-col gap-4">
+            {moddedInstances.length > 0 && <Segmented label="Start from" value={modsFrom} options={MODS_FROM} onChange={setModsFrom} />}
+            {modsFrom === "instance" && moddedInstances.length > 0 ? (
+              <>
+                <InstancePicker instances={moddedInstances} value={instanceId} onChange={setInstanceId} label="Play it with" />
+                <p className="-mt-2 text-xs leading-relaxed text-mute">
+                  The server runs {modInstance ? `${loaderName(modInstance.loader)} ${modInstance.gameVersion}` : "the instance's version"} with the instance's mods. Wisp leaves out the ones that only run in the game, and
+                  friends who join get the same mods by themselves.
+                </p>
+                <Field label="World">
+                  <Select label="World" value={modWorld} options={[{ value: NEW_WORLD, label: "A new world" }, ...modWorlds.map((candidate) => ({ value: candidate.folder, label: candidate.name }))]} onChange={setModWorld} />
+                </Field>
+                {!newWorld && <p className="-mt-2 text-xs leading-relaxed text-mute">The server gets a copy: your singleplayer world stays as it is, and you keep your things when you join.</p>}
+              </>
+            ) : (
+              <>
+                <div className="flex flex-col gap-2">
+                  <span className="text-[13px] font-semibold text-mute">Mod loader</span>
+                  <Chips label="Mod loader" value={loader} options={LOADERS} onChange={setLoader} />
+                  <p className="text-xs leading-relaxed text-mute">Add mods on its Mods tab, with what they need. Friends who join through Wisp get the ones they need by themselves.</p>
+                </div>
+                {versionPicker}
+              </>
+            )}
+          </div>
+        )}
+
+        {kind === "modpack" && (
           <div className="flex flex-col gap-3">
             <button
               type="button"
@@ -229,44 +382,37 @@ export function NewServerDialog({ open, onClose, instanceId: startInstance, worl
               It becomes an instance too, which is what players join with: friends get its mods by themselves. The server runs the ones that work on a server, with the pack's own server files.
             </p>
           </div>
-        ) : source === "instance" ? (
-          <div className="flex flex-col gap-4">
-            <InstancePicker instances={instances} value={instanceId} onChange={setInstanceId} label="Play it with" />
-            <p className="-mt-2 text-xs leading-relaxed text-mute">
-              The server runs {picked ? `${loaderName(picked.loader)} ${picked.gameVersion}` : "the instance's version"} with the instance's mods (all but the ones that only run in the game). Friends who join get the same mods by themselves.
-            </p>
-            <Select label="World" value={world} options={worldOptions} onChange={setWorld} />
-            {!newWorld && <p className="-mt-2 text-xs leading-relaxed text-mute">The server gets a copy: your singleplayer world stays as it is, and you keep your things when you join.</p>}
-          </div>
-        ) : (
-          <div className="flex flex-col gap-4">
-            <Select label="Runs" value={kind} options={KINDS} onChange={setKind} />
-            {KIND_NOTE[kind] && <p className="-mt-2 text-xs leading-relaxed text-mute">{KIND_NOTE[kind]}</p>}
-            <Select
-              label="Minecraft version"
-              value={shownVersion ?? ""}
-              options={
-                versionOptions.length > 0
-                  ? versionOptions
-                  : [{ value: "", label: versions.status === "error" || softwareVersions?.length === 0 ? "Couldn't load the versions" : "Loading versions…" }]
-              }
-              onChange={setVersion}
-              searchable
-            />
-          </div>
         )}
 
         <TextField label="Name" value={name} onChange={setName} placeholder={suggestedName} maxLength={48} />
 
-        <div className="flex flex-col gap-2">
-          <span className="text-[13px] font-semibold text-mute">Difficulty</span>
-          <Chips label="Difficulty" value={difficulty} options={DIFFICULTIES} onChange={setDifficulty} />
-        </div>
-        <div className="flex flex-col gap-2">
-          <span className="text-[13px] font-semibold text-mute">Game mode</span>
-          <Chips label="Game mode" value={gameMode} options={GAME_MODES} onChange={setGameMode} />
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div className="flex flex-col gap-2">
+            <span className="text-[13px] font-semibold text-mute">Difficulty</span>
+            <Chips label="Difficulty" value={difficulty} options={DIFFICULTIES} onChange={setDifficulty} />
+          </div>
+          <div className="flex flex-col gap-2">
+            <span className="text-[13px] font-semibold text-mute">Game mode</span>
+            <Chips label="Game mode" value={gameMode} options={GAME_MODES} onChange={setGameMode} />
+          </div>
         </div>
         {newWorld && <TextField label="Seed (optional)" value={seed} onChange={setSeed} placeholder="Leave empty for a random world" icon={<Globe2 size={15} className="text-mute" aria-hidden="true" />} maxLength={64} />}
+
+        <div className="flex flex-col gap-2">
+          <span className="text-[13px] font-semibold text-mute">Who can join</span>
+          <Chips label="Who can join" value={reach} options={REACHES} onChange={setReach} />
+          <p className="text-xs leading-relaxed text-mute">
+            {reach === "friends"
+              ? "Friends join from their Friends page or with the server's Wisp code, from anywhere. No address to set up. You can make it public later."
+              : !playit?.builtIn
+                ? "Its Connections tab walks you through a free address from playit.gg. The whitelist still decides who gets in."
+                : playitWorks(playit)
+                  ? "Wisp gets it a free playit.gg address when it starts, and keeps it working. The whitelist still decides who gets in."
+                  : playit.linked
+                    ? "playit.gg doesn't know this computer any more, so Wisp opens it for you to approve once while the server sets up. Sign in there rather than as a guest, so the address lasts. The whitelist still decides who gets in."
+                    : "A free playit.gg address, nothing to install: Wisp opens playit.gg so you can approve it once while the server sets up, and keeps every server's address working after that. The whitelist still decides who gets in."}
+          </p>
+        </div>
 
         <div className="flex flex-col gap-2 rounded-[18px] bg-cream/4 p-3.5">
           <label className="flex cursor-pointer items-start gap-3">
@@ -279,7 +425,7 @@ export function NewServerDialog({ open, onClose, instanceId: startInstance, worl
               </button>
             </span>
           </label>
-          <p className={cn("flex items-start gap-2 text-xs leading-relaxed text-mute")}>
+          <p className="flex items-start gap-2 text-xs leading-relaxed text-mute">
             <ShieldCheck size={14} className="mt-0.5 shrink-0" aria-hidden="true" />
             {canAddOfflineAccounts
               ? "Only people you let in can join: friends you invite, and anyone you add to its whitelist. Until Microsoft sign-in is in, players sign in through Wisp with offline accounts (and their Wisp skins), so share it only with friends."
@@ -289,5 +435,15 @@ export function NewServerDialog({ open, onClose, instanceId: startInstance, worl
         {error && <p className="rounded-xl bg-coral/10 px-3.5 py-2.5 text-sm text-coral">{error}</p>}
       </form>
     </Dialog>
+  );
+}
+
+/** A visible label over a control (Select names itself only for screen readers). */
+function Field({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="flex flex-col gap-2">
+      <span className="text-[13px] font-semibold text-mute">{label}</span>
+      {children}
+    </div>
   );
 }

@@ -78,6 +78,35 @@ pub fn read(dir: &Path, list: List) -> Vec<Entry> {
         .collect()
 }
 
+/// Whether a player is banned right now. A list that can't be read counts as one they're on: it's
+/// never taken for nobody being banned.
+pub fn is_banned(dir: &Path, name: &str, now: i64) -> bool {
+    let bytes = match std::fs::read(dir.join(List::Banned.file())) {
+        Ok(bytes) => bytes,
+        Err(error) => return error.kind() != std::io::ErrorKind::NotFound,
+    };
+    let Ok(values) = serde_json::from_slice::<Vec<Value>>(&bytes) else {
+        return true;
+    };
+    values.iter().any(|value| value["name"].as_str().is_some_and(|found| found.eq_ignore_ascii_case(name)) && value["expires"].as_str().and_then(when).is_none_or(|ends| ends > now))
+}
+
+/// `2026-12-22 19:30:38 +0530`, as the game writes a ban's dates, in Unix milliseconds. None for
+/// "forever", and anything else.
+fn when(text: &str) -> Option<i64> {
+    let mut parts = text.split(' ');
+    let (date, clock, zone) = (parts.next()?, parts.next()?, parts.next()?);
+    let numbers = |text: &str, by: char| text.split(by).map(|part| part.parse::<i64>().ok()).collect::<Option<Vec<_>>>().filter(|numbers| numbers.len() == 3);
+    let (date, clock) = (numbers(date, '-')?, numbers(clock, ':')?);
+    let ahead = zone.parse::<i64>().ok()?;
+    // Howard Hinnant's days-from-civil.
+    let (year, month) = if date[1] > 2 { (date[0], date[1] - 3) } else { (date[0] - 1, date[1] + 9) };
+    let era = year.div_euclid(400);
+    let of_era = year.rem_euclid(400);
+    let days = era * 146_097 + of_era * 365 + of_era / 4 - of_era / 100 + (153 * month + 2) / 5 + date[2] - 1 - 719_468;
+    Some((((days * 24 + clock[0]) * 60 + clock[1] - (ahead / 100 * 60 + ahead % 100)) * 60 + clock[2]) * 1000)
+}
+
 /// Puts someone on a list (stopped servers only). `uuid` may be plain or dashed; `now` is Unix
 /// milliseconds, for a ban's date.
 pub fn add(dir: &Path, list: List, name: &str, uuid: &str, now: i64) -> std::io::Result<()> {
@@ -99,6 +128,19 @@ pub fn add(dir: &Path, list: List, name: &str, uuid: &str, now: i64) -> std::io:
     write_values(dir, list, &values)
 }
 
+/// Makes someone an operator at a level, 1 to 4 (stopped servers only). An entry they already
+/// have keeps its other fields.
+pub fn set_op_level(dir: &Path, name: &str, uuid: &str, level: u8) -> std::io::Result<()> {
+    let mut values = read_values(dir, List::Ops);
+    let level = level.clamp(1, 4);
+    match values.iter_mut().find(|value| value["name"].as_str().is_some_and(|found| found.eq_ignore_ascii_case(name))) {
+        Some(entry) if entry["level"].as_u64() == Some(u64::from(level)) => return Ok(()),
+        Some(entry) => entry["level"] = level.into(),
+        None => values.push(json!({ "uuid": dashed(uuid), "name": name, "level": level, "bypassesPlayerLimit": false })),
+    }
+    write_values(dir, List::Ops, &values)
+}
+
 /// Takes someone off a list (stopped servers only). False when they weren't on it.
 pub fn remove(dir: &Path, list: List, name: &str) -> std::io::Result<bool> {
     let mut values = read_values(dir, list);
@@ -109,6 +151,59 @@ pub fn remove(dir: &Path, list: List, name: &str) -> std::io::Result<bool> {
     }
     write_values(dir, list, &values)?;
     Ok(true)
+}
+
+/// Puts right the entries a running server wrote under a name in the wrong case. A server writes
+/// a name in lower case before looking it up, and for offline players (whose UUID comes from the
+/// name exactly as written) it then makes up a player who never joins: "op alex" for Alex.
+/// `written` says how a name is really written, when that's known. An entry whose name it knows
+/// in another case, and whose UUID is the offline one of the wrong name, gets the right name and
+/// its UUID; the same player listed twice is listed once. How many entries changed.
+pub fn repair(dir: &Path, list: List, written: &dyn Fn(&str) -> Option<String>) -> std::io::Result<usize> {
+    let mut values = read_values(dir, list);
+    let mut fixed = 0;
+    for value in &mut values {
+        let Some(name) = value["name"].as_str().map(str::to_string) else {
+            continue;
+        };
+        let Some(real) = written(&name).filter(|real| *real != name && real.eq_ignore_ascii_case(&name)) else {
+            continue;
+        };
+        let uuid = value["uuid"].as_str().map(dashed).unwrap_or_default();
+        if uuid != dashed(&crate::accounts::offline_uuid(&name)) {
+            // A UUID from somewhere else (Mojang's, say): the entry may well be right.
+            continue;
+        }
+        value["name"] = real.clone().into();
+        value["uuid"] = dashed(&crate::accounts::offline_uuid(&real)).into();
+        fixed += 1;
+    }
+    let mut seen = std::collections::HashSet::new();
+    let before = values.len();
+    values.retain(|value| seen.insert(value["uuid"].as_str().map(dashed).unwrap_or_default().to_string() + value["name"].as_str().unwrap_or_default()));
+    fixed += before - values.len();
+    if fixed > 0 {
+        write_values(dir, list, &values)?;
+    }
+    Ok(fixed)
+}
+
+/// Names (as written) of the players a server remembers seeing, from its name cache. Only names
+/// with a capital letter count: the server also caches the lower-case stand-ins it made up, which
+/// look exactly like a real all-lower-case name (and learning those would change nothing anyway).
+pub fn cached_names(dir: &Path) -> Vec<String> {
+    let Ok(bytes) = std::fs::read(dir.join("usercache.json")) else {
+        return Vec::new();
+    };
+    let Ok(entries) = serde_json::from_slice::<Vec<Value>>(&bytes) else {
+        return Vec::new();
+    };
+    entries.iter().filter_map(|entry| entry["name"].as_str()).filter(|name| name.chars().any(|c| c.is_ascii_uppercase())).map(str::to_string).collect()
+}
+
+/// Entries on `list` that name `player` in another case (the server made them up; see `repair`).
+pub fn named_otherwise(dir: &Path, list: List, player: &str) -> bool {
+    read(dir, list).iter().any(|entry| entry.name != player && entry.name.eq_ignore_ascii_case(player)) && !read(dir, list).iter().any(|entry| entry.name == player)
 }
 
 /// A player's UUID (plain hex) and name as Mojang has them, looked up by name, for servers that
@@ -152,6 +247,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_ban_counts_until_it_ends_and_a_list_nobody_can_read_counts() {
+        assert_eq!(when("2026-12-22 19:30:38 +0530"), Some(1_797_948_038_000));
+        assert_eq!(when("1970-01-01 00:00:00 +0000"), Some(0));
+        assert_eq!(when("forever"), None);
+        let dir = std::env::temp_dir().join(format!("wisp-bans-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("banned-players.json");
+        assert!(!is_banned(&dir, "Alex", 0));
+        std::fs::write(&file, r#"[{"name":"Alex","expires":"2026-12-22 19:30:38 +0530"},{"name":"Eve","expires":"forever"}]"#).unwrap();
+        assert!(is_banned(&dir, "alex", 1_797_948_037_000));
+        assert!(!is_banned(&dir, "Alex", 1_797_948_039_000));
+        assert!(is_banned(&dir, "Eve", i64::MAX));
+        assert!(!is_banned(&dir, "Steve", 0));
+        std::fs::write(&file, "[{\"na").unwrap();
+        assert!(is_banned(&dir, "Steve", 0));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+
+    #[test]
+    fn operator_levels_change_in_place() {
+        let dir = std::env::temp_dir().join(format!("wisp-op-levels-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("ops.json"), br#"[{"uuid":"b50ad385-829d-3141-a216-7e7d7539ba7f","name":"Notch","level":4,"bypassesPlayerLimit":true}]"#).unwrap();
+        set_op_level(&dir, "notch", "ignored", 3).unwrap();
+        set_op_level(&dir, "Alex", "9a439d5fcb533739aca3f8e1ccb9148b", 2).unwrap();
+        let values = read_values(&dir, List::Ops);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(values[0]["level"], 3);
+        assert_eq!(values[0]["bypassesPlayerLimit"], true, "the rest of the entry stays");
+        assert_eq!(values[1]["level"], 2);
+        assert_eq!(values[1]["uuid"], "9a439d5f-cb53-3739-aca3-f8e1ccb9148b");
+    }
+
+    #[test]
     fn lists_keep_what_the_server_wrote() {
         let dir = std::env::temp_dir().join(format!("wisp-players-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -170,6 +300,46 @@ mod tests {
         add(&dir, List::Banned, "Griefer", "00000000000000000000000000000001", 1_795_000_000_000).unwrap();
         assert_eq!(read_values(&dir, List::Banned)[0]["created"], "2026-11-18 11:06:40 +0000");
         assert!(read(&dir, List::Whitelist).is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn lists_a_server_wrote_in_lower_case_are_put_right() {
+        let dir = std::env::temp_dir().join(format!("wisp-players-repair-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let wrong = dashed(&crate::accounts::offline_uuid("tejas"));
+        let right = dashed(&crate::accounts::offline_uuid("Tejas"));
+        // What "op Tejas" on a running server wrote: the lower-case name and its made-up UUID, plus
+        // a Mojang player whose name it got in lower case too, and Alex listed twice.
+        let mojang = "069a79f4-44e9-4726-a5be-fca90e38aaf5";
+        std::fs::write(
+            dir.join("ops.json"),
+            serde_json::to_vec(&json!([
+                { "uuid": wrong, "name": "tejas", "level": 4, "bypassesPlayerLimit": false },
+                { "uuid": mojang, "name": "notch", "level": 4, "bypassesPlayerLimit": false },
+                { "uuid": dashed(&crate::accounts::offline_uuid("Alex")), "name": "Alex", "level": 4, "bypassesPlayerLimit": false },
+                { "uuid": dashed(&crate::accounts::offline_uuid("Alex")), "name": "Alex", "level": 4, "bypassesPlayerLimit": false },
+            ]))
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(named_otherwise(&dir, List::Ops, "Tejas"));
+        assert!(!named_otherwise(&dir, List::Ops, "Alex"));
+        let written = |name: &str| match name.to_ascii_lowercase().as_str() {
+            "tejas" => Some("Tejas".to_string()),
+            "notch" => Some("Notch".to_string()),
+            _ => None,
+        };
+        assert_eq!(repair(&dir, List::Ops, &written).unwrap(), 2);
+        let values = read_values(&dir, List::Ops);
+        assert_eq!(values.len(), 3);
+        assert_eq!((values[0]["name"].as_str(), values[0]["uuid"].as_str()), (Some("Tejas"), Some(right.as_str())));
+        assert_eq!(values[0]["level"], 4, "the rest of the entry stays");
+        assert_eq!(values[1]["name"], "notch", "a UUID that isn't the made-up one is left alone");
+        assert!(!named_otherwise(&dir, List::Ops, "Tejas"));
+        assert_eq!(repair(&dir, List::Ops, &written).unwrap(), 0, "nothing more to do");
+        std::fs::write(dir.join("usercache.json"), br#"[{"name":"Tejas","uuid":"x","expiresOn":"y"},{"name":"tejas","uuid":"z","expiresOn":"y"}]"#).unwrap();
+        assert_eq!(cached_names(&dir), vec!["Tejas".to_string()]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

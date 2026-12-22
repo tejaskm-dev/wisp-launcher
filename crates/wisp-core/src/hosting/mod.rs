@@ -13,10 +13,13 @@ pub mod content;
 pub mod install;
 pub mod mods;
 pub mod pack;
+pub mod permissions;
 pub mod players;
 pub mod process;
 pub mod properties;
+pub mod roles;
 pub mod software;
+pub mod voice;
 pub mod world;
 
 use std::path::{Path, PathBuf};
@@ -63,6 +66,26 @@ pub struct HostedServer {
     /// computer's own when its router forwards the port. Wisp joins can come in through it too.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub address: Option<String>,
+    /// The playit tunnel behind `address`, when Wisp made it: Wisp keeps it pointed at the
+    /// server's port, and the address what playit says it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tunnel: Option<String>,
+    /// The player took the playit address away: Wisp doesn't make one by itself again.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub playit_off: bool,
+    /// The playit account was full, so this (stopped) server gave its address to the one named;
+    /// it gets one again when it starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address_went_to: Option<String>,
+    /// Its roles and who has them.
+    #[serde(default)]
+    pub roles: roles::Roles,
+    /// Simple Voice Chat, once Wisp set it up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice: Option<voice::Voice>,
+    /// The host answered "Not now" to setting up voice chat: Wisp doesn't ask again.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub voice_asked: bool,
     /// A plugin server (Paper, Purpur, Folia, Spigot) instead of the loader's own; the loader is
     /// then Vanilla, which is what players join with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -256,6 +279,12 @@ impl ServerStore {
             invited: Vec::new(),
             open_port: false,
             address: None,
+            tunnel: None,
+            playit_off: false,
+            address_went_to: None,
+            roles: Default::default(),
+            voice: None,
+            voice_asked: false,
             software: request.software.filter(|_| request.loader == Loader::Vanilla),
             start_with_wisp: false,
             restart_every_hours: None,

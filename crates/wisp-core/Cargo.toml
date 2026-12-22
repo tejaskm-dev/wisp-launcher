@@ -50,10 +50,12 @@ igd-next = { version = "0.18", default-features = false, features = ["aio_tokio"
 # bundling it (their terms 3.4); public builds guide players through playit's own app instead.
 playit-agent-core = { git = "https://github.com/playit-cloud/playit-agent", tag = "v2.0.2", optional = true }
 playit-api-client = { git = "https://github.com/playit-cloud/playit-agent", tag = "v2.0.2", optional = true }
+# playit names tunnels by UUID (already in the build through playit's crates).
+uuid = { version = "1", optional = true }
 tokio-util = { version = "0.7", optional = true }
 
 [features]
-playit = ["dep:playit-agent-core", "dep:playit-api-client", "dep:tokio-util"]
+playit = ["dep:playit-agent-core", "dep:playit-api-client", "dep:tokio-util", "dep:uuid"]
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

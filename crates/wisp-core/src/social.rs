@@ -53,6 +53,11 @@ pub const CHAT_TEXT_LIMIT: usize = 1000;
 const CHAT_KEPT: usize = 1000;
 /// Message ids a receipt can name at once.
 const RECEIPT_IDS: usize = 50;
+/// Lines of a server's chat a message can carry, and the longest reason a host gives.
+const SERVER_CHAT_LINES: usize = 100;
+const REASON_LIMIT: usize = 200;
+/// Ids of server chat messages remembered: enough for the copies other relays hand over.
+const PASSING_LIMIT: usize = 500;
 /// Asking to join and answering only count while fresh: an old one sitting on a relay is ignored.
 pub const JOIN_FRESH_MS: i64 = 2 * 60 * 1000;
 
@@ -228,6 +233,13 @@ pub enum Message {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         starting: bool,
     },
+    /// What went wrong when the sender tried to join a server the receiver hosts: their Wisp's
+    /// steps and what it made of them, sent when they chose to.
+    JoinReport {
+        #[serde(default)]
+        server_id: Option<String>,
+        report: crate::netlog::JoinReport,
+    },
     /// A chat message to a friend, or to everyone in a party (sent to each of them).
     Chat {
         /// The sender's id for it, so receipts can name it (older Wisps leave it out).
@@ -257,6 +269,150 @@ pub enum Message {
         #[serde(default)]
         party_id: Option<String>,
     },
+    /// The sender gave the receiver a role on a server they host, or changed it (`role` None:
+    /// took it away). The receiver can then moderate it from their own Wisp.
+    ServerRole {
+        server_id: String,
+        server_name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        role: Option<String>,
+        #[serde(default)]
+        powers: Vec<crate::hosting::roles::Power>,
+    },
+    /// A member asks the host's Wisp to do something on a server; their role decides.
+    Moderate { server_id: String, session: String, action: ModAction },
+    /// The host's answer: the server as the member may see it now, or why not.
+    ModerateAnswer {
+        session: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        view: Option<ModView>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// Asks for the chat of a server the receiver hosts, from the line after `after` on (see
+    /// `server_chat`). Sent again every few minutes for as long as it's wanted.
+    ServerChatWatch {
+        server_id: String,
+        /// The last line the asker has.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<String>,
+        /// It's on their screen: lines are wanted right away.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        open: bool,
+    },
+    /// The host's answer, and every batch of lines after it.
+    ServerChatLines {
+        server_id: String,
+        #[serde(default)]
+        lines: Vec<crate::server_chat::ChatLine>,
+        /// The player the host knows the receiver as.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        player: Option<String>,
+        /// Why they can't read the chat.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        refused: Option<String>,
+        /// Why they can't speak right now.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        quiet: Option<String>,
+    },
+    /// Asks the host's Wisp to say something in a server's chat.
+    ServerChatSay {
+        server_id: String,
+        /// The sender's id for it: the same one when it's sent again.
+        id: String,
+        text: String,
+    },
+    /// The host's answer: the line as everyone there saw it, or why it wasn't said.
+    ServerChatSaid {
+        server_id: String,
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        line: Option<crate::server_chat::ChatLine>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+}
+
+impl Message {
+    /// Server chat: many small messages that are over in minutes.
+    pub fn is_server_chat(&self) -> bool {
+        matches!(self, Self::ServerChatWatch { .. } | Self::ServerChatLines { .. } | Self::ServerChatSay { .. } | Self::ServerChatSaid { .. })
+    }
+}
+
+/// What a member asks the host's Wisp to do.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum ModAction {
+    /// Nothing: how the server is.
+    Look,
+    Kick { name: String },
+    Ban { name: String },
+    Pardon { name: String },
+    Whitelist { name: String, add: bool },
+    /// Any console command.
+    Command { command: String },
+    Start,
+    Stop,
+    Restart,
+}
+
+/// A server as one of its members sees it from their own Wisp.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModView {
+    pub name: String,
+    /// "stopped", "preparing", "starting", "running", "stopping" or "crashed".
+    pub state: String,
+    #[serde(default)]
+    pub players: Vec<String>,
+    #[serde(default)]
+    pub max_players: u32,
+    /// Their role's name, and what it lets them do.
+    pub role: String,
+    #[serde(default)]
+    pub powers: Vec<crate::hosting::roles::Power>,
+    /// For roles that manage them.
+    #[serde(default)]
+    pub whitelist: Vec<String>,
+    #[serde(default)]
+    pub banned: Vec<String>,
+    /// The console's last lines, for roles that may use it.
+    #[serde(default)]
+    pub console: Vec<String>,
+}
+
+impl ModView {
+    /// Fit to show: what came over the wire is the host's word, but kept short and printable.
+    pub fn cleaned(self) -> Self {
+        let line = |text: &str, limit: usize| text.chars().filter(|c| !c.is_control()).take(limit).collect::<String>();
+        let names = |names: Vec<String>| names.into_iter().take(500).map(|name| line(&name, 16)).collect();
+        Self {
+            name: line(&self.name, NAME_LIMIT),
+            state: line(&self.state, 16),
+            players: names(self.players),
+            max_players: self.max_players,
+            role: line(&self.role, NAME_LIMIT),
+            powers: self.powers,
+            whitelist: names(self.whitelist),
+            banned: names(self.banned),
+            console: self.console.into_iter().rev().take(200).rev().map(|text| line(&text, 1000)).collect(),
+        }
+    }
+}
+
+/// A server a friend gave us a role on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Moderating {
+    /// The host's friend code.
+    pub host: String,
+    pub server_id: String,
+    pub server_name: String,
+    pub role: String,
+    #[serde(default)]
+    pub powers: Vec<crate::hosting::roles::Power>,
+    pub since: i64,
 }
 
 fn is_online(availability: &Availability) -> bool {
@@ -360,6 +516,12 @@ pub struct SocialData {
     pub findable_by_name: bool,
     /// The Minecraft name their card is filed under now, to take back when it changes.
     pub listed_name: Option<String>,
+    /// Friends' servers we have a role on.
+    pub moderating: Vec<Moderating>,
+    /// Like `seen`, for server chat. Kept apart because there's so much of it: it would push out
+    /// the ids of requests and removals, which relays still hold and would then count twice.
+    #[serde(skip)]
+    passing: std::collections::VecDeque<String>,
 }
 
 fn yes() -> bool {
@@ -408,6 +570,24 @@ pub enum Applied {
     JoinRequested { from: String, server_id: String, session: String, offer: crate::tunnel::Offer, player: Option<Player> },
     /// A host answered our ask to join.
     JoinAnswered { from: String, session: String, offer: Option<crate::tunnel::Offer>, server: Option<ServerCard>, error: Option<String>, starting: bool },
+    /// A friend's report of a join to a server we host that didn't work.
+    JoinReported { from: String, server_id: Option<String>, report: crate::netlog::JoinReport },
+    /// A friend gave us a role on their server (or changed it).
+    RoleGiven { from: String, server: String, role: String },
+    /// A friend took our role on their server away.
+    RoleTaken { from: String, server: String },
+    /// A member asks us to do something on a server we host (the app checks their role).
+    ModerateRequested { from: String, server_id: String, session: String, action: ModAction },
+    /// A host answered what we asked of their server.
+    ModerateAnswered { from: String, session: String, view: Option<ModView>, error: Option<String> },
+    /// A friend wants the chat of a server we host (the app checks whether they may read it).
+    ServerChatWatched { from: String, server_id: String, after: Option<String>, open: bool },
+    /// Chat from a server `from` hosts, already cleaned, or why we can't read it.
+    ServerChatArrived { from: String, server_id: String, lines: Vec<crate::server_chat::ChatLine>, player: Option<String>, refused: Option<String>, quiet: Option<String> },
+    /// A friend wants to say something on a server we host (the app checks whether they may).
+    ServerChatSaying { from: String, server_id: String, id: String, text: String },
+    /// A host answered what we wanted to say on their server.
+    ServerChatAnswered { from: String, server_id: String, id: String, line: Option<crate::server_chat::ChatLine>, error: Option<String> },
     /// A chat message, already cleaned, for `conversation` ("party:<id>" or "friend:<code>"),
     /// with the sender's id for it when they gave one.
     Chat { from: String, conversation: String, text: String, id: Option<String>, reply_to: Option<String>, sent: Option<i64> },
@@ -594,6 +774,7 @@ impl SocialData {
         self.incoming.retain(|request| request.code != code);
         self.invites.retain(|invite| invite.from != code);
         self.server_invites.retain(|invite| invite.from != code);
+        self.moderating.retain(|server| server.host != code);
     }
 
     /// Starts a party with us as its leader.
@@ -634,10 +815,22 @@ impl SocialData {
         true
     }
 
+    /// `first_time` for server chat, which only has to last while the other relays' copies come in.
+    fn first_time_passing(&mut self, id: &str) -> bool {
+        if self.passing.iter().any(|seen| seen == id) {
+            return false;
+        }
+        self.passing.push_back(id.to_string());
+        if self.passing.len() > PASSING_LIMIT {
+            self.passing.pop_front();
+        }
+        true
+    }
+
     /// Applies a message from `from` (a friend code) received at `now`. `id` is the message's own
     /// id, so a repeat is ignored. Unknown senders can only send requests.
     pub fn apply(&mut self, id: &str, from: &str, my_code: &str, message: Message, now: i64) -> Applied {
-        if from == my_code || self.is_blocked(from) || !self.first_time(id) {
+        if from == my_code || self.is_blocked(from) || !(if message.is_server_chat() { self.first_time_passing(id) } else { self.first_time(id) }) {
             return Applied::Nothing;
         }
         let friend = self.is_friend(from);
@@ -782,6 +975,82 @@ impl SocialData {
                 let error = error.map(|error| error.chars().filter(|c| !c.is_control()).take(NOTE_LIMIT).collect());
                 Applied::JoinAnswered { from: from.to_string(), session, offer, server: server.map(ServerCard::cleaned), error, starting }
             }
+            Message::JoinReport { server_id, report } => {
+                if !friend {
+                    return Applied::Nothing;
+                }
+                Applied::JoinReported { from: from.to_string(), server_id, report: clean_report(report) }
+            }
+            Message::ServerRole { server_id, server_name, role, powers } => {
+                if !friend {
+                    return Applied::Nothing;
+                }
+                let server_id = clean_id(&server_id);
+                let server: String = server_name.chars().filter(|c| !c.is_control()).take(NAME_LIMIT).collect();
+                let had = self.moderating.iter().position(|known| known.host == from && known.server_id == server_id);
+                match role.map(|role| role.chars().filter(|c| !c.is_control()).take(NAME_LIMIT).collect::<String>()) {
+                    Some(role) => {
+                        let since = had.map_or(now, |index| self.moderating[index].since);
+                        if let Some(index) = had {
+                            self.moderating.remove(index);
+                        }
+                        self.moderating.push(Moderating { host: from.to_string(), server_id, server_name: server.clone(), role: role.clone(), powers, since });
+                        Applied::RoleGiven { from: from.to_string(), server, role }
+                    }
+                    None => match had {
+                        Some(index) => {
+                            self.moderating.remove(index);
+                            Applied::RoleTaken { from: from.to_string(), server }
+                        }
+                        None => Applied::Nothing,
+                    },
+                }
+            }
+            Message::Moderate { server_id, session, action } => {
+                if !friend {
+                    return Applied::Nothing;
+                }
+                Applied::ModerateRequested { from: from.to_string(), server_id, session, action }
+            }
+            Message::ModerateAnswer { session, view, error } => {
+                if !friend {
+                    return Applied::Nothing;
+                }
+                let error = error.map(|error| error.chars().filter(|c| !c.is_control()).take(NOTE_LIMIT).collect());
+                Applied::ModerateAnswered { from: from.to_string(), session, view: view.map(ModView::cleaned), error }
+            }
+            Message::ServerChatWatch { server_id, after, open } => {
+                let server_id = clean_id(&server_id);
+                if !friend || server_id.is_empty() {
+                    return Applied::Nothing;
+                }
+                Applied::ServerChatWatched { from: from.to_string(), server_id, after: after.map(|id| clean_id(&id)).filter(|id| !id.is_empty()), open }
+            }
+            Message::ServerChatLines { server_id, lines, player, refused, quiet } => {
+                let server_id = clean_id(&server_id);
+                if !friend || server_id.is_empty() {
+                    return Applied::Nothing;
+                }
+                // The newest ones, should there be more than anyone's Wisp sends.
+                let extra = lines.len().saturating_sub(SERVER_CHAT_LINES);
+                let lines = lines.into_iter().skip(extra).filter_map(clean_chat_line).collect();
+                let player = player.map(|name| name.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').take(16).collect::<String>()).filter(|name| !name.is_empty());
+                Applied::ServerChatArrived { from: from.to_string(), server_id, lines, player, refused: clean_reason(refused), quiet: clean_reason(quiet) }
+            }
+            Message::ServerChatSay { server_id, id, text } => {
+                let (server_id, id, text) = (clean_id(&server_id), clean_id(&id), crate::server_chat::say::clean(&text));
+                if !friend || server_id.is_empty() || id.is_empty() || text.is_empty() {
+                    return Applied::Nothing;
+                }
+                Applied::ServerChatSaying { from: from.to_string(), server_id, id, text }
+            }
+            Message::ServerChatSaid { server_id, id, line, error } => {
+                let (server_id, id) = (clean_id(&server_id), clean_id(&id));
+                if !friend || server_id.is_empty() || id.is_empty() {
+                    return Applied::Nothing;
+                }
+                Applied::ServerChatAnswered { from: from.to_string(), server_id, id, line: line.and_then(clean_chat_line), error: clean_reason(error) }
+            }
             Message::Chat { id: message_id, party_id, text, reply_to, sent } => {
                 let text = clean_chat(&text);
                 if text.is_empty() {
@@ -825,6 +1094,31 @@ impl SocialData {
 /// A message id as it's kept: short, plain characters only.
 fn clean_id(id: &str) -> String {
     id.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':')).take(80).collect()
+}
+
+/// Characters that show nothing and change how what's around them reads: they turn the writing
+/// direction, or hide between letters to pass one name off as another.
+fn is_trick(c: char) -> bool {
+    matches!(c, '\u{061C}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}')
+}
+
+/// A line of a server's chat as a host sent it, fit to keep and show. None when nothing is left.
+fn clean_chat_line(line: crate::server_chat::ChatLine) -> Option<crate::server_chat::ChatLine> {
+    let id = clean_id(&line.id);
+    // Usually a Minecraft name, but a plugin's chat may only show a nickname.
+    let player = line.player.trim().chars().filter(|c| !c.is_control() && *c != '§' && !is_trick(*c)).take(48).collect::<String>().trim().to_string();
+    let text = crate::server_chat::say::clean(&line.text);
+    if id.is_empty() || player.is_empty() || text.is_empty() {
+        return None;
+    }
+    // Dates past what the interface can show would break it.
+    let at = line.at.clamp(0, 8_640_000_000_000_000);
+    Some(crate::server_chat::ChatLine { id, player, text, at, sent_as: line.sent_as.map(|id| clean_id(&id)).filter(|id| !id.is_empty()), ..line })
+}
+
+/// Why a host said no, as it's shown.
+fn clean_reason(reason: Option<String>) -> Option<String> {
+    reason.map(|reason| reason.trim().chars().filter(|c| !c.is_control() && !is_trick(*c)).take(REASON_LIMIT).collect::<String>().trim().to_string()).filter(|reason| !reason.is_empty())
 }
 
 /// Chat text as it's kept and shown: trimmed, no control characters but line breaks, not too long.
@@ -1046,15 +1340,34 @@ pub fn short_code(code: &str) -> String {
     format!("{}…{}", &code[..9], &code[code.len() - 4..])
 }
 
+/// A join report as it came, trimmed and without control characters in what's shown.
+pub fn clean_report(report: crate::netlog::JoinReport) -> crate::netlog::JoinReport {
+    let clean = |text: &str| -> String { text.chars().map(|c| if c.is_control() && c != '\n' { ' ' } else { c }).take(2000).collect() };
+    let mut report = report.trimmed();
+    for text in [&mut report.player, &mut report.joined, &mut report.how, &mut report.wisp, &mut report.error, &mut report.cause.title, &mut report.cause.detail] {
+        *text = clean(text);
+    }
+    for fix in [&mut report.cause.player_fix, &mut report.cause.host_fix].into_iter().flatten() {
+        *fix = clean(fix);
+    }
+    for step in &mut report.steps {
+        step.text = clean(&step.text);
+        step.area = clean(&step.area);
+    }
+    report
+}
+
 /// How long a message lasts on the relays: requests and invites a month, presence a quarter of an
 /// hour, and what only matters for a moment (joining, typing) a few minutes.
 pub fn lifetime(message: &Message) -> Duration {
     match message {
         Message::Presence { .. } => Duration::from_secs(15 * 60),
         // Only useful for the minute or two someone waits to join.
-        Message::JoinRequest { .. } | Message::JoinAnswer { .. } => Duration::from_secs(10 * 60),
+        Message::JoinRequest { .. } | Message::JoinAnswer { .. } | Message::Moderate { .. } | Message::ModerateAnswer { .. } => Duration::from_secs(10 * 60),
+        // Whoever asked has gone on, or asks again.
+        Message::ServerChatWatch { .. } | Message::ServerChatLines { .. } | Message::ServerChatSay { .. } | Message::ServerChatSaid { .. } => Duration::from_secs(10 * 60),
         Message::Typing { .. } => Duration::from_secs(60),
-        Message::Receipt { .. } => Duration::from_secs(7 * 24 * 60 * 60),
+        Message::Receipt { .. } | Message::JoinReport { .. } => Duration::from_secs(7 * 24 * 60 * 60),
         _ => Duration::from_secs(30 * 24 * 60 * 60),
     }
 }
@@ -1316,6 +1629,129 @@ mod tests {
             software: None,
             skin_key: None,
         }
+    }
+
+    #[test]
+    fn roles_come_from_friends_and_moderation_goes_both_ways() {
+        use crate::hosting::roles::Power;
+        let (alice, bob, eve) = ("npub1alice", "npub1bob", "npub1eve");
+        let mut b = SocialData { friends: vec![Friend::new(alice, profile("Alice"), 1, None)], ..Default::default() };
+        let given = Message::ServerRole { server_id: "build".into(), server_name: "Build\u{7}".into(), role: Some("Moderator".into()), powers: vec![Power::Kick] };
+        assert_eq!(b.apply("r1", alice, bob, given.clone(), 5), Applied::RoleGiven { from: alice.into(), server: "Build".into(), role: "Moderator".into() });
+        assert_eq!(b.moderating.len(), 1);
+        assert_eq!(b.apply("r2", eve, bob, given, 6), Applied::Nothing, "only friends hand out roles");
+        // A changed role keeps when it was first given.
+        b.apply("r3", alice, bob, Message::ServerRole { server_id: "build".into(), server_name: "Build".into(), role: Some("Admin".into()), powers: vec![Power::Operator] }, 9);
+        assert_eq!((b.moderating.len(), b.moderating[0].role.as_str(), b.moderating[0].since), (1, "Admin", 5));
+        assert_eq!(b.apply("r4", alice, bob, Message::ServerRole { server_id: "build".into(), server_name: "Build".into(), role: None, powers: vec![] }, 10), Applied::RoleTaken { from: alice.into(), server: "Build".into() });
+        assert!(b.moderating.is_empty());
+
+        let asked = b.apply("m1", alice, bob, Message::Moderate { server_id: "build".into(), session: "s1".into(), action: ModAction::Kick { name: "Steve".into() } }, 11);
+        assert!(matches!(asked, Applied::ModerateRequested { ref action, .. } if *action == ModAction::Kick { name: "Steve".into() }));
+        assert_eq!(b.apply("m2", eve, bob, Message::Moderate { server_id: "build".into(), session: "s2".into(), action: ModAction::Stop }, 11), Applied::Nothing);
+        let view = ModView { name: "Build".into(), state: "running".into(), players: vec!["Ste\u{1b}ve".into()], max_players: 10, role: "Moderator".into(), powers: vec![Power::Kick], whitelist: vec![], banned: vec![], console: vec![] };
+        let answered = b.apply("m3", alice, bob, Message::ModerateAnswer { session: "s1".into(), view: Some(view), error: None }, 12);
+        let Applied::ModerateAnswered { view: Some(view), .. } = answered else { panic!("answered") };
+        assert_eq!(view.players, vec!["Steve"], "the host's words are cleaned");
+
+        // Removing a friend forgets their servers.
+        b.apply("r5", alice, bob, Message::ServerRole { server_id: "build".into(), server_name: "Build".into(), role: Some("Admin".into()), powers: vec![] }, 13);
+        b.remove(alice);
+        assert!(b.moderating.is_empty());
+    }
+
+    #[test]
+    fn server_chat_comes_only_from_friends_and_is_cleaned() {
+        use crate::server_chat::ChatLine;
+        let (alice, bob, eve) = ("npub1alice", "npub1bob", "npub1eve");
+        let mut b = SocialData { friends: vec![Friend::new(alice, profile("Alice"), 1, None), Friend::new(eve, profile("Eve"), 1, None)], ..Default::default() };
+        let line = |id: &str, player: &str, text: &str| ChatLine { id: id.into(), player: player.into(), text: text.into(), at: 5, action: false, wisp: true, sent_as: Some("my id\n".into()) };
+        let watch = Message::ServerChatWatch { server_id: "cozy isles/..".into(), after: Some("line 1".into()), open: true };
+        let lines = Message::ServerChatLines { server_id: "isles".into(), lines: vec![line("a", "Alex", "hi\u{7}")], player: Some("Al ex§c_1\u{202e}".into()), refused: Some(" \n".into()), quiet: Some(format!("No\u{202e}pe{}", "e".repeat(400))) };
+        let say = Message::ServerChatSay { server_id: "isles".into(), id: "w\u{1b}1".into(), text: "  hello\nthere ".into() };
+        let said = Message::ServerChatSaid { server_id: "isles".into(), id: "w1".into(), line: Some(line("a", "Alex", "hi")), error: None };
+
+        assert_eq!(b.apply("s1", alice, bob, watch.clone(), 5), Applied::ServerChatWatched { from: alice.into(), server_id: "cozyisles".into(), after: Some("line1".into()), open: true });
+        let clean = ChatLine { sent_as: Some("myid".into()), ..line("a", "Alex", "hi") };
+        let Applied::ServerChatArrived { from, server_id, lines: got, player, refused, quiet } = b.apply("s2", alice, bob, lines.clone(), 5) else { panic!("arrived") };
+        assert_eq!((from.as_str(), server_id.as_str(), got, player.as_deref(), refused), (alice, "isles", vec![clean.clone()], Some("Alexc_1"), None));
+        assert!(quiet.is_some_and(|quiet| quiet.starts_with("Nopee") && quiet.chars().count() == 200));
+        let Applied::ServerChatSaying { from, id, text, .. } = b.apply("s3", alice, bob, say.clone(), 5) else { panic!("saying") };
+        assert_eq!((from.as_str(), id.as_str(), text), (alice, "w1", crate::server_chat::say::clean("  hello\nthere ")));
+        assert_eq!(b.apply("s4", alice, bob, said.clone(), 5), Applied::ServerChatAnswered { from: alice.into(), server_id: "isles".into(), id: "w1".into(), line: Some(clean), error: None });
+
+        // Strangers and blocked people aren't heard, and each copy counts once.
+        b.block(eve, 6);
+        for (n, message) in [watch, lines, say, said].into_iter().enumerate() {
+            assert_eq!(b.apply(&format!("t{n}"), "npub1stranger", bob, message.clone(), 7), Applied::Nothing);
+            assert_eq!(b.apply(&format!("u{n}"), eve, bob, message.clone(), 7), Applied::Nothing);
+            assert_eq!(b.apply(&format!("s{}", n + 1), alice, bob, message.clone(), 7), Applied::Nothing);
+            assert_eq!(lifetime(&message), Duration::from_secs(600));
+        }
+        // Nothing to say, or about nothing.
+        for message in [
+            Message::ServerChatSay { server_id: "isles".into(), id: "w2".into(), text: " \n§ ".into() },
+            Message::ServerChatSay { server_id: "isles".into(), id: "  ".into(), text: "hi".into() },
+            Message::ServerChatWatch { server_id: "//".into(), after: None, open: false },
+        ] {
+            assert_eq!(b.apply(&format!("{message:?}"), alice, bob, message, 8), Applied::Nothing);
+        }
+    }
+
+    #[test]
+    fn a_hosts_lines_are_kept_few_and_fit_to_show() {
+        use crate::server_chat::ChatLine;
+        let line = |id: &str, player: &str, text: &str| ChatLine { id: id.into(), player: player.into(), text: text.into(), at: 5, action: true, wisp: false, sent_as: None };
+        // As it came, and the name and text shown (None: dropped).
+        for (came, shown) in [
+            (line("a", "Alex", "waves"), Some(("Alex", "waves"))),
+            (line("a", " §4[Admin]§r ~Alex\u{202e}\u{200b}\n ", "x"), Some(("4[Admin]r ~Alex", "x"))),
+            (line("a", "Алекс the Great", "x"), Some(("Алекс the Great", "x"))),
+            (line("a", "Alex", "\u{1b}\n"), None),
+            (line("a", "\u{200f}§", "x"), None),
+            (line("?!", "Alex", "x"), None),
+        ] {
+            let cleaned = clean_chat_line(came.clone());
+            assert_eq!(cleaned.as_ref().map(|line| (line.player.as_str(), line.text.as_str())), shown, "{came:?}");
+            assert!(cleaned.is_none_or(|line| line.action && line.sent_as.is_none()));
+        }
+        assert_eq!(clean_chat_line(line("a", &"n".repeat(500), "x")).unwrap().player.len(), 48);
+        assert_eq!(clean_chat_line(line("a", "Alex", &"n".repeat(5000))).unwrap().text.len(), crate::server_chat::TEXT_LIMIT);
+        assert_eq!(clean_chat_line(ChatLine { at: i64::MAX, ..line("a", "Alex", "x") }).unwrap().at, 8_640_000_000_000_000);
+        let mut b = SocialData { friends: vec![Friend::new("npub1alice", profile("Alice"), 1, None)], ..Default::default() };
+        let many = Message::ServerChatLines { server_id: "s".into(), lines: (0..250).map(|n| line(&n.to_string(), "Alex", "x")).collect(), player: None, refused: None, quiet: None };
+        let Applied::ServerChatArrived { lines, .. } = b.apply("m", "npub1alice", "npub1bob", many, 5) else { panic!("arrived") };
+        assert_eq!((lines.len(), lines[0].id.as_str(), lines[99].id.as_str()), (100, "150", "249"), "the newest");
+    }
+
+    #[test]
+    fn a_long_chat_doesnt_make_old_requests_count_twice() {
+        let (alice, bob) = ("npub1alice", "npub1bob");
+        let mut b = SocialData { friends: vec![Friend::new(alice, profile("Alice"), 1, None)], ..Default::default() };
+        let invite = Message::ServerInvite { server: card("build") };
+        assert!(matches!(b.apply("invite", alice, bob, invite.clone(), 5), Applied::ServerInvited { .. }));
+        let lines = Message::ServerChatLines { server_id: "s".into(), lines: vec![], player: None, refused: None, quiet: None };
+        for n in 0..3 * SEEN_LIMIT {
+            assert_ne!(b.apply(&format!("lines-{n}"), alice, bob, lines.clone(), 6), Applied::Nothing);
+        }
+        assert_eq!(b.apply(&format!("lines-{}", 3 * SEEN_LIMIT - 1), alice, bob, lines, 6), Applied::Nothing);
+        assert_eq!(b.apply("invite", alice, bob, invite, 7), Applied::Nothing);
+        assert_eq!((b.seen.len(), b.passing.len()), (1, PASSING_LIMIT));
+        assert!(!serde_json::to_string(&b).unwrap().contains("lines-"), "and it isn't saved");
+    }
+
+    #[test]
+    fn a_message_a_newer_wisp_sends_is_passed_over() {
+        let (alice, bob) = (Keys::generate(), Keys::generate());
+        let sent = |content: &str| {
+            let rumor = EventBuilder::new(Kind::Custom(RUMOR_KIND), content).finalize_unsigned(alice.public_key());
+            unwrap(&bob, &GiftWrapBuilder::new(bob.public_key(), rumor).finalize(&alice).unwrap()).map(|received| received.message)
+        };
+        assert_eq!(sent(r#"{"type":"something-new","serverId":"s"}"#), None);
+        assert_eq!(sent("not even JSON"), None);
+        // New fields in a message we do know are left out, and the ones that may be missing are.
+        assert_eq!(sent(r#"{"type":"server-chat-watch","serverId":"s","colour":"red"}"#), Some(Message::ServerChatWatch { server_id: "s".into(), after: None, open: false }));
+        assert_eq!(sent(r#"{"type":"server-chat-lines","serverId":"s","lines":[{"id":"a","player":"Alex","text":"hi","at":5,"new":1}]}"#).map(|message| matches!(message, Message::ServerChatLines { lines, .. } if lines.len() == 1)), Some(true));
     }
 
     #[test]

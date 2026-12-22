@@ -1,23 +1,24 @@
 import { Check, Copy, Download, Globe2, LoaderCircle, Pencil, Radar, Router, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
-import { checkServerAddress, getPlayit, linkPlayit, onPlayit, openExternal, setUpServerAddress, unlinkPlayit, updateHostedServer } from "../../data/api";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { checkServerAddress, getPlayit, linkPlayit, onConnectionEntry, onPlayit, openExternal, setUpServerAddress, unlinkPlayit, updateHostedServer } from "../../data/api";
 import type { AddressCheck, HostedView, PlayitView } from "../../data/types";
 import { cn } from "../../lib/cn";
 import { useApp } from "../../state/AppContext";
 import { Button } from "../ui/Button";
+import { PLAYIT_TUNNELS } from "./describe";
 
 const message = (failure: unknown) => (failure instanceof Error ? failure.message : String(failure));
 const PLAYIT_DOWNLOAD = "https://playit.gg/download";
 
 /** A value to copy, with what it is. */
-export function CopyLine({ label, value, hint }: { label: string; value: string; hint?: string }) {
+export function CopyLine({ label, value, hint }: { label: string; value: string; hint?: ReactNode }) {
   const [copied, setCopied] = useState(false);
   return (
     <div className="ui-well flex items-center gap-3 rounded-xl bg-ink-900/60 py-2 pl-3.5 pr-2">
       <div className="min-w-0 flex-1">
         <p className="text-[11px] font-bold uppercase tracking-[0.13em] text-mute-2">{label}</p>
         <code className="block truncate font-mono text-sm text-cream-200">{value}</code>
-        {hint && <p className="mt-0.5 text-xs text-mute">{hint}</p>}
+        {hint && <div className="mt-0.5 text-xs text-mute">{hint}</div>}
       </div>
       <button
         type="button"
@@ -51,7 +52,10 @@ export function AddressPanel({ server, onChange }: { server: HostedView; onChang
   const [editing, setEditing] = useState(false);
   const [checking, setChecking] = useState(false);
   const [check, setCheck] = useState<AddressCheck | null>(null);
+  // Why getting the address didn't work, shown with Try again.
+  const [failure, setFailure] = useState<string | null>(null);
   const making = useRef(false);
+  const tried = useRef<string | null>(null);
 
   useEffect(() => {
     getPlayit().then(
@@ -63,6 +67,16 @@ export function AddressPanel({ server, onChange }: { server: HostedView; onChang
       () => setPlayit(null),
     );
   }, []);
+
+  // playit's agent reconnects by itself: what it says lands in the connection log, and the
+  // status line below follows it.
+  useEffect(
+    () =>
+      onConnectionEntry((entry) => {
+        if (entry.area === "playit") void getPlayit().then(setPlayit, () => undefined);
+      }),
+    [],
+  );
 
   // While approving, the hint about a full playit account shows after a while.
   useEffect(() => {
@@ -86,17 +100,27 @@ export function AddressPanel({ server, onChange }: { server: HostedView; onChang
     if (making.current) return;
     making.current = true;
     setStep("making");
+    setFailure(null);
     try {
       onChange(await setUpServerAddress(server.id));
       setCheck(null);
-      notify({ tone: "success", title: "The server has an address", body: "Anyone can join it from there while it runs. Friends with Wisp get the mods too." });
-    } catch (failure: unknown) {
-      notify({ tone: "info", title: "Couldn't get an address from playit", body: message(failure) });
+    } catch (failed: unknown) {
+      setFailure(message(failed));
     } finally {
       making.current = false;
       setStep("idle");
     }
   };
+
+  // Linked: a server without an address gets one by itself, as soon as its page opens (Wisp
+  // also does it when the server starts, and for every server right after linking).
+  const wantsAddress = playit?.builtIn === true && playit.linked && !playit.problem && !playit.overLimit && !server.address && !server.playitOff && !server.addressWentTo;
+  useEffect(() => {
+    if (!wantsAddress || tried.current === server.id) return;
+    tried.current = server.id;
+    void makeAddress();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wantsAddress, server.id]);
 
   // Once you approve Wisp on playit's page, the address comes by itself.
   useEffect(
@@ -147,6 +171,22 @@ export function AddressPanel({ server, onChange }: { server: HostedView; onChang
   };
 
   const running = server.state === "running";
+  // Asked for from here, or by Wisp in the background: either way, how it's going shows here.
+  const asking = step === "making" || (step === "idle" && server.addressAsking && !server.address && !server.addressProblem);
+  const trouble = asking || step === "approving" ? null : (failure ?? (playit?.linked ? server.addressProblem : null));
+  // Wisp keeps this address itself: its tunnel follows the server's port.
+  const kept = Boolean(server.tunnel) && playit?.builtIn === true && playit.linked;
+  const portOff = kept && server.tunnelPort !== null && server.tunnelPort !== server.port;
+  // What's wrong with the playit account itself, with what fixes it.
+  const accountNote = !playit?.builtIn || !playit.linked
+    ? null
+    : playit.overLimit
+      ? "playit switched this computer off: your account has more computers linked than its plan allows. Remove one you don't use any more on playit.gg (Agents); addresses work again by themselves."
+      : playit.unverified
+        ? "Confirm your playit account's email (the link is in playit's email): until then playit makes no new addresses."
+        : playit.guest
+          ? "This computer is linked to a playit guest account, which playit can end, taking every address with it. Link again signed in to playit to keep them."
+          : null;
 
   return (
     <section className="wisp-surface flex flex-col gap-3 rounded-[24px] p-5">
@@ -168,13 +208,35 @@ export function AddressPanel({ server, onChange }: { server: HostedView; onChang
       {server.address && !editing ? (
         <>
           <CopyLine label="From anywhere" value={server.address} hint="Works in any launcher. Only whitelisted players get in." />
+          {accountNote && <p className="rounded-xl bg-amber/8 p-3 text-xs leading-relaxed text-amber-soft">{accountNote}</p>}
+          {kept && (
+            <div className="flex flex-col gap-1 text-xs text-mute">
+              {portOff ? (
+                <p className="flex items-center gap-2 text-amber-soft">
+                  <LoaderCircle size={12} className="animate-spin" aria-hidden="true" />
+                  playit sends players to port {server.tunnelPort}, but the server is on {server.port}. Wisp is pointing it at {server.port}.
+                </p>
+              ) : (
+                <p className="flex items-center gap-2">
+                  <Check size={12} className="text-moss" aria-hidden="true" />
+                  playit sends players to this computer, port {server.port}: the server's. Wisp keeps it that way.
+                </p>
+              )}
+              {running && (
+                <p className="flex items-center gap-2">
+                  <span aria-hidden="true" className={cn("mx-[3px] size-1.5 rounded-full", playit?.connected ? "bg-moss" : "animate-pulse bg-amber")} />
+                  {playit?.connected ? "playit is connected: players can come in through this address." : "playit is reconnecting by itself. Players on it now may drop; the Connections tab says why."}
+                </p>
+              )}
+            </div>
+          )}
           <div className="flex flex-wrap items-center gap-2">
             <Button variant="secondary" className="h-9 px-4 text-xs" icon={checking ? undefined : Radar} onClick={() => void runCheck()} disabled={checking}>
               {checking ? "Checking…" : "Check it"}
             </Button>
             <button type="button" onClick={() => setEditing(true)} className="flex h-8 items-center gap-1.5 rounded-full px-2.5 text-xs font-bold text-mute transition-colors hover:text-cream">
               <Pencil size={12} aria-hidden="true" />
-              Change
+              {kept ? "Use my own address" : "Change"}
             </button>
           </div>
           {check && (
@@ -188,8 +250,28 @@ export function AddressPanel({ server, onChange }: { server: HostedView; onChang
       ) : playit.builtIn ? (
         <div className="ui-well flex flex-col gap-3 rounded-2xl border border-cream/8 bg-ink-900/40 p-4">
           <p className="text-sm leading-relaxed text-cream-300">
-            Get a free address anyone can join from, through playit.gg. Wisp sets it all up{playit.linked ? "." : "; you approve it once in your browser."}
+            {playit.linked
+              ? "A free address anyone can join from, through playit.gg. Wisp makes it and keeps it working by itself."
+              : "Make this server joinable from anywhere, free, through playit.gg. Nothing to install: approve Wisp once in your browser, and Wisp makes and keeps every server's address by itself from then on."}
           </p>
+          {accountNote && <p className="rounded-xl bg-amber/8 p-3 text-xs leading-relaxed text-amber-soft">{accountNote}</p>}
+          {server.addressWentTo && step === "idle" && (
+            <p className="rounded-xl bg-amber/8 p-3 text-xs leading-relaxed text-amber-soft">
+              Your playit account had room for no more addresses, so this server (stopped at the time) gave its address to {server.addressWentTo}. It gets one again
+              when it starts, from whichever server has been stopped longest.
+            </p>
+          )}
+          {trouble && !playit.problem && (
+            <p className="rounded-xl bg-amber/8 p-3 text-xs leading-relaxed text-amber-soft">
+              {trouble}
+              {running && !server.accountFull && " Wisp keeps trying while the server runs."}
+            </p>
+          )}
+          {trouble && server.accountFull && !playit.problem && (
+            <Button icon={Globe2} onClick={() => void openExternal(PLAYIT_TUNNELS)} className="self-start">
+              Open playit.gg
+            </Button>
+          )}
           {playit.problem && step === "idle" && (
             <div className="flex flex-col gap-2 rounded-xl bg-amber/8 p-3 text-xs leading-relaxed text-amber-soft">
               <p>{playit.problem}</p>
@@ -217,8 +299,8 @@ export function AddressPanel({ server, onChange }: { server: HostedView; onChang
               </button>
             </div>
           ) : (
-            <Button onClick={() => void getAddress()} disabled={step === "making"} icon={step === "making" ? undefined : Globe2} className="self-start">
-              {step === "making" ? "Making the tunnel…" : "Get an address"}
+            <Button variant={trouble && server.accountFull ? "secondary" : "primary"} onClick={() => void getAddress()} disabled={asking} icon={asking ? undefined : Globe2} className="self-start">
+              {asking ? "Getting the address from playit…" : !playit.linked ? "Make it public" : trouble ? "Try again" : "Create the address"}
             </Button>
           )}
           <button type="button" onClick={() => setEditing(true)} className="self-start text-xs font-bold text-mute transition-colors hover:text-cream">

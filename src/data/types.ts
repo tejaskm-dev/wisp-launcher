@@ -495,6 +495,13 @@ export interface ChatMessage {
   readBy?: string[];
   /** The message it answers. */
   replyTo?: string;
+  // Only in a server's chat (src-tauri/src/server_chat.rs), where `from` is "me" or "mc:<player>":
+  /** "/me waves": shown as "Alex waves", not as something said. */
+  action?: boolean;
+  /** Said from Wisp rather than in the game. */
+  viaWisp?: boolean;
+  /** Why it didn't go, in the host's words. */
+  problem?: string;
 }
 
 /** Someone writing in a conversation, right now. */
@@ -567,13 +574,49 @@ export interface NotificationPrefs {
   sound: boolean;
 }
 
-/** "party:<id>" or "friend:<code>". */
+/** "party:<id>", "friend:<code>", or a server's: "server:own:…", "server:friend:…", "server:address:…". */
 export type Conversation = string;
 
 export interface ChatSummary {
   conversation: Conversation;
   unread: number;
   last: ChatMessage | null;
+}
+
+/** A server you're in, as the Friends page lists it (src-tauri/src/server_chat.rs). */
+export interface ServerChatSummary {
+  conversation: Conversation;
+  kind: "own" | "friend" | "address";
+  name: string;
+  /** The server's id, for ones hosted with Wisp. */
+  serverId: string | null;
+  /** Who hosts it (friend code, name), for a friend's. */
+  host: string | null;
+  hostName: string | null;
+  /** Where it is, for other servers. */
+  address: string | null;
+  /** "unknown": other servers when you aren't on them. */
+  state: "running" | "starting" | "stopped" | "unknown";
+  /** Who's on, when known; `online` can be known without the names. */
+  players: string[];
+  online: number | null;
+  maxPlayers: number | null;
+  /** The Minecraft name you speak as, once known. */
+  player: string | null;
+  canSend: boolean;
+  /** Why you can't send right now: a full, plain sentence to show in place of the composer. */
+  why: string | null;
+  /** Something about reading worth saying above the chat, or null. */
+  notice: string | null;
+  muted: boolean;
+  unread: number;
+  last: ChatMessage | null;
+  /** You're playing on it right now, from this Wisp. */
+  playing: boolean;
+  /** Servers you host: friends on it can follow the chat from their Wisp. Null otherwise. */
+  shared: boolean | null;
+  /** Servers you host: players who may not write from Wisp. */
+  silenced: string[];
 }
 
 /** What joining a friend's server is doing (src-tauri/src/hosting.rs). */
@@ -612,6 +655,63 @@ export interface JoinProgress {
   doneBytes: number;
   totalBytes: number;
   message: string | null;
+  /** When it failed: what most likely went wrong, and the report to send the host. */
+  report?: JoinReport;
+}
+
+// ── The connection log (src-tauri/src/connections.rs, wisp-core netlog.rs) ──
+
+export type NetLevel = "info" | "warn" | "problem";
+
+/** One thing that happened on the way in to a server, or in a join. */
+export interface NetEntry {
+  at: number;
+  /** The hosted server it's about. */
+  server?: string;
+  /** On the joining side: whose server, or which address or code. */
+  join?: string;
+  level: NetLevel;
+  /** "door", "router", "playit", "link", "join", "relays", "skins", "names", "players", "report", "server", "check". */
+  area: string;
+  text: string;
+}
+
+export interface JoinCause {
+  side: "player" | "host" | "network" | "unknown";
+  title: string;
+  detail: string;
+  playerFix?: string;
+  hostFix?: string;
+}
+
+/** What a player's Wisp found when joining didn't work. */
+export interface JoinReport {
+  id: string;
+  at: number;
+  player: string;
+  joined: string;
+  how: "friend" | "address" | "code";
+  serverId?: string;
+  wisp: string;
+  error: string;
+  cause: JoinCause;
+  steps: NetEntry[];
+}
+
+export interface JoinReportView {
+  report: JoinReport;
+  /** As text, for copying. */
+  text: string;
+  /** Who it can be sent to, if anyone. */
+  sendTo: string | null;
+}
+
+/** A report a player sent about one of your servers. */
+export interface ReceivedReport {
+  from: string;
+  receivedAt: number;
+  report: JoinReport;
+  text: string;
 }
 
 // ── Servers hosted on this computer (src-tauri/src/hosting.rs) ──
@@ -635,6 +735,81 @@ export interface LinkReach {
   routerOpened: boolean;
 }
 
+/** Something a server role lets its members do. */
+export type RolePower = "operator" | "kick" | "ban" | "whitelist" | "game-mode" | "teleport" | "give" | "time-weather" | "wisp-console" | "wisp-power";
+
+export interface ServerRole {
+  id: string;
+  name: string;
+  powers: RolePower[];
+}
+
+export interface RoleMember {
+  /** As the player writes it. */
+  name: string;
+  /** A role's id. */
+  role: string;
+  /** Their friend code, when they're a friend with Wisp (then they can use their role from their own Wisp). */
+  friend?: string;
+}
+
+export interface ServerRoles {
+  roles: ServerRole[];
+  members: RoleMember[];
+  /** Players Wisp made operators for their role. */
+  opped?: string[];
+  /** LuckPerms commands waiting for the server to be up. */
+  queued?: string[];
+  /** LuckPerms isn't out for this Minecraft version yet: roles go by operator levels until it is. */
+  levelsOnly?: boolean;
+}
+
+/** A friend's server we have a role on. */
+export interface ModeratedServer {
+  /** The host's friend code. */
+  host: string;
+  hostName: string;
+  serverId: string;
+  serverName: string;
+  role: string;
+  powers: RolePower[];
+  since: number;
+}
+
+/** A friend's server as our role lets us see it. */
+export interface ModView {
+  name: string;
+  state: "stopped" | "preparing" | "starting" | "running" | "stopping" | "crashed";
+  players: string[];
+  maxPlayers: number;
+  role: string;
+  powers: RolePower[];
+  whitelist: string[];
+  banned: string[];
+  console: string[];
+}
+
+/** What we ask a friend's Wisp to do on their server. */
+export type ModAction =
+  | { kind: "look" }
+  | { kind: "kick"; name: string }
+  | { kind: "ban"; name: string }
+  | { kind: "pardon"; name: string }
+  | { kind: "whitelist"; name: string; add: boolean }
+  | { kind: "command"; command: string }
+  | { kind: "start" }
+  | { kind: "stop" }
+  | { kind: "restart" };
+
+/** What a change to roles did. */
+export interface RolesChanged {
+  server: HostedView;
+  /** Plugins or mods Wisp added so roles work. */
+  added: string[];
+  /** Some of it applies when the server restarts. */
+  restart: boolean;
+}
+
 export interface HostedServer {
   id: string;
   name: string;
@@ -655,6 +830,12 @@ export interface HostedServer {
   icon?: string;
   /** The address people join from anywhere: a playit tunnel's, or your own. */
   address?: string;
+  /** The playit tunnel behind `address`, when Wisp made it and keeps it right. */
+  tunnel?: string;
+  /** You took the playit address away (or use your own): Wisp makes none by itself. */
+  playitOff?: boolean;
+  /** The playit account was full, so this stopped server gave its address to the one named. */
+  addressWentTo?: string;
   /** A plugin server (Paper and its kin) instead of the loader's own. */
   software?: ServerSoftware;
   startWithWisp?: boolean;
@@ -664,6 +845,12 @@ export interface HostedServer {
   jvmArgs?: string;
   /** Its own Java (8, 17, 21, 25); absent lets Wisp pick. */
   javaMajor?: number;
+  /** Its roles and who has them. */
+  roles: ServerRoles;
+  /** Simple Voice Chat, once Wisp set it up: its port here, and where players' voice comes in. */
+  voice?: { port: number; tunnel?: string; address?: string };
+  /** The host said "Not now" to setting up voice chat. */
+  voiceAsked?: boolean;
 }
 
 export type ServerSoftware = "paper" | "purpur" | "folia" | "spigot";
@@ -747,6 +934,16 @@ export interface HostedView extends HostedServer {
   setAside: SetAsideMod[];
   /** Its join code: anyone with Wisp joins with it. */
   code: string | null;
+  /** Where playit's tunnel sends players on this computer, as playit last said (Wisp points it back at `port` when it isn't). */
+  tunnelPort: number | null;
+  /** Wisp is asking playit for its address right now. */
+  addressAsking: boolean;
+  /** Why playit's address couldn't be made or checked, the last time Wisp tried. */
+  addressProblem: string | null;
+  /** That's because the playit account has no room for another: you make some on playit.gg. */
+  accountFull: boolean;
+  /** Simple Voice Chat is in its mods or plugins. */
+  voiceChat: boolean;
 }
 
 /** playit.gg on this computer (src-tauri/src/playit.rs). */
@@ -757,8 +954,16 @@ export interface PlayitView {
   /** The claim page, while Wisp waits for you to approve it. */
   linking: string | null;
   running: boolean;
+  /** Connected to playit.gg right now (it reconnects by itself when it isn't). */
+  connected: boolean;
   /** Something wrong with the link to show (playit.gg forgot this computer), if anything. */
   problem: string | null;
+  /** A guest playit account: playit can end it, and every address with it. */
+  guest: boolean;
+  /** The playit account's email isn't confirmed: no new addresses until it is. */
+  unverified: boolean;
+  /** playit switched this computer off: the account has more computers than its plan allows. */
+  overLimit: boolean;
   /** playit's licence, shown in About by builds that carry its agent. */
   notice: string | null;
 }
@@ -784,6 +989,8 @@ export interface NewHostedServer {
   /** Ticked "I agree to the Minecraft EULA". */
   eula: boolean;
   software: ServerSoftware | null;
+  /** Who can join: false is friends with Wisp only (Wisp makes it no public address by itself). */
+  public?: boolean;
 }
 
 export interface ServerChanges {

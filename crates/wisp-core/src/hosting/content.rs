@@ -12,7 +12,7 @@ use super::HostedServer;
 use crate::HttpClient;
 use crate::instances::Loader;
 use crate::launch::{self, Download};
-use crate::modrinth::{self, ProjectType, ProjectVersion};
+use crate::modrinth::{self, ProjectType, ProjectVersion, VersionFile};
 
 /// Which project each file came from, for what Wisp installed.
 const INDEX: &str = ".wisp-content.json";
@@ -161,14 +161,41 @@ fn best(versions: Vec<ProjectVersion>) -> Option<ProjectVersion> {
     newest(&mut releases).or_else(|| newest(&mut others))
 }
 
+/// Whether Modrinth has a version of a project for this server (new Minecraft versions wait for
+/// theirs).
+pub async fn has_version(client: &HttpClient, server: &HostedServer, project_id: &str) -> Result<bool, String> {
+    let (_, loaders) = kind_of(server).ok_or("This server can't take mods.")?;
+    let versions = modrinth::project_versions(client, project_id, &loaders, &[server.game_version.as_str()]).await.map_err(|error| error.to_string())?;
+    Ok(best(versions).is_some())
+}
+
 /// Installs a project from Modrinth into the server, with the projects it requires. Returns the
 /// names of what was added or updated.
 pub async fn install(client: &HttpClient, server: &HostedServer, dir: &Path, project_id: &str) -> Result<Vec<String>, String> {
+    install_from(client, server, dir, project_id, None).await
+}
+
+/// Installs exactly this version of a project (over any other), with the projects it requires.
+pub(super) async fn install_version(client: &HttpClient, server: &HostedServer, dir: &Path, version: ProjectVersion) -> Result<Vec<String>, String> {
+    let project = version.project_id.clone();
+    install_from(client, server, dir, &project, Some(version)).await
+}
+
+/// A version's jar.
+pub(super) fn jar_of(version: &ProjectVersion) -> Option<&VersionFile> {
+    let jar = |file: &&VersionFile| file.filename.ends_with(".jar");
+    version.files.iter().find(|file| file.primary && jar(file)).or_else(|| version.files.iter().find(jar))
+}
+
+async fn install_from(client: &HttpClient, server: &HostedServer, dir: &Path, project_id: &str, mut exactly: Option<ProjectVersion>) -> Result<Vec<String>, String> {
     let folder_name = folder_of(server).ok_or("Vanilla servers take neither plugins nor mods. Make a Paper server for plugins, or a modded one for mods.")?;
     let (_, loaders) = kind_of(server).ok_or("This server can't take mods.")?;
     let folder = dir.join(folder_name);
     std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
     let mut known = index(dir);
+    // What's in the folder that Wisp didn't fetch (copied from the instance, or added by hand),
+    // by Modrinth project: never fetched a second time, which would load the same mod twice.
+    let present = present_projects(client, &folder, &known).await;
     let mut installed = Vec::new();
     let mut seen = HashSet::new();
     let mut queue = vec![(project_id.to_string(), true)];
@@ -177,12 +204,18 @@ pub async fn install(client: &HttpClient, server: &HostedServer, dir: &Path, pro
             continue;
         }
         // What it needs that's here already stays as it is.
-        if !explicit && known.values().any(|known| *known == project) {
+        if !explicit && (known.values().any(|known| *known == project) || present.contains(&project)) {
             continue;
         }
         let details = modrinth::project(client, &project).await.map_err(|error| error.to_string())?;
-        let versions = modrinth::project_versions(client, &details.id, &loaders, &[server.game_version.as_str()]).await.map_err(|error| error.to_string())?;
-        let Some(version) = best(versions) else {
+        if present.contains(&details.id) {
+            continue;
+        }
+        let version = match exactly.take_if(|_| explicit) {
+            Some(version) => Some(version),
+            None => best(modrinth::project_versions(client, &details.id, &loaders, &[server.game_version.as_str()]).await.map_err(|error| error.to_string())?),
+        };
+        let Some(version) = version else {
             if explicit {
                 let made_for = match server.software {
                     Some(software) => software.display_name(),
@@ -192,7 +225,7 @@ pub async fn install(client: &HttpClient, server: &HostedServer, dir: &Path, pro
             }
             continue;
         };
-        let Some(file) = version.files.iter().find(|file| file.primary && file.filename.ends_with(".jar")).or_else(|| version.files.iter().find(|file| file.filename.ends_with(".jar"))) else {
+        let Some(file) = jar_of(&version) else {
             continue;
         };
         if !plain_name(&file.filename) {
@@ -223,6 +256,26 @@ pub async fn install(client: &HttpClient, server: &HostedServer, dir: &Path, pro
     }
     write_index(dir, &known).map_err(|error| error.to_string())?;
     Ok(installed)
+}
+
+/// The Modrinth projects of the jars in a folder that the index doesn't know, by their hashes.
+async fn present_projects(client: &HttpClient, folder: &Path, known: &HashMap<String, String>) -> HashSet<String> {
+    let hashes: Vec<String> = std::fs::read_dir(folder)
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter(|entry| {
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    name.ends_with(".jar") && !known.contains_key(&name)
+                })
+                .filter_map(|entry| crate::inventory::sha1_of(&entry.path()))
+                .collect()
+        })
+        .unwrap_or_default();
+    match modrinth::versions_by_hashes(client, &hashes).await {
+        Ok(found) => found.into_values().map(|version| version.project_id).collect(),
+        Err(_) => HashSet::new(),
+    }
 }
 
 /// Adds a file you have to the server, as an instance takes one: a plugin or mod jar into its

@@ -22,11 +22,13 @@ pub mod loaders;
 pub mod modpack;
 pub mod modrinth;
 pub mod nbt;
+pub mod netlog;
 pub mod notifications;
 pub mod performance;
 #[cfg(feature = "playit")]
 pub mod playit;
 pub mod screenshots;
+pub mod server_chat;
 pub mod servers;
 pub mod settings;
 pub mod skin_depth;
