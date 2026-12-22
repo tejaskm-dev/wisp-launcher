@@ -6,6 +6,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::Serialize;
 
+use crate::disk;
 use crate::nbt::{self, Tag};
 
 pub const SAVES: &str = "saves";
@@ -309,37 +310,80 @@ pub fn import_zip(zip_path: &Path, game_dir: &Path, name: &str) -> std::io::Resu
 }
 
 /// Copies a world folder (one with a level.dat) into the saves folder under a name no other
-/// world has. Returns the new world's folder name.
+/// world has. Returns the new world's folder name. It appears there once all of it is copied, so
+/// a crash or a full disk never leaves half a world in the list.
 pub fn import_folder(source: &Path, game_dir: &Path, name: &str) -> std::io::Result<String> {
     if !source.join("level.dat").is_file() {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "there's no world (level.dat) in it"));
     }
     let saves = game_dir.join(SAVES);
-    std::fs::create_dir_all(&saves)?;
-    let folder = unused_name(&saves, name);
-    let target = saves.join(&folder);
-    let mut pending = vec![source.to_path_buf()];
-    while let Some(dir) = pending.pop() {
-        for entry in std::fs::read_dir(&dir)?.flatten() {
+    disk::create_dir_all(&saves)?;
+    let copy = crate::swap::Waiting::new(&saves, "import")?;
+    let mut pending = vec![(source.to_path_buf(), copy.path().join("world"))];
+    let mut folders = Vec::new();
+    while let Some((from, to)) = pending.pop() {
+        disk::create_dir_all(&to)?;
+        for entry in std::fs::read_dir(&from)? {
+            let entry = entry?;
             let kind = entry.file_type()?;
-            let path = entry.path();
-            let relative = path.strip_prefix(source).map_err(std::io::Error::other)?;
             if kind.is_dir() {
-                std::fs::create_dir_all(target.join(relative))?;
-                pending.push(path);
+                pending.push((entry.path(), to.join(entry.file_name())));
             } else if kind.is_file() && entry.file_name() != SESSION_LOCK {
-                if let Some(parent) = target.join(relative).parent() {
-                    std::fs::create_dir_all(parent)?;
-                }
-                std::fs::copy(&path, target.join(relative))?;
+                disk::copy(&entry.path(), &to.join(entry.file_name()))?;
             }
         }
+        folders.push(to);
     }
+    for folder in &folders {
+        disk::sync_dir(folder)?;
+    }
+    disk::barrier(&saves)?;
+    let folder = unused_name(&saves, name);
+    disk::rename(&copy.path().join("world"), &saves.join(&folder))?;
+    disk::sync_dir(&saves)?;
     Ok(folder)
 }
 
+/// Whether Minecraft has a world open right now: it holds a lock on session.lock while it does,
+/// whoever started it.
+pub fn is_open(world_dir: &Path) -> bool {
+    let path = world_dir.join(SESSION_LOCK);
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        let Ok(file) = std::fs::File::options().read(true).write(true).open(&path) else { return false };
+        // Java locks files the POSIX way. This only asks who holds it, and takes nothing.
+        let mut ask: libc::flock = unsafe { std::mem::zeroed() };
+        ask.l_type = libc::F_WRLCK as _;
+        ask.l_whence = libc::SEEK_SET as _;
+        let asked = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETLK, &mut ask) };
+        asked == 0 && ask.l_type != libc::F_UNLCK as libc::c_short
+    }
+    #[cfg(not(unix))]
+    {
+        // On Windows a locked part of a file can't be read: that's the answer.
+        std::fs::read(&path).is_err_and(|error| matches!(error.raw_os_error(), Some(32 | 33)))
+    }
+}
+
+/// A world's seed, which tells it from another world in a folder of the same name. 26.x keeps it
+/// in its own file; older versions in level.dat.
+pub fn seed(world_dir: &Path) -> Option<i64> {
+    let read = |path: &str| nbt::read_file(&world_dir.join(path)).ok();
+    seed_in(read("data/minecraft/world_gen_settings.dat").as_ref()).or_else(|| seed_in(read("level.dat").as_ref()))
+}
+
+/// The seed in one of the files that can hold it.
+pub(crate) fn seed_in(root: Option<&Tag>) -> Option<i64> {
+    let places: [&[&str]; 3] = [&["data", "seed"], &["Data", "WorldGenSettings", "seed"], &["Data", "RandomSeed"]];
+    places.iter().find_map(|path| match root?.at(path) {
+        Some(Tag::Long(seed)) => Some(*seed),
+        _ => None,
+    })
+}
+
 /// A folder name for a new world: the name made safe, with " (2)" and so on if it's taken.
-fn unused_name(saves: &Path, name: &str) -> String {
+pub(crate) fn unused_name(saves: &Path, name: &str) -> String {
     let cleaned: String = name
         .chars()
         .map(|c| {
@@ -360,7 +404,8 @@ fn unused_name(saves: &Path, name: &str) -> String {
     };
     let mut candidate = base.clone();
     let mut counter = 2;
-    while saves.join(&candidate).exists() {
+    // (Something there that can't be looked at is still something there.)
+    while std::fs::symlink_metadata(saves.join(&candidate)).is_ok() || !crate::swap::windows_can_name(&candidate) {
         candidate = format!("{base} ({counter})");
         counter += 1;
     }
@@ -485,6 +530,79 @@ mod tests {
         assert!(game.join("saves/Cherry Hills (2)/players/stats/a.json").is_file());
         assert!(!game.join("saves/Cherry Hills (2)").join(SESSION_LOCK).exists());
         assert!(import_folder(&root, &game, "Nope").is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_copied_world_appears_whole_or_not_at_all() {
+        use crate::disk::faults::{Trouble, with};
+        let root = std::env::temp_dir().join(format!("wisp-import-world-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let source = root.join("source");
+        std::fs::create_dir_all(source.join("region")).unwrap();
+        std::fs::write(source.join("level.dat"), b"level").unwrap();
+        std::fs::write(source.join("region/r.0.0.mca"), vec![3u8; 9000]).unwrap();
+        std::fs::write(source.join(SESSION_LOCK), b"x").unwrap();
+        let game = root.join("game");
+        let steps = with(Trouble::None, 0, None, || import_folder(&source, &game, "Home").unwrap()).steps;
+        assert!(!game.join("saves/Home").join(SESSION_LOCK).exists());
+        for trouble in [Trouble::Crash, Trouble::PowerCut { names: true }, Trouble::Full] {
+            for at in 1..=steps {
+                let _ = std::fs::remove_dir_all(&game);
+                let outcome = with(trouble, at, None, || import_folder(&source, &game, "Home"));
+                crate::swap::recover(&game.join("saves")).unwrap();
+                let worlds = list(&game);
+                if outcome.result.is_ok() {
+                    assert_eq!(worlds.len(), 1);
+                }
+                for world in worlds {
+                    let dir = game.join("saves").join(world.folder);
+                    assert_eq!(std::fs::read(dir.join("level.dat")).unwrap(), b"level", "{trouble:?} at {at}");
+                    assert_eq!(std::fs::read(dir.join("region/r.0.0.mca")).unwrap().len(), 9000, "{trouble:?} at {at}");
+                }
+                assert!(!game.join("saves/.wisp-swap").exists());
+            }
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Another program holding session.lock the way Java does.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn knows_when_minecraft_has_a_world_open() {
+        let root = std::env::temp_dir().join(format!("wisp-open-world-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        assert!(!is_open(&root));
+        let lock = root.join(SESSION_LOCK);
+        std::fs::write(&lock, "\u{2603}").unwrap();
+        assert!(!is_open(&root));
+        let script = "import fcntl,sys\nf=open(sys.argv[1],'r+')\nfcntl.lockf(f,fcntl.LOCK_EX)\nprint('held',flush=True)\nsys.stdin.read()";
+        let Ok(mut other) = std::process::Command::new("python3").args(["-c", script]).arg(&lock).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn() else { return };
+        let mut line = String::new();
+        std::io::BufRead::read_line(&mut std::io::BufReader::new(other.stdout.take().unwrap()), &mut line).unwrap();
+        if line.trim() == "held" {
+            assert!(is_open(&root));
+            drop(other.stdin.take());
+            other.wait().unwrap();
+            assert!(!is_open(&root));
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_seed_is_read_from_old_and_new_worlds() {
+        let root = std::env::temp_dir().join(format!("wisp-seed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let compound = |fields: Vec<(&str, Tag)>| Tag::Compound(fields.into_iter().map(|(name, tag)| (name.to_string(), tag)).collect());
+        std::fs::create_dir_all(root.join("data/minecraft")).unwrap();
+        assert_eq!(seed(&root), None);
+        std::fs::write(root.join("level.dat"), nbt::to_bytes(&compound(vec![("Data", compound(vec![("RandomSeed", Tag::Long(5))]))]))).unwrap();
+        assert_eq!(seed(&root), Some(5));
+        std::fs::write(root.join("level.dat"), nbt::to_bytes(&compound(vec![("Data", compound(vec![("WorldGenSettings", compound(vec![("seed", Tag::Long(-6))]))]))]))).unwrap();
+        assert_eq!(seed(&root), Some(-6));
+        std::fs::write(root.join("data/minecraft/world_gen_settings.dat"), nbt::to_bytes(&compound(vec![("data", compound(vec![("seed", Tag::Long(7))]))]))).unwrap();
+        assert_eq!(seed(&root), Some(7));
         std::fs::remove_dir_all(root).unwrap();
     }
 }

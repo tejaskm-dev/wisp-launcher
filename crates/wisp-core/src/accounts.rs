@@ -77,6 +77,11 @@ impl AccountStore {
             .find(|account| account.id == active)
     }
 
+    /// Every account's name.
+    pub fn names(&self) -> Vec<String> {
+        self.read().accounts.into_iter().map(|account| account.name).collect()
+    }
+
     /// Adds (or re-selects) an offline account and makes it the active one.
     pub fn add_offline(&self, name: &str) -> Result<Account, AccountError> {
         let name = name.trim();

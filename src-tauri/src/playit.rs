@@ -26,8 +26,16 @@ pub struct PlayitView {
     linking: Option<String>,
     /// The agent is carrying players right now.
     running: bool,
+    /// The agent is connected to playit.gg right now (it reconnects by itself when it isn't).
+    connected: bool,
     /// Something wrong with the link that the player should know (playit.gg forgot this computer).
     problem: Option<String>,
+    /// The account is a guest one: playit can end it, and every address with it.
+    guest: bool,
+    /// The account's email isn't confirmed: playit makes no new addresses until it is.
+    unverified: bool,
+    /// playit switched this computer off: the account has more computers than its plan allows.
+    over_limit: bool,
     /// playit's licence, which builds carrying its agent show (in About).
     notice: Option<&'static str>,
 }
@@ -46,6 +54,55 @@ fn secret_path(paths: &Paths) -> std::path::PathBuf {
 #[cfg_attr(not(feature = "playit"), allow(dead_code))]
 fn claim_path(paths: &Paths) -> std::path::PathBuf {
     paths.data.join("playit").join("linking.json")
+}
+
+/// What the other servers here hold: their tunnels and ports aren't a server's to take, except
+/// `givable` (stopped servers' tunnels, unused longest first) when the account is full.
+#[derive(Default)]
+#[cfg_attr(not(feature = "playit"), allow(dead_code))]
+pub struct Taken {
+    pub tunnels: Vec<String>,
+    pub ports: Vec<u16>,
+    pub givable: Vec<String>,
+    pub waits: bool,
+}
+
+/// Why a server's address couldn't be made or checked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AddressProblem {
+    pub message: String,
+    /// The playit account has no room for another address: the player makes some on playit.gg,
+    /// and Wisp gets the address by itself after that.
+    pub full: bool,
+}
+
+impl From<String> for AddressProblem {
+    fn from(message: String) -> Self {
+        Self { message, full: false }
+    }
+}
+
+/// A server's tunnel after Wisp kept it right.
+pub struct KeptTunnel {
+    pub id: String,
+    pub address: String,
+    /// It pointed at this other port here, and now points at the server's.
+    pub moved_from: Option<u16>,
+    /// It's new (the server's old one was gone), so the address is new too.
+    pub made: bool,
+    /// The account was full, so this tunnel was taken from the stopped server that had it.
+    pub taken_from: Option<String>,
+}
+
+/// What playit last said about one of this computer's tunnels.
+#[derive(Debug, Clone)]
+#[cfg_attr(not(feature = "playit"), allow(dead_code))]
+pub struct KnownTunnel {
+    pub id: String,
+    pub address: String,
+    pub local_port: u16,
+    /// It sends players to this computer itself (127.0.0.1).
+    pub here: bool,
 }
 
 /// This computer's playit secret, once linked.
@@ -81,6 +138,12 @@ mod built_in {
         pub agent: tokio::sync::Mutex<Option<Agent>>,
         /// The last check of the link: when, and what was wrong (None when fine).
         checked: SyncMutex<Option<(Instant, Option<String>)>>,
+        /// The tunnels playit last said this computer has.
+        pub tunnels: SyncMutex<Vec<super::KnownTunnel>>,
+        /// What playit last said about the account: a guest one, email not confirmed.
+        pub account: SyncMutex<(bool, bool)>,
+        /// playit switched this computer off for having too many on the account.
+        pub over_limit: std::sync::atomic::AtomicBool,
     }
 
     #[derive(Clone, serde::Serialize)]
@@ -164,6 +227,72 @@ mod built_in {
         app.state::<Playit>().agent.try_lock().ok().is_some_and(|agent| agent.as_ref().is_some_and(Agent::running))
     }
 
+    pub fn connected(app: &AppHandle) -> bool {
+        app.state::<Playit>().agent.try_lock().ok().is_some_and(|agent| agent.as_ref().is_some_and(Agent::connected))
+    }
+
+    /// Writes the agent's notes in the connection log, and tells the player what needs them.
+    fn notes(app: &AppHandle) -> playit::Notes {
+        use wisp_core::netlog::Level;
+        use wisp_core::notifications::{Category, Notification};
+        use wisp_core::playit::AgentNote;
+        let app = app.clone();
+        // The last time a dropped connection was written down (a flapping network would fill the
+        // log otherwise: every drop is noted, but only one "trying again" a minute).
+        let last_lost = std::sync::Arc::new(SyncMutex::new(None::<Instant>));
+        std::sync::Arc::new(move |note: AgentNote| {
+            let log = |level, text: &str| crate::connections::note(&app, None, level, "playit", text);
+            match note {
+                AgentNote::Connected => {
+                    app.state::<Playit>().over_limit.store(false, std::sync::atomic::Ordering::SeqCst);
+                    log(Level::Info, "Connected to playit.gg: players can come in through the server's playit address.");
+                }
+                AgentNote::OverLimit => {
+                    let was = app.state::<Playit>().over_limit.swap(true, std::sync::atomic::Ordering::SeqCst);
+                    if !was {
+                        log(Level::Problem, &format!("playit switched this computer off: {}.", playit::why_off("AgentOverLimit")));
+                        let notification = Notification::new(format!("playit-over-limit:{}", now_ms()), Category::Servers, "playit switched this computer off", now_ms())
+                            .body("Your playit account has more computers linked than its plan allows. Remove one you don't use any more on playit.gg (Agents); your servers' addresses work again by themselves.");
+                        crate::notifications::push(&app, notification, false);
+                    }
+                }
+                AgentNote::Account { guest, unverified } => {
+                    let before = std::mem::replace(&mut *lock(&app.state::<Playit>().account), (guest, unverified));
+                    if guest && !before.0 {
+                        log(Level::Warn, "This computer is linked to a playit guest account. playit can end guest accounts, and every address with them: link again signed in to keep your addresses.");
+                    }
+                    if unverified && !before.1 {
+                        log(Level::Warn, "The playit account's email isn't confirmed: playit makes no new addresses until it is (the link is in playit's email).");
+                    }
+                }
+                AgentNote::Lost { why, retry_in } => {
+                    let mut last = lock(&last_lost);
+                    if last.is_none_or(|at| at.elapsed() > Duration::from_secs(60)) {
+                        *last = Some(Instant::now());
+                        log(Level::Problem, &format!("Lost playit.gg: {why}. Players can't come in through the playit address until it's back; trying again in {} s (and on its own after that).", retry_in.as_secs()));
+                    }
+                }
+                AgentNote::NotLinked => {
+                    log(Level::Problem, "playit.gg no longer takes this computer's key (it was removed there, or the guest account it was linked with ended). Link it again on a server's page.");
+                    lock(&app.state::<Playit>().checked).take();
+                    let notification = Notification::new(format!("playit-unlinked:{}", now_ms()), Category::Servers, "playit.gg forgot this computer", now_ms())
+                        .body("Your servers' playit addresses stopped working. Link playit again on a server's page (signing in to playit, not a guest account, keeps it).");
+                    crate::notifications::push(&app, notification, false);
+                }
+                AgentNote::TunnelOff { address, reason } => log(Level::Problem, &format!("playit turned the tunnel for {address} off: {}. Players can't join by that address until then.", playit::why_off(&reason))),
+                AgentNote::TunnelOn { address } => log(Level::Info, &format!("The tunnel for {address} is on again.")),
+                AgentNote::Trouble { what, count, here } => log(if here { Level::Problem } else { Level::Warn }, &format!("{count}× {what}.")),
+                AgentNote::Tunnels(tunnels) => {
+                    let known: Vec<super::KnownTunnel> = tunnels.into_iter().map(|tunnel| super::KnownTunnel { id: tunnel.id, address: tunnel.address, local_port: tunnel.local_port, here: tunnel.here }).collect();
+                    *lock(&app.state::<Playit>().tunnels) = known.clone();
+                    // Every server's address and port checked against what playit says.
+                    crate::hosting::playit_tunnels(&app, &known);
+                }
+            }
+            crate::hosting::playit_changed(&app);
+        })
+    }
+
     /// Opens playit's claim page and waits (in the background) for the player to approve. The
     /// same link carries on however often the page is opened again, and after Wisp restarts, so
     /// playit.gg doesn't make a second agent for one computer.
@@ -216,6 +345,12 @@ mod built_in {
                 Ok(secret) => match save(&app, &secret) {
                     Ok(()) => {
                         lock(&app.state::<Playit>().checked).take();
+                        // An agent still going with the key before this one makes way for it.
+                        if let Some(agent) = app.state::<Playit>().agent.lock().await.take() {
+                            agent.stop();
+                        }
+                        // Every server gets its address now, by itself.
+                        crate::hosting::playit_linked(&app);
                         Event::Linked
                     }
                     Err(error) => Event::Failed { message: format!("Couldn't keep playit's key: {error}") },
@@ -244,6 +379,7 @@ mod built_in {
     pub async fn unlink(app: &AppHandle) {
         lock(&app.state::<Playit>().linking).take();
         lock(&app.state::<Playit>().checked).take();
+        lock(&app.state::<Playit>().tunnels).clear();
         forget_pending(app);
         if let Some(agent) = app.state::<Playit>().agent.lock().await.take() {
             agent.stop();
@@ -251,12 +387,64 @@ mod built_in {
         let _ = std::fs::remove_file(secret_path(&app.state::<Paths>()));
     }
 
-    /// The tunnel to a server's port (made if needed), and its address. `keep_ports` are the
-    /// other servers' here, whose tunnels mustn't be reused.
-    pub async fn tunnel_for(app: &AppHandle, name: &str, port: u16, keep_ports: &[u16]) -> Result<String, String> {
+    /// Connects the agent once, so playit.gg knows its version: until a new link's agent has, it
+    /// counts as too old to have tunnels made for it. Whether it connected.
+    async fn introduced(app: &AppHandle) -> bool {
+        if ensure_running(app).await.is_err() {
+            return false;
+        }
+        for _ in 0..40 {
+            if connected(app) {
+                // playit.gg takes a moment to note it.
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                if !crate::hosting::any_live(app) {
+                    stop(app).await;
+                }
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        false
+    }
+
+    /// A server's tunnel, kept pointed at its port (made if it has none), and its address.
+    pub async fn keep_tunnel(app: &AppHandle, tunnel_id: Option<&str>, address: Option<&str>, name: &str, port: u16, taken: &playit::Taken) -> Result<super::KeptTunnel, super::AddressProblem> {
+        let secret = secret(app).ok_or_else(|| "Link Wisp to playit.gg first.".to_string())?;
+        let mut kept = playit::keep_tunnel(&secret, tunnel_id, address, name, port, taken).await;
+        if matches!(kept, Err(PlayitError::TooOld)) && introduced(app).await {
+            kept = playit::keep_tunnel(&secret, tunnel_id, address, name, port, taken).await;
+        }
+        let kept = kept.map_err(|error| super::AddressProblem { message: error.to_string(), full: matches!(error, PlayitError::Full { .. }) })?;
+        // The agent carries it at once, rather than within half a minute.
+        if let Some(agent) = app.state::<Playit>().agent.lock().await.as_ref() {
+            agent.refresh();
+        }
+        Ok(super::KeptTunnel { id: kept.tunnel.id, address: kept.tunnel.address, moved_from: kept.moved_from, made: kept.made, taken_from: kept.taken_from })
+    }
+
+    /// Keeps a UDP tunnel to a port here (voice chat), and says its id and address.
+    pub async fn keep_udp_tunnel(app: &AppHandle, tunnel_id: Option<&str>, name: &str, port: u16) -> Result<(String, String), String> {
         let secret = secret(app).ok_or("Link Wisp to playit.gg first.")?;
-        let tunnel = playit::tunnel_to(&secret, name, port, keep_ports).await.map_err(|error| error.to_string())?;
-        Ok(tunnel.address)
+        let mut kept = playit::keep_udp_tunnel(&secret, tunnel_id, name, port).await;
+        if matches!(kept, Err(PlayitError::TooOld)) && introduced(app).await {
+            kept = playit::keep_udp_tunnel(&secret, tunnel_id, name, port).await;
+        }
+        let tunnel = kept.map_err(|error| error.to_string())?;
+        if let Some(agent) = app.state::<Playit>().agent.lock().await.as_ref() {
+            agent.refresh();
+        }
+        Ok((tunnel.id, tunnel.address))
+    }
+
+    /// Deletes a tunnel this computer no longer needs on playit.gg, so the account has room.
+    pub async fn drop_tunnel(app: &AppHandle, id: &str) -> Result<(), String> {
+        let secret = secret(app).ok_or("Link Wisp to playit.gg first.")?;
+        playit::drop_tunnel(&secret, id).await.map_err(|error| error.to_string())?;
+        lock(&app.state::<Playit>().tunnels).retain(|tunnel| tunnel.id != id);
+        if let Some(agent) = app.state::<Playit>().agent.lock().await.as_ref() {
+            agent.refresh();
+        }
+        Ok(())
     }
 
     /// Starts the agent, if this computer is linked and it isn't going already.
@@ -269,7 +457,7 @@ mod built_in {
         if agent.as_ref().is_some_and(Agent::running) {
             return Ok(());
         }
-        *agent = Some(Agent::start(&secret).await.map_err(|error| error.to_string())?);
+        *agent = Some(Agent::start(&secret, notes(app)).await.map_err(|error| error.to_string())?);
         Ok(())
     }
 
@@ -298,16 +486,24 @@ pub fn manage(app: &tauri::App) {
 #[tauri::command]
 pub async fn get_playit(app: AppHandle) -> Result<PlayitView, String> {
     #[cfg(feature = "playit")]
-    return Ok(PlayitView {
-        built_in: true,
-        linked: secret(&app).is_some(),
-        linking: built_in::linking_url(&app),
-        running: built_in::running(&app),
-        problem: built_in::problem(&app).await,
-        notice: NOTICE,
-    });
+    {
+        let state = app.state::<Playit>();
+        let (guest, unverified) = state.account.lock().map(|account| *account).unwrap_or_default();
+        return Ok(PlayitView {
+            built_in: true,
+            linked: secret(&app).is_some(),
+            linking: built_in::linking_url(&app),
+            running: built_in::running(&app),
+            connected: built_in::connected(&app),
+            problem: built_in::problem(&app).await,
+            guest,
+            unverified,
+            over_limit: state.over_limit.load(std::sync::atomic::Ordering::SeqCst),
+            notice: NOTICE,
+        });
+    }
     #[cfg(not(feature = "playit"))]
-    Ok(PlayitView { built_in: false, linked: secret(&app).is_some(), linking: None, running: false, problem: None, notice: NOTICE })
+    Ok(PlayitView { built_in: false, linked: secret(&app).is_some(), linking: None, running: false, connected: false, problem: None, guest: false, unverified: false, over_limit: false, notice: NOTICE })
 }
 
 /// Opens playit's page to link this computer, and returns its address (for showing too).
@@ -334,15 +530,78 @@ pub async fn unlink_playit(app: AppHandle) -> Result<(), String> {
 #[cfg(not(feature = "playit"))]
 const NOT_BUILT_IN: &str = "This copy of Wisp doesn't run playit itself. Use playit's own app: the server's page shows how.";
 
-/// The tunnel to a server's port, made if needed (built-in agent only). `keep_ports` are the
-/// other servers' here, whose tunnels mustn't be reused.
-pub async fn tunnel_for(app: &AppHandle, name: &str, port: u16, keep_ports: &[u16]) -> Result<String, String> {
+/// A server's tunnel, kept pointed at its port, made if it has none (built-in agent only).
+/// `taken` is the other servers' tunnels and ports here, which aren't this one's to take unless
+/// the account is full: then the first of its `givable` (stopped servers' tunnels) is.
+pub async fn keep_tunnel(app: &AppHandle, tunnel_id: Option<&str>, address: Option<&str>, name: &str, port: u16, taken: Taken) -> Result<KeptTunnel, AddressProblem> {
     #[cfg(feature = "playit")]
-    return built_in::tunnel_for(app, name, port, keep_ports).await;
+    return built_in::keep_tunnel(app, tunnel_id, address, name, port, &wisp_core::playit::Taken { tunnels: taken.tunnels, ports: taken.ports, givable: taken.givable, waits: taken.waits }).await;
     #[cfg(not(feature = "playit"))]
     {
-        let _ = (app, name, port, keep_ports);
+        let _ = (app, tunnel_id, address, name, port, taken);
+        Err(NOT_BUILT_IN.to_string().into())
+    }
+}
+
+/// Keeps a UDP tunnel to a port here (a server's voice chat): its id and address. Not in builds
+/// without the agent.
+pub async fn keep_udp_tunnel(app: &AppHandle, tunnel_id: Option<&str>, name: &str, port: u16) -> Result<(String, String), String> {
+    #[cfg(feature = "playit")]
+    return built_in::keep_udp_tunnel(app, tunnel_id, name, port).await;
+    #[cfg(not(feature = "playit"))]
+    {
+        let _ = (app, tunnel_id, name, port);
         Err(NOT_BUILT_IN.into())
+    }
+}
+
+/// Deletes a tunnel this computer no longer needs (its server was deleted or uses another
+/// address), so the playit account has room for another. Nothing in builds without the agent.
+pub async fn drop_tunnel(app: &AppHandle, id: &str) -> Result<(), String> {
+    #[cfg(feature = "playit")]
+    return built_in::drop_tunnel(app, id).await;
+    #[cfg(not(feature = "playit"))]
+    {
+        let _ = (app, id);
+        Ok(())
+    }
+}
+
+/// Whether Wisp makes and keeps playit addresses itself here: a build carrying the agent, linked.
+pub fn keeps_addresses(app: &AppHandle) -> bool {
+    cfg!(feature = "playit") && secret(app).is_some()
+}
+
+/// The tunnels playit last said this computer has (none in builds without the agent).
+pub fn known_tunnels(app: &AppHandle) -> Vec<KnownTunnel> {
+    #[cfg(feature = "playit")]
+    return app.state::<Playit>().tunnels.lock().map(|tunnels| tunnels.clone()).unwrap_or_default();
+    #[cfg(not(feature = "playit"))]
+    {
+        let _ = app;
+        Vec::new()
+    }
+}
+
+/// Whether the built-in agent is going (it carries players to the door from this computer).
+pub fn agent_running(app: &AppHandle) -> bool {
+    #[cfg(feature = "playit")]
+    return built_in::running(app);
+    #[cfg(not(feature = "playit"))]
+    {
+        let _ = app;
+        false
+    }
+}
+
+/// Whether the built-in agent is connected to playit.gg right now.
+pub fn agent_connected(app: &AppHandle) -> bool {
+    #[cfg(feature = "playit")]
+    return built_in::connected(app);
+    #[cfg(not(feature = "playit"))]
+    {
+        let _ = app;
+        false
     }
 }
 

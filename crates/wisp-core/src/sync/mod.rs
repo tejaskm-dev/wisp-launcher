@@ -7,7 +7,9 @@
 //! - `remote` is the sync folder: objects, commits and one file per computer, never edited.
 //! - `plan` decides what a world should do from its history and this computer's copy.
 //! - `worlds` and `instances` move one world or instance each way; instances merge, worlds never.
-//! - `engine` runs it: before a game starts, after it closes, and every so often in between.
+//! - `run` goes through every world and instance and does what's needed, one at a time.
+//! - `engine` is what the app calls: before a game starts, after it closes, every so often in
+//!   between, and for whatever the sync page asks.
 
 mod engine;
 mod folders;
@@ -15,16 +17,22 @@ mod instances;
 mod merge;
 mod plan;
 mod remote;
+#[cfg(test)]
+mod failures;
+mod run;
 mod state;
 mod worlds;
 
 use std::collections::HashMap;
 use std::path::Path;
 
-pub use engine::{Activity, Choice, Context, DeviceSeen, Direction, ItemState, ItemStatus, LaunchCheck, Overview, Phase, Resolution, Scope, before_launch, check_in, connect, disconnect, fetch_item, overview, resolve, run, take_out, world_states};
+pub use engine::{
+    Activity, Checked, Choice, Context, DeviceSeen, Direction, ItemState, ItemStatus, LaunchCheck, Overview, Phase, Resolution, Scope, Step, SyncPlan, Trouble, TroubleAction, TroubleKind, Unfinished, Version, before_launch, check_folder, check_in, connect, disconnect,
+    fetch_item, finish_before_playing, finish_cut_off, finish_cut_off_servers, overview, plan_ahead, resolve, restore_version, run, take_out, versions, world_states,
+};
 pub use folders::{CloudFolder, FolderKind, detect, kind_of, wisp_folder_in};
 pub use remote::{FOLDER_NAME, ItemKind, RemoteSummary};
-pub use state::FolderChoice;
+pub use state::{Event, EventKind, FolderChoice};
 pub use worlds::world_key;
 
 #[derive(Debug, thiserror::Error)]
@@ -32,14 +40,52 @@ pub enum SyncError {
     #[error("{0}")]
     Io(#[from] std::io::Error),
     #[error("{0}")]
-    Snapshot(#[from] crate::snapshots::SnapshotError),
+    Snapshot(crate::snapshots::SnapshotError),
     #[error("{0}")]
     Remote(#[from] remote::RemoteError),
     /// A file changed while it was being sent; the next sync sends the new one.
     #[error("a file changed while it was being sent")]
     Changing,
+    /// Asked to stop (a game is starting): what's done stays done, the rest waits.
+    #[error("stopped")]
+    Stopped,
+    #[error("There isn't enough room on this computer.")]
+    NoRoom { needed: u64, free: u64 },
+    /// The sync folder's drive or account is full.
+    #[error("The sync folder is full.")]
+    FolderFull,
+    #[error("Wisp isn't allowed to write in the sync folder.")]
+    NotAllowed,
+    /// Something about this world or instance keeps it from syncing, in words for the player.
+    #[error("{0}")]
+    Odd(String),
     #[error("{0}")]
     Other(String),
+}
+
+impl SyncError {
+    /// An error from writing in the sync folder.
+    pub(crate) fn folder(error: std::io::Error) -> Self {
+        if crate::disk::is_full(&error) {
+            Self::FolderFull
+        } else if matches!(error.kind(), std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem) {
+            Self::NotAllowed
+        } else {
+            Self::Io(error)
+        }
+    }
+}
+
+impl From<crate::snapshots::SnapshotError> for SyncError {
+    fn from(error: crate::snapshots::SnapshotError) -> Self {
+        use crate::snapshots::SnapshotError;
+        match error {
+            SnapshotError::Changing => Self::Changing,
+            SnapshotError::Stopped => Self::Stopped,
+            SnapshotError::Io(error) => Self::Io(error),
+            other => Self::Snapshot(other),
+        }
+    }
 }
 
 /// Why a download didn't happen.
@@ -63,7 +109,12 @@ pub trait Fetch {
 
 /// This computer's sync id (made up the first time it's asked for).
 pub fn this_device(data: &Path) -> String {
-    state::Store::new(data).load().device_id
+    state::Store::new(data).load().map(|state| state.device_id).unwrap_or_default()
+}
+
+/// The SHA-1 of a file, read a little at a time.
+pub fn sha1_of_file(path: &std::path::Path) -> std::io::Result<String> {
+    crate::snapshots::hash_file(path)
 }
 
 /// A SHA-1 as lowercase hex, for checking downloads.

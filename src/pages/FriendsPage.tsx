@@ -1,33 +1,40 @@
-import { Check, ClipboardCopy, Gamepad2, KeyRound, LoaderCircle, Lock, PanelRightClose, PanelRightOpen, ShieldCheck, Users, WifiOff } from "lucide-react";
+import { Check, ClipboardCopy, Gamepad2, KeyRound, LoaderCircle, Lock, ShieldCheck, Users, WifiOff } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Ghost } from "../components/brand/Ghost";
 import { AddFriendDialog } from "../components/friends/AddFriendDialog";
 import { ChatView } from "../components/friends/ChatView";
 import { FriendAvatar } from "../components/friends/FriendAvatar";
-import { FriendRail, type Selection } from "../components/friends/FriendRail";
+import { FriendRail } from "../components/friends/FriendRail";
 import { FriendsHome } from "../components/friends/FriendsHome";
 import { PartyPane, ProfilePane } from "../components/friends/ProfilePane";
+import { selectionKey, selectionOf, type Selection } from "../components/friends/selection";
+import { ServersRail, type ServerDoes } from "../components/friends/ServerList";
+import { PaneToggle, ServerHeader, ServerPane } from "../components/friends/ServerPane";
+import { useServerChats } from "../components/friends/useServerChats";
 import { failureText, useSocial } from "../components/friends/useSocial";
 import { Button } from "../components/ui/Button";
 import { EmptyState } from "../components/ui/EmptyState";
 import { Loading, Skeleton } from "../components/ui/Skeleton";
-import { getJoinLog, isDesktop, joinFriendServer, joinParty, onJoinProgress, setSocialEnabled } from "../data/api";
+import { forgetServerChat, getJoinLog, isDesktop, joinFriendServer, joinParty, onJoinProgress, setServerChatMuted, setServerChatShared, setServerChatSilenced, setSocialEnabled } from "../data/api";
 import type { JoinProgress, ServerCard, SocialView } from "../data/types";
 import { cn } from "../lib/cn";
 import { formatBytes } from "../lib/format";
-import { presenceOf, shortKey } from "../lib/friends";
+import { playerOf, presenceOf, shortKey } from "../lib/friends";
 import { easeOutExpo, fadeUp } from "../lib/motion";
+import { latestJoinProblem, showJoinProblem } from "../state/joinProblems";
 import { useApp } from "../state/AppContext";
 import { onFriendsView } from "../state/friendsNav";
 
 /**
  * Friends, laid out like a chat app: everyone on the left, the open conversation (or what's waiting
  * for you) in the middle, and who they are on the right. Everything travels end-to-end encrypted
- * over public Nostr relays; nothing here needs an account.
+ * over public Nostr relays; nothing here needs an account. The servers you're in are chats here
+ * too, and work without turning Friends on.
  */
 export function FriendsPage() {
-  const { notify, now } = useApp();
+  const { notify, now, openHosted, addAccount } = useApp();
+  const { servers, reload: reloadServers, act: actOnServers } = useServerChats();
   const { social, failed, busy, act, reload, setSocial } = useSocial();
   const [selected, setSelected] = useState<Selection>({ kind: "home" });
   const [adding, setAdding] = useState(false);
@@ -53,7 +60,7 @@ export function FriendsPage() {
           tone: "info",
           title: `Couldn't join ${server.name}`,
           body: failureText(failure),
-          action: isDesktop ? { label: "Copy details", run: () => void copyJoinLog() } : undefined,
+          action: isDesktop ? { label: "What went wrong", run: () => explainJoinFailure() } : undefined,
           lifetimeMs: 12_000,
         });
       }
@@ -64,8 +71,7 @@ export function FriendsPage() {
     () =>
       onFriendsView((target) => {
         if ("conversation" in target) {
-          const code = target.conversation.startsWith("friend:") ? target.conversation.slice("friend:".length) : null;
-          setSelected(code ? { kind: "friend", code } : { kind: "party" });
+          setSelected(selectionOf(target.conversation));
         } else if ("requests" in target) {
           setSelected({ kind: "home" });
         } else {
@@ -91,7 +97,26 @@ export function FriendsPage() {
     if ((selected.kind === "friend" && !friend) || (selected.kind === "party" && !social.party)) setSelected({ kind: "home" });
   }, [social, selected, friend]);
 
-  const selectedKey = selected.kind === "friend" ? selected.code : selected.kind;
+  // The server that's open went away (removed, deleted): back home. One a notification just opened
+  // can be newer than the list here, so it's looked for once more first.
+  const openChat = selected.kind === "server" ? selected.conversation : null;
+  const server = openChat ? (servers?.find((candidate) => candidate.conversation === openChat) ?? null) : null;
+  const lookedFor = useRef<string | null>(null);
+  const [notThere, setNotThere] = useState<string | null>(null);
+  useEffect(() => {
+    if (!openChat || !servers) return;
+    if (server) {
+      lookedFor.current = null;
+      setNotThere(null);
+    } else if (notThere === openChat) {
+      setSelected({ kind: "home" });
+    } else if (lookedFor.current !== openChat) {
+      lookedFor.current = openChat;
+      void reloadServers().then(() => setNotThere(openChat));
+    }
+  }, [openChat, servers, server, notThere, reloadServers]);
+
+  const selectedKey = selectionKey(selected);
   useEffect(() => setDrawer(false), [selectedKey]);
   useEffect(() => {
     if (!drawer || roomy) return;
@@ -115,6 +140,101 @@ export function FriendsPage() {
   const nameOf = useCallback((code: string) => (social?.code === code ? (social.profile.name || "You") : (social?.friends.find((candidate) => candidate.code === code)?.name ?? social?.party?.membersShown.find((member) => member.code === code)?.name ?? shortKey(code))), [social]);
   const faceOf = useCallback((code: string) => (social?.code === code ? social.profile.face : (social?.friends.find((candidate) => candidate.code === code)?.profile.face ?? null)), [social]);
 
+  // On a server, everyone goes by their Minecraft name. A friend's face goes with theirs on servers
+  // of yours and your friends'; on others, anyone could be using the name.
+  const speaksAs = server?.player ?? null;
+  const known = server !== null && server.kind !== "address";
+  const playerName = useCallback((from: string) => (from === "me" ? (speaksAs ?? "You") : playerOf(from)), [speaksAs]);
+  const playerFace = useCallback(
+    (from: string) => {
+      if (!social) return null;
+      if (from === "me") return social.profile.face;
+      const name = playerOf(from).toLowerCase();
+      return known ? (social.friends.find((candidate) => candidate.profile.name.toLowerCase() === name)?.profile.face ?? null) : null;
+    },
+    [social, known],
+  );
+  // Read as it's opened, before the next list says so.
+  const listed = useMemo(() => servers?.map((candidate) => (candidate.conversation === openChat && candidate.unread > 0 ? { ...candidate, unread: 0 } : candidate)), [servers, openChat]);
+
+  const friendsOn = social?.enabled ?? false;
+  const serverDoes: ServerDoes = {
+    setMuted: (target, muted) => void actOnServers(() => setServerChatMuted(target.conversation, muted), "Couldn't change that"),
+    forget: (target) =>
+      void actOnServers(() => forgetServerChat(target.conversation), `Couldn't remove ${target.name}`).then((ok) => {
+        if (ok) setSelected((current) => (current.kind === "server" && current.conversation === target.conversation ? { kind: "home" } : current));
+      }),
+    openPage: (target) => target.serverId && openHosted(target.serverId),
+    joinOf: (target) => {
+      const card = friendsOn && !joining && !target.playing ? social?.friends.find((candidate) => candidate.code === target.host)?.hosting.find((hosted) => hosted.id === target.serverId && hosted.online) : null;
+      return card && target.host ? () => void join(target.host!, card) : null;
+    },
+  };
+  const silence = async (serverId: string, name: string, silenced: boolean) => {
+    const done = await actOnServers(() => setServerChatSilenced(serverId, name, silenced), "Couldn't change that");
+    if (done && silenced) notify({ tone: "info", title: `${name} can't write from Wisp here now`, body: "They can still write in the game.", action: { label: "Undo", run: () => void silence(serverId, name, false) } });
+  };
+  const serverChat =
+    selected.kind !== "server" ? null : server ? (
+      <ChatView
+        key={server.conversation}
+        conversation={server.conversation}
+        unreadAtOpen={server.unread}
+        me="me"
+        nameOf={playerName}
+        faceOf={playerFace}
+        group
+        server
+        placeholder={`Message ${server.name}`}
+        now={now}
+        notice={server.notice}
+        emptyLine={server.kind === "address" ? "What players say shows up here while you play." : "What players say shows up here."}
+        closed={server.canSend ? null : (server.why ?? "You can't write here right now.")}
+        closedAction={
+          server.kind === "own" ? (
+            server.player === null ? (
+              <Button variant="secondary" className="h-9 shrink-0 px-4 text-xs [--tail:20px]" onClick={addAccount}>
+                Add an account
+              </Button>
+            ) : server.state === "stopped" ? (
+              <Button variant="secondary" className="h-9 shrink-0 px-4 text-xs [--tail:20px]" onClick={() => serverDoes.openPage(server)}>
+                Go to the server
+              </Button>
+            ) : undefined
+          ) : server.kind === "friend" && social && !friendsOn ? (
+            <Button variant="secondary" className="h-9 shrink-0 px-4 text-xs [--tail:20px]" onClick={() => setSelected({ kind: "home" })}>
+              Turn on Friends
+            </Button>
+          ) : undefined
+        }
+        onSilence={server.kind === "own" && server.serverId ? (from) => void silence(server.serverId!, playerOf(from), true) : undefined}
+        onJoinServer={() => {}}
+        onJoinParty={() => {}}
+        onFailed={(title, message) => notify({ tone: "info", title, body: message })}
+        header={<ServerHeader server={server} does={serverDoes} paneOpen={paneOpen} onTogglePane={togglePane} />}
+      />
+    ) : (
+      <Loading label="Loading the chat" className="flex h-full flex-col gap-4 p-6">
+        <Skeleton className="h-9 w-56 rounded-xl" />
+      </Loading>
+    );
+  const serverPane = server && <ServerPane server={server} does={serverDoes} friendsOn={friendsOn} faceOf={playerFace} onShared={(shared) => server.serverId && void actOnServers(() => setServerChatShared(server.serverId!, shared), "Couldn't change that")} onSilenced={(name, silenced) => server.serverId && void silence(server.serverId, name, silenced)} />;
+
+  // Without Friends (off, or it couldn't start), servers' chat works all the same: they're listed
+  // beside what the page has to say about Friends.
+  if (listed && listed.length > 0 && (social ? !social.enabled : failed)) {
+    return (
+      <Shell frameRef={setFrame}>
+        <ServersRail servers={listed} selected={selected} onSelect={setSelected} does={serverDoes} line={social ? "Friends is off" : "Friends couldn't start"} />
+        <div className="min-w-0 flex-1 overflow-y-auto">
+          {serverChat ?? (social ? <Intro bare relays={social.relays} busy={busy === "enable"} onEnable={() => void act("enable", () => setSocialEnabled(true), "Couldn't turn friends on")} /> : <EmptyState pose="sleep" art={<Ghost size={64} floating sleeping />} title="Friends couldn't start" body={failed ?? ""} actions={<Button onClick={reload}>Try again</Button>} />)}
+        </div>
+        <SidePane roomy={roomy} open={paneOpen && serverPane !== null} onClose={() => setDrawer(false)}>
+          {serverPane}
+        </SidePane>
+      </Shell>
+    );
+  }
   if (failed && !social) {
     return (
       <Shell>
@@ -127,7 +247,8 @@ export function FriendsPage() {
       </Shell>
     );
   }
-  if (social === null) {
+  // With Friends off, whether there are servers decides what the page looks like.
+  if (social === null || (!social.enabled && !servers)) {
     return (
       <Shell>
         <Loading label="Loading friends" className="flex h-full gap-0">
@@ -151,17 +272,20 @@ export function FriendsPage() {
       <ProfilePane friend={friend} social={social} busy={busy} act={act} now={now} joining={joining !== null} onJoin={(code, server) => void join(code, server)} onGone={() => setSelected({ kind: "home" })} />
     ) : selected.kind === "party" && party ? (
       <PartyPane party={party} busy={busy} act={act} faceOf={faceOf} onLeft={() => setSelected({ kind: "home" })} />
-    ) : null;
+    ) : (
+      serverPane
+    );
 
   return (
     <Shell frameRef={setFrame}>
-      <FriendRail social={social} selected={selected} onSelect={setSelected} onAddFriend={() => setAdding(true)} busy={busy} act={act} now={now} onJoin={(code, server) => void join(code, server)} joining={joining !== null} />
+      <FriendRail social={social} servers={listed} serverDoes={serverDoes} selected={selected} onSelect={setSelected} onAddFriend={() => setAdding(true)} busy={busy} act={act} now={now} onJoin={(code, server) => void join(code, server)} joining={joining !== null} />
 
       <div className="relative flex min-w-0 flex-1 flex-col">
-        {social.relaysConnected === 0 && (
+        {/* It has no bearing on servers that don't go through a friend's Wisp. */}
+        {social.relaysConnected === 0 && (selected.kind !== "server" || server?.kind === "friend") && (
           <p role="status" className="flex items-center gap-2 border-b border-amber/20 bg-amber/10 px-6 py-2 text-xs font-semibold text-amber-soft">
             <WifiOff size={13} aria-hidden="true" />
-            Can't reach any relay right now. Wisp keeps trying; messages wait and go when one answers.
+            {selected.kind === "server" ? "Can't reach any relay right now. Wisp keeps trying." : "Can't reach any relay right now. Wisp keeps trying; messages wait and go when one answers."}
           </p>
         )}
         <AnimatePresence>{joining && <JoinBanner joining={joining} />}</AnimatePresence>
@@ -202,6 +326,8 @@ export function FriendsPage() {
                 </header>
               }
             />
+          ) : serverChat ? (
+            serverChat
           ) : (
             <FriendsHome
               social={social}
@@ -235,11 +361,11 @@ export function FriendsPage() {
   );
 }
 
-/** The page's frame: one surface filling the window under the top bar. */
+/** The page's frame: one surface filling the window under the top bar. (Native's mossy border is thick: what's inside keeps clear of it.) */
 function Shell({ children, plain = false, frameRef }: { children: ReactNode; plain?: boolean; frameRef?: (element: HTMLDivElement | null) => void }) {
   return (
     <m.div variants={fadeUp} initial="hidden" animate="show" exit={{ opacity: 0, transition: { duration: 0.15 } }} className="px-7 pb-6">
-      <div ref={frameRef} className={cn("h-[calc(100dvh-96px)] min-h-[520px]", plain ? "overflow-y-auto" : "wisp-surface relative flex overflow-hidden rounded-[26px]")}>
+      <div ref={frameRef} className={cn("h-[calc(100dvh-96px)] min-h-[520px]", plain ? "overflow-y-auto" : "wisp-surface relative flex overflow-hidden rounded-[26px] [[data-skin=native]_&]:p-5")}>
         {children}
       </div>
     </m.div>
@@ -315,21 +441,21 @@ function ChatHeader({ friendName, face, line, showProfile, onToggleProfile }: { 
   );
 }
 
-function PaneToggle({ open, onToggle }: { open: boolean; onToggle: () => void }) {
-  return (
-    <button type="button" onClick={onToggle} aria-label={open ? "Hide details" : "Show details"} aria-pressed={open} className="ml-auto grid size-9 place-items-center rounded-xl text-mute transition-colors hover:bg-cream/8 hover:text-cream">
-      {open ? <PanelRightClose size={17} aria-hidden="true" /> : <PanelRightOpen size={17} aria-hidden="true" />}
-    </button>
-  );
-}
-
-async function copyJoinLog() {
+/** Copies the join log (this player's latest join steps). */
+async function copySteps() {
   try {
     const lines = await getJoinLog();
     await navigator.clipboard?.writeText(lines.join("\n"));
   } catch {
-    // Nothing to copy; the toast already said what went wrong.
+    // Nothing to copy.
   }
+}
+
+/** Opens the failed join's report (made as it failed), or copies the join log when there isn't one. */
+function explainJoinFailure() {
+  const report = latestJoinProblem();
+  if (report) return showJoinProblem(report);
+  void copySteps();
 }
 
 const JOIN_STEPS: Record<JoinProgress["step"], string> = {
@@ -373,7 +499,7 @@ function JoinBanner({ joining }: { joining: JoinProgress & { name: string } }) {
           </span>
         </div>
         {isDesktop && (
-          <button type="button" onClick={() => void copyJoinLog()} title="Copy what happened, for a bug report" className="grid size-8 place-items-center rounded-lg text-mute hover:bg-cream/8 hover:text-cream">
+          <button type="button" onClick={() => void copySteps()} title="Copy what happened so far, for a bug report" className="grid size-8 place-items-center rounded-lg text-mute hover:bg-cream/8 hover:text-cream">
             <ClipboardCopy size={14} aria-hidden="true" />
           </button>
         )}
@@ -382,14 +508,14 @@ function JoinBanner({ joining }: { joining: JoinProgress & { name: string } }) {
   );
 }
 
-function Intro({ relays, busy, onEnable }: { relays: string[]; busy: boolean; onEnable: () => void }) {
+function Intro({ relays, busy, bare = false, onEnable }: { relays: string[]; busy: boolean; /** Beside the servers' list, on the page's own surface. */ bare?: boolean; onEnable: () => void }) {
   const points: { icon: ReactNode; title: string; body: string }[] = [
     { icon: <KeyRound size={18} aria-hidden="true" />, title: "A friend code, not an account", body: "Twelve letters to share. No sign-up, no email, nothing to remember." },
     { icon: <Lock size={18} aria-hidden="true" />, title: "Private by design", body: "Messages and requests are end-to-end encrypted and sent from a throwaway key: the relays carrying them can't read them or tell who sent them." },
     { icon: <Gamepad2 size={18} aria-hidden="true" />, title: "Play together in a click", body: "See who's on and what they're playing, chat, start a party, and join a friend's server with its mods set up for you." },
   ];
   return (
-    <section className="wisp-surface relative flex min-h-full items-center overflow-hidden rounded-[26px] p-10">
+    <section className={cn("relative flex min-h-full items-center overflow-hidden p-10", !bare && "wisp-surface rounded-[26px]")}>
       <div className="pointer-events-none absolute -right-16 -top-16 size-96 rounded-full bg-[radial-gradient(circle,rgba(244,238,228,0.1),transparent_65%)]" />
       <div className="relative mx-auto flex max-w-[980px] flex-wrap items-center gap-10">
         <div className="flex min-w-[300px] flex-1 flex-col gap-6">

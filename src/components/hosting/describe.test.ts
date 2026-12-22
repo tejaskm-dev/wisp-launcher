@@ -1,0 +1,38 @@
+import { describe, expect, it } from "vitest";
+import { missingAddress, playitWorks } from "./describe";
+
+describe("playitWorks", () => {
+  it("is off for a link playit.gg forgot, which stays saved", () => {
+    expect(playitWorks({ builtIn: true, linked: true, problem: null })).toBe(true);
+    expect(playitWorks({ builtIn: true, linked: true, problem: "playit.gg doesn't know this computer any more" })).toBe(false);
+    expect(playitWorks({ builtIn: true, linked: false, problem: null })).toBe(false);
+    expect(playitWorks({ builtIn: false, linked: true, problem: null })).toBe(false);
+    expect(playitWorks(null)).toBe(false);
+  });
+});
+
+describe("missingAddress", () => {
+  const linked = { builtIn: true, linked: true, problem: null };
+  const server = { addressAsking: false, addressProblem: null, accountFull: false };
+
+  it("never says it's on its way once playit turned it down", () => {
+    expect(missingAddress({ ...server, addressProblem: "playit.gg answered in a way this Wisp doesn't follow" }, linked)).toBe("stuck");
+    // Trying again in the background doesn't hide it.
+    expect(missingAddress({ ...server, addressAsking: true, addressProblem: "playit.gg answered in a way this Wisp doesn't follow" }, linked)).toBe("stuck");
+    expect(missingAddress({ ...server, addressAsking: true }, linked)).toBe("asking");
+  });
+
+  it("sends you to make room when the account is full", () => {
+    expect(missingAddress({ ...server, addressAsking: true, addressProblem: "Your playit account has room for 4 addresses", accountFull: true }, linked)).toBe("full");
+  });
+
+  it("offers to make one that was never made", () => {
+    expect(missingAddress(server, linked)).toBe("missing");
+    expect(missingAddress({ ...server, addressWentTo: "Survival" }, linked)).toBe("given");
+  });
+
+  it("asks for the link first", () => {
+    expect(missingAddress({ ...server, addressProblem: "anything" }, { ...linked, linked: false })).toBe("setup");
+    expect(missingAddress(server, null)).toBe("setup");
+  });
+});

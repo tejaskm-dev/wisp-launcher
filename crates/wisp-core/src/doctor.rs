@@ -677,6 +677,44 @@ pub fn check(instance: &Instance, instance_dir: &Path) -> Vec<Problem> {
     check_mods(instance, &scan(instance_dir))
 }
 
+/// The mods a hosted server's jars need that its mods folder doesn't have, by mod id: checked
+/// before it starts, so a missing library is fetched rather than crashing it first. Turned-off
+/// and set-aside jars don't count.
+pub fn missing_on_server(server_dir: &Path, loader: Loader, game_version: &str, loader_version: Option<&str>) -> Vec<String> {
+    if loader == Loader::Vanilla {
+        return Vec::new();
+    }
+    let mods: Vec<ModInfo> = std::fs::read_dir(server_dir.join("mods"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "jar") && path.is_file())
+        .map(|path| read_jar(&path))
+        .collect();
+    let server = Instance {
+        id: String::new(),
+        name: String::new(),
+        game_version: game_version.to_string(),
+        loader,
+        loader_version: loader_version.map(str::to_string),
+        created: 0,
+        last_played: None,
+        icon: None,
+        modpack: None,
+        memory_mb: None,
+        java_major: None,
+        sync_id: None,
+    };
+    check_mods(&server, &mods)
+        .into_iter()
+        .filter_map(|problem| match problem {
+            Problem::Missing { id, .. } => Some(id),
+            _ => None,
+        })
+        .collect()
+}
+
 fn fits(platform: Platform, loader: Loader) -> bool {
     match loader {
         Loader::Fabric => platform == Platform::Fabric,
@@ -1311,7 +1349,7 @@ impl Fixer<'_> {
         }
         let loaders = content::compatible_loaders(instance.loader, ProjectType::Mod).ok_or(Lookup::NotFound)?;
         let mut outcome = Lookup::NotFound;
-        for candidate in candidates(self.client, instance, id).await.ok_or(Lookup::Unreachable)? {
+        for candidate in candidates(self.client, instance.loader, &instance.game_version, id).await.ok_or(Lookup::Unreachable)? {
             let version = match content::best_version(self.client, None, &candidate, &loaders, Some(&instance.game_version)).await {
                 Ok(Some(version)) => version,
                 Ok(None) => continue,
@@ -1468,12 +1506,12 @@ fn read_misses(instance_dir: &Path) -> HashMap<String, i64> {
 }
 
 /// True when a search for this ("Fabric 26.2|frozenlib") came up empty within the last day.
-fn missed_lately(instance_dir: &Path, key: &str) -> bool {
+pub fn missed_lately(instance_dir: &Path, key: &str) -> bool {
     read_misses(instance_dir).get(key).is_some_and(|at| now_ms() - at < MISS_FOR_MS)
 }
 
 /// Notes that a search came up empty, or forgets it once the mod is found.
-fn remember_miss(instance_dir: &Path, key: &str, missed: bool) {
+pub fn remember_miss(instance_dir: &Path, key: &str, missed: bool) {
     let mut misses = read_misses(instance_dir);
     let now = now_ms();
     let before = misses.len();
@@ -1520,8 +1558,8 @@ fn gigabytes(mb: u32) -> String {
 
 /// Modrinth projects that may be the mod with this id: the id as a slug first (with a few
 /// well-known names that differ), then a search. None when Modrinth couldn't be asked at all.
-async fn candidates(client: &HttpClient, instance: &Instance, id: &str) -> Option<Vec<String>> {
-    let Some(loaders) = content::compatible_loaders(instance.loader, ProjectType::Mod) else {
+async fn candidates(client: &HttpClient, loader: Loader, game_version: &str, id: &str) -> Option<Vec<String>> {
+    let Some(loaders) = content::compatible_loaders(loader, ProjectType::Mod) else {
         return Some(Vec::new());
     };
     let mut slugs: Vec<String> = Vec::new();
@@ -1544,7 +1582,7 @@ async fn candidates(client: &HttpClient, instance: &Instance, id: &str) -> Optio
         "query": id.replace(['-', '_'], " "),
         "projectType": "mod",
         "loaders": loaders,
-        "gameVersion": instance.game_version,
+        "gameVersion": game_version,
         "limit": 4,
     }))
     .ok();
@@ -1564,6 +1602,42 @@ async fn candidates(client: &HttpClient, instance: &Instance, id: &str) -> Optio
     found.truncate(5);
     Some(found)
 }
+
+/// The Modrinth project that provides a mod id for this loader and game version: each guess's
+/// jar is read, and only one that really answers to the id counts. For a hosted server, which
+/// installs it its own way. `Ok(None)`: Modrinth has nothing that answers to it.
+pub async fn project_providing(client: &HttpClient, loader: Loader, game_version: &str, id: &str) -> Result<Option<String>, Unreachable> {
+    if names_a_loader(id) || is_builtin(id, loader) {
+        return Ok(None);
+    }
+    let Some(loaders) = content::compatible_loaders(loader, ProjectType::Mod) else {
+        return Ok(None);
+    };
+    let mut reached = true;
+    for candidate in candidates(client, loader, game_version, id).await.ok_or(Unreachable)? {
+        let version = match content::best_version(client, None, &candidate, &loaders, Some(game_version)).await {
+            Ok(Some(version)) => version,
+            Ok(None) => continue,
+            Err(_) => {
+                reached = false;
+                continue;
+            }
+        };
+        let Some(file) = version.primary_file() else {
+            continue;
+        };
+        match jar_at(client, &file.url).await {
+            Some(info) if info.answers_to(id) => return Ok(Some(version.project_id)),
+            Some(_) => {}
+            None => reached = false,
+        }
+    }
+    if reached { Ok(None) } else { Err(Unreachable) }
+}
+
+/// Modrinth couldn't be asked, or a download didn't finish.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unreachable;
 
 /// Mod ids whose Modrinth project goes by another name.
 fn alias(id: &str) -> Option<&'static str> {

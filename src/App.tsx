@@ -22,6 +22,8 @@ import { Sidebar } from "./components/sidebar/Sidebar";
 import { Toasts } from "./components/Toasts";
 import { TopBar } from "./components/TopBar";
 import { UpdatePanel } from "./components/UpdatePanel";
+import { JoinProblemDialog } from "./components/hosting/JoinProblemDialog";
+import { followJoinProblems } from "./state/joinProblems";
 import {
   canAddOfflineAccounts,
   checkLaunch,
@@ -174,6 +176,8 @@ export default function App() {
       setHome((current) => current ?? EMPTY_HOME);
     }
   }, []);
+  // Failed joins' reports, for "What went wrong".
+  useEffect(() => followJoinProblems(), []);
   useEffect(() => {
     void refreshHome();
   }, [refreshHome]);
@@ -544,8 +548,11 @@ export default function App() {
           (check) => {
             // Cancelled from the launch card while it waited.
             if (launchesNow.current[instanceId]?.phase !== "syncing") return;
-            if (check.conflicts.length === 0 && !check.inUse && check.waiting === 0) return begin();
-            if (check.conflicts.length === 0 && !check.inUse && Date.now() - startedAt < FILES_WAIT_MS) {
+            // A world whose last update was cut off isn't safe to play, whatever else is true.
+            const unfinished = (check.unfinished?.length ?? 0) > 0;
+            const failed = (check.failed?.length ?? 0) > 0;
+            if (!unfinished && !failed && check.conflicts.length === 0 && !check.inUse && check.waiting === 0) return begin();
+            if (!unfinished && check.conflicts.length === 0 && !check.inUse && check.waiting > 0 && Date.now() - startedAt < FILES_WAIT_MS) {
               setLaunches((current) => ({ ...current, [instanceId]: { phase: "syncing", folder: sync.label, waiting: check.waiting } }));
               window.setTimeout(() => void look(), FILES_POLL_MS);
               return;
@@ -575,7 +582,7 @@ export default function App() {
       setGate((current) => {
         if (!current) return current;
         const conflicts = current.check.conflicts.filter((other) => other.key !== item.key);
-        if (conflicts.length === 0 && !current.check.inUse && current.check.waiting === 0) {
+        if (conflicts.length === 0 && !current.check.unfinished?.length && !current.check.failed?.length && !current.check.inUse && current.check.waiting === 0) {
           window.setTimeout(() => startLaunch(current.instanceId, current.world, current.server, true), 0);
           return null;
         }
@@ -1045,6 +1052,7 @@ export default function App() {
           <SyncGate
             gate={gate}
             now={now}
+            settles={settings?.sync.settleConflicts}
             onResolve={resolveAtGate}
             onPlay={() => {
               const current = gate;
@@ -1064,6 +1072,7 @@ export default function App() {
             <LaunchPanel />
           </Toasts>
           {/* A new Wisp is announced in its own window, above everything. */}
+          <JoinProblemDialog />
           <UpdatePanel />
           {modern && lookStartup && (
             <LookStartup key={`startup-${lookStartup.id}`} look={lookName as KitLook} quick={lookStartup.quick} onHandOff={startupHandOff} onDone={startupDone} />

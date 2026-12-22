@@ -4,15 +4,17 @@
 
 import { DEFAULT_SETTINGS } from "./defaults";
 import type {
+  ModAction,
+  ModeratedServer,
+  ModView,
+  RolePower,
+  RolesChanged,
+  ServerRoles,
   InstanceItem,
   ItemUpdate,
   Account,
   Category,
-  CloudFolder,
-  LaunchCheck,
   HomeSnapshot,
-  SyncOverview,
-  SyncStatus,
   Instance,
   InstanceMemory,
   JournalEntry,
@@ -41,6 +43,10 @@ import type {
   ConsoleLine,
   HostedView,
   ServerPlayers,
+  JoinReport,
+  JoinReportView,
+  NetEntry,
+  ReceivedReport,
   WorldSummary,
 } from "./types";
 
@@ -159,75 +165,26 @@ function sampleWorlds(instances: Instance[]): WorldSummary[] {
 }
 
 // ── Cloud sync ──
-// Add ?sync=on, ?sync=conflict, ?sync=waiting or ?sync=unreachable to the URL to see sync's states
-// (made-up worlds and computers, only for looking at the layout); without it, sync is off.
+// Its made-up states live in syncPreview.ts and show only with ?sync=... in the URL.
 
-const forcedSync = new URLSearchParams(window.location.search).get("sync");
-
-function syncPreview(): SyncOverview {
-  const off: SyncOverview = { phase: "off", folder: null, message: null, lastSynced: null, devices: [], items: [], usage: null };
-  if (!forcedSync || forcedSync === "off") return off;
-  const now = Date.now();
-  const minutes = (count: number) => now - count * 60_000;
-  const folder = { path: "/Users/you/Library/Mobile Documents/com~apple~CloudDocs/Wisp", kind: "icloud" as const, label: "iCloud Drive", since: minutes(60 * 24 * 3) };
-  const overview: SyncOverview = {
-    phase: forcedSync === "waiting" ? "waiting" : forcedSync === "unreachable" ? "unreachable" : "idle",
-    folder,
-    message:
-      forcedSync === "waiting"
-        ? "Waiting for iCloud Drive to bring 3 files from your other computer."
-        : forcedSync === "unreachable"
-          ? "Wisp can't find its folder in iCloud Drive. Is iCloud Drive running and signed in?"
-          : null,
-    lastSynced: minutes(4),
-    devices: [
-      { id: "a", name: "This computer", os: "macOS", seen: now, playing: [], this: true },
-      { id: "b", name: "Desktop PC", os: "Windows", seen: minutes(forcedSync === "on" ? 2 : 40), playing: forcedSync === "on" ? ["Survival"] : [], this: false },
-    ],
-    items: [
-      { key: "i-1", kind: "instance", name: "Survival", instanceId: "survival", world: null, state: { kind: "synced", at: minutes(4), device: "Desktop PC" } },
-      { key: "w-1", kind: "world", name: "Cherry Hills", instanceId: "survival", world: "Cherry Hills", state: { kind: "synced", at: minutes(4), device: "Desktop PC" } },
-      { key: "w-2", kind: "world", name: "Frostpeak", instanceId: "survival", world: "Frostpeak", state: forcedSync === "waiting" ? { kind: "waiting", files: 3 } : { kind: "synced", at: minutes(90), device: "This computer" } },
-      { key: "w-4", kind: "world", name: "Skyblock", instanceId: null, world: "Skyblock", state: { kind: "cloud-only", at: minutes(300), device: "Desktop PC", bytes: 1_840_000_000, needsInstance: false } },
-    ],
-    usage: 2_400_000_000,
-  };
-  if (forcedSync === "conflict") {
-    overview.items.push({
-      key: "w-3",
-      kind: "world",
-      name: "Moonlit Shrine",
-      instanceId: "survival",
-      world: "Moonlit Shrine",
-      state: { kind: "conflict", choices: [{ commit: "c1", device: "Desktop PC", at: minutes(25) }], hereAt: minutes(12) },
-    });
-  }
-  return overview;
-}
-
-function syncStatus(): SyncStatus {
-  const overview = syncPreview();
-  if (!overview.folder) return { state: "off" };
-  const conflicts = overview.items.filter((item) => item.state.kind === "conflict").length;
-  return { state: "on", label: overview.folder.label, kind: overview.folder.kind, phase: overview.phase, lastSynced: overview.lastSynced, message: overview.message, conflicts };
-}
-
-export const sync = () => simulate(() => Promise.resolve(syncPreview()));
-
-/** What Play would stop for with sync on (?sync=conflict shows the choice). */
-export const launchCheck = (): Promise<LaunchCheck> => {
-  const overview = syncPreview();
-  return Promise.resolve({ conflicts: overview.items.filter((item) => item.state.kind === "conflict"), inUse: null, waiting: 0 });
-};
-
-export const syncFolders = () =>
-  simulate((): Promise<CloudFolder[]> =>
-    Promise.resolve([
-      { kind: "icloud", label: "iCloud Drive", path: "/Users/you/Library/Mobile Documents/com~apple~CloudDocs", existing: null },
-      { kind: "google-drive", label: "Google Drive", path: "/Users/you/Library/CloudStorage/GoogleDrive-you@example.com/My Drive", existing: { devices: ["Desktop PC"], instances: 4, worlds: 12, lastSeen: Date.now() - 3_600_000 } },
-      { kind: "dropbox", label: "Dropbox", path: "/Users/you/Library/CloudStorage/Dropbox", existing: null },
-    ]),
-  );
+import { syncStatus } from "./syncPreview";
+export {
+  checkSync,
+  dropSyncItem,
+  launchCheck,
+  onSyncActivity,
+  pickSyncFolder,
+  planSync,
+  restoreSyncVersion,
+  settleSyncItem,
+  startSync,
+  stopSync,
+  sync,
+  syncFolders,
+  syncHistory,
+  syncNow,
+  syncSignIns,
+} from "./syncPreview";
 
 const readServers = (instanceId: string) => readStorage<SavedServer[]>(`wisp.preview.servers.${instanceId}`, []);
 
@@ -850,6 +807,91 @@ const hostingState = new URLSearchParams(window.location.search).get("hosting");
 const previewParams = new URLSearchParams(window.location.search);
 let previewAddress: string | undefined = previewParams.get("address") === "1" ? "salmon-crop.gl.joinmc.link" : undefined;
 
+// A friend's server we moderate (&moderating=1): Juniper's, where we're a Moderator.
+let previewModView: ModView = {
+  name: "Juniper's Survival",
+  state: "running",
+  players: ["Juniper", "Steve", "griefer_42"],
+  maxPlayers: 12,
+  role: "Moderator",
+  powers: ["kick", "ban", "whitelist", "teleport"],
+  whitelist: ["Juniper", "Steve", "griefer_42", "Alex"],
+  banned: [],
+  console: [],
+};
+export const moderatedServers = () =>
+  simulate(() =>
+    Promise.resolve<ModeratedServer[]>(
+      previewParams.get("moderating") === "1" ? [{ host: "npub1juniper", hostName: "Juniper", serverId: "survival", serverName: "Juniper's Survival", role: "Moderator", powers: previewModView.powers, since: Date.now() - 86_400_000 }] : [],
+    ),
+  );
+export const moderateServer = (action: ModAction) =>
+  simulate(async () => {
+    await new Promise((resolve) => window.setTimeout(resolve, 600));
+    const view = previewModView;
+    switch (action.kind) {
+      case "kick":
+        previewModView = { ...view, players: view.players.filter((name) => name !== action.name) };
+        break;
+      case "ban":
+        previewModView = { ...view, players: view.players.filter((name) => name !== action.name), banned: [...view.banned, action.name] };
+        break;
+      case "pardon":
+        previewModView = { ...view, banned: view.banned.filter((name) => name !== action.name) };
+        break;
+      case "whitelist":
+        previewModView = { ...view, whitelist: action.add ? [...view.whitelist, action.name] : view.whitelist.filter((name) => name !== action.name) };
+        break;
+      default:
+        break;
+    }
+    return previewModView;
+  });
+
+// Simple Voice Chat on the preview server (&voice=1), set up in one click.
+let previewVoice: HostedView["voice"] = undefined;
+let previewVoiceAsked = false;
+export const setUpVoiceChat = (id: string) =>
+  simulate(async () => {
+    await new Promise((resolve) => window.setTimeout(resolve, 900));
+    previewVoice = { port: 24454, tunnel: "preview-voice", address: "salmon-crop.ply.gg:41234" };
+    previewVoiceAsked = true;
+    return rolesChanged(id).then((changed) => changed.server);
+  });
+export const dismissVoiceChat = (id: string) =>
+  simulate(() => {
+    previewVoiceAsked = true;
+    return rolesChanged(id).then((changed) => changed.server);
+  });
+
+// Roles on the preview server: Preview_Player is a Moderator (&software=paper shows LuckPerms).
+let previewRoles: ServerRoles = {
+  roles: [
+    { id: "admin", name: "Admin", powers: ["operator", "wisp-console", "wisp-power"] },
+    { id: "moderator", name: "Moderator", powers: ["kick", "ban", "whitelist", "teleport"] },
+    { id: "builder", name: "Builder", powers: ["game-mode", "teleport", "time-weather"] },
+  ],
+  members: [{ name: "Preview_Player", role: "moderator" }],
+};
+const rolesChanged = (id: string): Promise<RolesChanged> => {
+  const server = hostedPreview();
+  return server && server.id === id ? Promise.resolve({ server, added: [], restart: false }) : Promise.reject(new Error("That server no longer exists."));
+};
+export const setServerMember = (id: string, name: string, role: string | null, friend: string | null) =>
+  simulate(() => {
+    const had = previewRoles.members.find((member) => member.name.toLowerCase() === name.toLowerCase());
+    const members = previewRoles.members.filter((member) => member.name.toLowerCase() !== name.toLowerCase());
+    if (role) members.push({ name, role, friend: friend ?? had?.friend });
+    previewRoles = { ...previewRoles, members };
+    return rolesChanged(id);
+  });
+export const setServerRoles = (id: string, sent: { id?: string; name: string; powers: RolePower[] }[]) =>
+  simulate(() => {
+    const roles = sent.map((role, index) => ({ id: role.id ?? `${role.name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${index}`, name: role.name, powers: role.powers }));
+    previewRoles = { roles, members: previewRoles.members.filter((member) => roles.some((role) => role.id === member.role)) };
+    return rolesChanged(id);
+  });
+
 function hostedPreview(): HostedView | null {
   const state = hostingState;
   if (state !== "running" && state !== "stopped" && state !== "preparing" && state !== "crashed") return null;
@@ -891,7 +933,23 @@ function hostedPreview(): HostedView | null {
     friendsIn: [],
     reach: null,
     address: previewAddress,
+    // &tunnelport=25570 shows playit's tunnel pointing at another port, as Wisp moves it back.
+    tunnel: previewAddress && (playitMode === "linked" || playitMode === "built-in") ? "preview-tunnel" : undefined,
+    addressWentTo: !previewAddress && previewParams.has("given") ? "Survival with friends" : undefined,
+    tunnelPort: previewAddress && (playitMode === "linked" || playitMode === "built-in") ? Number(previewParams.get("tunnelport") ?? 25565) : null,
+    // &stuck shows an address playit turned down, &full a playit account with no room for one.
+    addressAsking: false,
+    addressProblem: !previewAddress && previewParams.has("full")
+      ? "Your playit account has room for 4 addresses, and they're all in use by tunnels made outside this Wisp (by hand, or before playit was linked again). Delete one you don't need on playit.gg, under Tunnels. This server then gets its address by itself."
+      : !previewAddress && previewParams.has("stuck")
+        ? "playit.gg answered in a way this Wisp doesn't follow."
+        : null,
+    accountFull: !previewAddress && previewParams.has("full"),
     code: "WISP-7K2M-9QXA-4F2P",
+    roles: previewRoles,
+    voiceChat: previewParams.get("voice") === "1",
+    voice: previewVoice,
+    voiceAsked: previewVoiceAsked,
     software: previewParams.get("software") === "paper" ? "paper" : undefined,
     setAside: previewParams.get("aside") === "1" ? [{ file: "xaeros-minimap-25.2.jar", name: "Xaero's Minimap", sha1: "0".repeat(40), at: now - 600_000 }] : [],
   };
@@ -931,10 +989,14 @@ export const playit = () =>
       linked: playitLinked,
       linking: null,
       running: playitLinked && hostingState === "running",
+      connected: playitLinked && hostingState === "running",
       problem:
         playitMode === "forgotten"
           ? "playit.gg doesn't know this computer any more: it was removed there, or the guest account it was linked with ended. Link it again (signing in to playit keeps it)."
           : null,
+      guest: playitLinked && previewParams.has("guest"),
+      unverified: false,
+      overLimit: playitLinked && previewParams.has("overlimit"),
       notice: null,
     }),
   );
@@ -973,5 +1035,57 @@ export const serverProperties = (): Promise<[string, string][]> =>
     ["view-distance", "10"],
     ["server-port", "25565"],
   ]);
+const ago = (seconds: number) => Date.now() - seconds * 1000;
+const previewReport: JoinReport = {
+  id: "preview-report",
+  at: ago(90),
+  player: "Preview_Player",
+  joined: "Tejas's server",
+  how: "friend",
+  serverId: "preview-server",
+  wisp: "Wisp 0.2.0 on Windows",
+  error: "Couldn't reach their computer, directly or through their server's address. Their tunnel or router may be down: ask them to check the address on their server's page.",
+  cause: {
+    side: "network",
+    title: "Couldn't reach the server's computer",
+    detail: "Neither a direct connection nor the server's public address got through. The address's tunnel or the router's opening may be down, or something on the way blocks games.",
+    playerFix: "Try again in a minute. School, work and some public networks block games: a phone's hotspot is a quick test.",
+    hostFix: "Press Check on the server's address. Its Connections tab shows whether playit is connected and what reached the door.",
+  },
+  steps: [
+    { at: ago(118), join: "Tejas's server", level: "info", area: "join", text: "Joining Tejas's server." },
+    { at: ago(117), join: "Tejas's server", level: "info", area: "relays", text: "Ask taken by 4 relay(s); waiting for the answer." },
+    { at: ago(116), join: "Tejas's server", level: "info", area: "join", text: "They let us in. Ways to reach them: 192.168.1.4:25565 (same network), wap-eating.tun.ply.gg (public)." },
+    { at: ago(92), join: "Tejas's server", level: "problem", area: "link", text: "Couldn't connect after 24012 ms: couldn't reach the other computer" },
+  ],
+};
+export const connectionLog = (serverId: string | null): Promise<NetEntry[]> =>
+  Promise.resolve(
+    serverId === null
+      ? previewReport.steps
+      : hostingState === "running" || hostingState === "crashed"
+        ? [
+            { at: ago(600), server: serverId, level: "info", area: "server", text: "Starting. Players join on port 25565 (Wisp's door), which passes them to the server on 127.0.0.1:53114." },
+            { at: ago(598), level: "info", area: "playit", text: "Connected to playit.gg: players can come in through the server's playit address." },
+            { at: ago(596), server: serverId, level: "warn", area: "router", text: "The router didn't open port 25565 (it may not allow UPnP, or it's behind another router). Friends' Wisps still try a direct link, and a playit address works anyway." },
+            { at: ago(560), server: serverId, level: "info", area: "server", text: "Up after 38 s: players can join." },
+            { at: ago(420), server: serverId, level: "info", area: "join", text: "Alex asked to join (through the friends relays)." },
+            { at: ago(419), server: serverId, level: "info", area: "join", text: "Let Alex in. Ways to reach this computer sent: 192.168.1.4:25565 (same network), wap-eating.tun.ply.gg (public)." },
+            { at: ago(400), server: serverId, level: "info", area: "door", text: "A game came in through playit." },
+            { at: ago(399), server: serverId, level: "info", area: "players", text: "Alex joined the game." },
+            { at: ago(240), level: "problem", area: "playit", text: "Lost playit.gg: the connection to playit.gg dropped. Players can't come in through the playit address until it's back; trying again in 2 s (and on its own after that)." },
+            { at: ago(239), server: serverId, level: "warn", area: "door", text: "A game's connection through playit broke after 2 min 41 s (connection reset by peer). If players dropped at that moment, the way in (the tunnel, the router, their internet) cut out, not the server." },
+            { at: ago(237), level: "info", area: "playit", text: "Connected to playit.gg: players can come in through the server's playit address." },
+            { at: ago(120), server: serverId, level: "info", area: "names", text: "Alex was on the operators under another case; Wisp added them again as Alex." },
+            { at: ago(85), server: serverId, level: "problem", area: "report", text: "Preview_Player couldn't join Preview server: Couldn't reach the server's computer (Couldn't reach their computer). They sent their report." },
+          ]
+        : [],
+  );
+export const receivedReports = (): Promise<ReceivedReport[]> =>
+  Promise.resolve(hostingState === "running" ? [{ from: "Preview_Player", receivedAt: ago(85), report: previewReport, text: "Wisp join report (preview)" }] : []);
+export const joinReport = (id: string): Promise<JoinReportView> =>
+  id === previewReport.id ? Promise.resolve({ report: previewReport, text: "Wisp join report (preview)", sendTo: "Tejas" }) : Promise.reject(new Error("That report is gone: try joining again."));
+export const sampleJoinReport = previewReport;
+
 export const serverPlayers = (): Promise<ServerPlayers> =>
   Promise.resolve({ whitelist: [{ uuid: "9a439d5f-cb53-3739-aca3-f8e1ccb9148b", name: "Preview_Player" }], ops: [], banned: [], online: hostingState === "running" ? ["Preview_Player"] : [] });

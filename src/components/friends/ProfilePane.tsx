@@ -183,7 +183,7 @@ export function PartyPane({ party, busy, act, faceOf, onLeft }: { party: PartyVi
   );
 }
 
-function PaneButton({ icon, onClick, children, danger = false, disabled = false }: { icon: React.ReactNode; onClick: () => void; children: React.ReactNode; danger?: boolean; disabled?: boolean }) {
+export function PaneButton({ icon, onClick, children, danger = false, disabled = false }: { icon: React.ReactNode; onClick: () => void; children: React.ReactNode; danger?: boolean; disabled?: boolean }) {
   return (
     <button
       type="button"

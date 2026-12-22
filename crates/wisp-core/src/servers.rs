@@ -172,9 +172,21 @@ pub struct ListedServer {
 
 /// An instance's server list for syncing, in the game's order (hidden entries left out).
 pub fn listed(game_dir: &Path) -> Vec<ListedServer> {
-    let Ok(root) = nbt::read_file(&game_dir.join(FILE)) else {
-        return Vec::new();
+    read_listed(game_dir).ok().flatten().unwrap_or_default()
+}
+
+/// Like `listed`, telling a list that isn't there (None) and one that can't be read (an error)
+/// from an empty one.
+pub(crate) fn read_listed(game_dir: &Path) -> Result<Option<Vec<ListedServer>>, ServerError> {
+    let root = match std::fs::read(game_dir.join(FILE)) {
+        Ok(bytes) => nbt::parse(&bytes).map_err(|error| ServerError::Unreadable(error.to_string()))?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
     };
+    Ok(Some(servers_in(&root)))
+}
+
+fn servers_in(root: &Tag) -> Vec<ListedServer> {
     let Some(Tag::List(entries)) = root.get("servers") else {
         return Vec::new();
     };
@@ -202,7 +214,17 @@ pub fn listed(game_dir: &Path) -> Vec<ListedServer> {
 /// Replaces an instance's server list with these (a merged list from sync), keeping hidden
 /// entries and anything else the game stored about servers that are still there.
 pub fn set_listed(game_dir: &Path, servers: &[ListedServer]) -> Result<(), ServerError> {
-    edit(game_dir, |entries| {
+    edit(game_dir, |entries| relist(entries, servers))
+}
+
+/// What servers.dat would hold with these servers in it (`current` is what it holds now, if it's
+/// there), for putting in place together with other files.
+pub(crate) fn listed_as(current: Option<&[u8]>, servers: &[ListedServer]) -> Result<Vec<u8>, ServerError> {
+    edited(current, |entries| relist(entries, servers))
+}
+
+fn relist(entries: &mut Vec<Tag>, servers: &[ListedServer]) -> Result<(), ServerError> {
+    {
         let hidden: Vec<Tag> = entries.iter().filter(|entry| entry.get("hidden").and_then(Tag::as_bool) == Some(true)).cloned().collect();
         let mut kept: HashMap<String, HashMap<String, Tag>> = entries
             .iter()
@@ -233,17 +255,30 @@ pub fn set_listed(game_dir: &Path, servers: &[ListedServer]) -> Result<(), Serve
         fresh.extend(hidden);
         *entries = fresh;
         Ok(())
-    })
+    }
 }
 
 /// Reads servers.dat, changes its list, and writes it back the way the game does: the old file
 /// kept as `servers.dat_old`, the new one written beside it and moved into place.
 fn edit(game_dir: &Path, change: impl FnOnce(&mut Vec<Tag>) -> Result<(), ServerError>) -> Result<(), ServerError> {
     let path = game_dir.join(FILE);
-    let mut root = match std::fs::read(&path) {
-        Ok(bytes) => nbt::parse(&bytes).map_err(|error| ServerError::Unreadable(error.to_string()))?,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Tag::Compound(HashMap::new()),
+    let current = match std::fs::read(&path) {
+        Ok(bytes) => Some(bytes),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(error) => return Err(error.into()),
+    };
+    let fresh = edited(current.as_deref(), change)?;
+    if path.exists() {
+        let _ = std::fs::copy(&path, game_dir.join("servers.dat_old"));
+    }
+    crate::disk::write(&path, &fresh)?;
+    Ok(())
+}
+
+fn edited(current: Option<&[u8]>, change: impl FnOnce(&mut Vec<Tag>) -> Result<(), ServerError>) -> Result<Vec<u8>, ServerError> {
+    let mut root = match current {
+        Some(bytes) => nbt::parse(bytes).map_err(|error| ServerError::Unreadable(error.to_string()))?,
+        None => Tag::Compound(HashMap::new()),
     };
     let Tag::Compound(children) = &mut root else {
         return Err(ServerError::Unreadable("it isn't a list of servers".into()));
@@ -256,14 +291,7 @@ fn edit(game_dir: &Path, change: impl FnOnce(&mut Vec<Tag>) -> Result<(), Server
         unreachable!("just made sure it's a list");
     };
     change(entries)?;
-    std::fs::create_dir_all(game_dir)?;
-    let fresh = game_dir.join("servers.dat.wisp-new");
-    std::fs::write(&fresh, nbt::to_bytes(&root))?;
-    if path.exists() {
-        let _ = std::fs::copy(&path, game_dir.join("servers.dat_old"));
-    }
-    std::fs::rename(&fresh, &path)?;
-    Ok(())
+    Ok(nbt::to_bytes(&root))
 }
 
 // ── Status ──

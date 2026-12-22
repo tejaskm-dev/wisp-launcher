@@ -6,10 +6,10 @@ An early preview of Wisp, a fast Minecraft: Java Edition launcher.
 
 | System | File |
 |---|---|
-| macOS, Apple Silicon (M1 and later) | `Wisp_0.2.0_aarch64.dmg` |
-| macOS, Intel | `Wisp_0.2.0_x64.dmg` |
-| Windows, x64 | `Wisp_0.2.0_x64-setup.exe`, or the `.msi` |
-| Windows, ARM64 | `Wisp_0.2.0_arm64-setup.exe` |
+| macOS, Apple Silicon (M1 and later) | `Wisp_0.3.0_aarch64.dmg` |
+| macOS, Intel | `Wisp_0.3.0_x64.dmg` |
+| Windows, x64 | `Wisp_0.3.0_x64-setup.exe`, or the `.msi` |
+| Windows, ARM64 | `Wisp_0.3.0_arm64-setup.exe` |
 | Linux, x64 | the `amd64.AppImage`, `.deb` (Debian, Ubuntu) or `x86_64.rpm` (Fedora, openSUSE) |
 | Linux, ARM64 | the `aarch64.AppImage`, `arm64.deb` or `aarch64.rpm` |
 
@@ -21,11 +21,16 @@ These builds aren't code-signed yet, so your system checks with you the first ti
 
 ### What's new
 
-If you have 0.1.9, Wisp offers this update in its own window: Update now installs it and restarts where you were.
+If you have 0.2.0, Wisp offers this update in its own window: Update now installs it and restarts where you were.
 
-- **Your game settings match in every instance**: FOV, keybinds, sound, video and the rest now start out the same everywhere. The first time you play after updating, every instance takes the settings of the one you played last, and from then on a change in any instance reaches the others when they next start. An instance's old settings are kept beside the new ones as `options.txt.before-sharing`, and any instance can keep its own.
-- **Memory and settings beside Play**: every instance's page shows how much memory it gets and whether its settings are shared, right next to Play. Click either to change it.
-- **Big modpacks get more memory by themselves**: an instance with lots of mods gets 6, 8 or 10 GB instead of the 4 GB vanilla needs, never more than 60% of your computer's memory. Give an instance its own memory and Wisp leaves it alone.
+- **Host a server on your computer**: vanilla, plugins or mods, set up for you, with a library of plugins and mods that fetches what they need. Friends who use Wisp join with a link or a code, with no router settings to change on most connections.
+- **Roles for your server**: give moderators only the permissions you choose. They can use them in the game or from Wisp.
+- **Friends, parties and chat**: add friends with a code, see who's playing, and read and answer your servers' chat in the Friends section. It's off until you turn it on.
+- **When a join fails, Wisp says why**, and keeps a connection log you can copy.
+- **Cloud sync, rebuilt**: a crash, a full disk or a file that arrives late can't leave a world half updated, and when two computers played the same world, both copies are kept. It works through a cloud app you already have, such as iCloud Drive or OneDrive. It's new and has only been tested on a Mac without a real cloud app in between, so back up your worlds before you turn it on.
+- **Mojang's fixes reach versions you already have**: Wisp now picks up updated files for installed Minecraft versions and newer Java builds by itself, never while you play. Mojang has recently replaced a library in 26.1 to 26.3, and this is how you get it.
+- **Skin studio**: paint, recolour and add cosmetics, or start from a picture.
+- **Four looks**: Wisp, Azure, Native and Classic, in Settings under Appearance.
 
 ---
 

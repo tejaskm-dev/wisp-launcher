@@ -18,7 +18,7 @@ use wisp_core::social::{
     Profile, Received, ServerCard, ServerInvite, SocialData, SocialStore, Status, StreamExt,
 };
 
-use crate::notifications;
+use crate::{notifications, server_chat};
 use crate::{Launches, Paths, now_ms};
 
 /// Sent whenever friends change (payload: null).
@@ -91,7 +91,7 @@ impl Social {
         read(&self.chat.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
     }
 
-    fn data(&self) -> std::sync::MutexGuard<'_, SocialData> {
+    pub(crate) fn data(&self) -> std::sync::MutexGuard<'_, SocialData> {
         self.data.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
@@ -137,6 +137,30 @@ fn profile(app: &AppHandle, data: &SocialData) -> Profile {
 /// A friend's name (their nickname if given), or a short form of their code.
 pub(crate) fn friend_name(app: &AppHandle, code: &str) -> String {
     app.state::<Social>().data().name_of(code)
+}
+
+pub(crate) fn is_friend(app: &AppHandle, code: &str) -> bool {
+    app.state::<Social>().data().is_friend(code)
+}
+
+/// Friends is turned on.
+pub(crate) fn is_on(app: &AppHandle) -> bool {
+    app.state::<Social>().data().enabled
+}
+
+/// We appear offline to friends.
+pub(crate) fn is_invisible(app: &AppHandle) -> bool {
+    app.state::<Social>().data().availability == Availability::Invisible
+}
+
+/// Whether a friend is on, by their last word.
+pub(crate) fn is_online(app: &AppHandle, code: &str) -> bool {
+    app.state::<Social>().seen().get(code).is_some_and(|seen| now_ms() - seen.at < social::PRESENCE_TTL_MS && seen.status != Status::Offline)
+}
+
+/// A friend's server as they last described it, while they're on and it's up (or coming up).
+pub(crate) fn card_of(app: &AppHandle, code: &str, server_id: &str) -> Option<ServerCard> {
+    app.state::<Social>().seen().get(code).filter(|seen| now_ms() - seen.at < social::PRESENCE_TTL_MS && seen.status != Status::Offline).and_then(|seen| seen.hosting.iter().find(|server| server.id == server_id).cloned())
 }
 
 async fn net(app: &AppHandle) -> Option<Arc<Net>> {
@@ -373,6 +397,12 @@ fn notify_social(app: &AppHandle, notification: Notification) {
     notifications::push(app, notification, muted);
 }
 
+/// "a Moderator", "an Admin".
+fn with_article(role: &str) -> String {
+    let vowel = role.chars().next().is_some_and(|first| "aeiouAEIOU".contains(first));
+    format!("{} {role}", if vowel { "an" } else { "a" })
+}
+
 fn note_id(kind: &str, key: &str) -> String {
     format!("{kind}:{key}:{}", now_ms())
 }
@@ -386,7 +416,10 @@ async fn handle(app: &AppHandle, received: Received) {
     // Asking to join and answering only count while someone's waiting on them; typing only for
     // a moment.
     let fresh_for = match received.message {
-        Message::JoinRequest { .. } | Message::JoinAnswer { .. } => Some(social::JOIN_FRESH_MS),
+        Message::JoinRequest { .. } | Message::JoinAnswer { .. } | Message::Moderate { .. } | Message::ModerateAnswer { .. } => Some(social::JOIN_FRESH_MS),
+        // Nor is something said long ago said now. What a host passes on and answers counts whenever
+        // it gets here.
+        Message::ServerChatWatch { .. } | Message::ServerChatSay { .. } => Some(social::JOIN_FRESH_MS),
         Message::Typing { .. } => Some(15_000),
         _ => None,
     };
@@ -411,7 +444,12 @@ async fn handle(app: &AppHandle, received: Received) {
             crate::trust_skin_key(app, key);
         }
     }
-    let applied = {
+    let applied = if received.message.is_server_chat() {
+        // Nothing about it is kept there, and there's a lot of it: no writing it all to disk each time.
+        let mut data = social.data();
+        let me = social::code_of(&data.keys().public_key());
+        data.apply(&received.id, &from, &me, received.message, now)
+    } else {
         let me = social.my_code();
         social.change(|data| data.apply(&received.id, &from, &me, received.message, if is_presence { at } else { now }))
     };
@@ -452,6 +490,7 @@ async fn handle(app: &AppHandle, received: Received) {
         }
         Applied::Removed { code } => {
             social.seen().remove(&code);
+            crate::server_chat::friend_gone(app, &code, false);
         }
         Applied::Presence { code, status, hello, availability, note } => {
             // Old news (a message that sat on a relay) still updates "last seen", not the status.
@@ -462,6 +501,9 @@ async fn handle(app: &AppHandle, received: Received) {
                 let now_on = status != Status::Offline;
                 let started_hosting: Vec<ServerCard> = hosting.iter().filter(|server| !was_hosting.contains(&server.id)).cloned().collect();
                 social.seen().insert(code.clone(), Seen { status, hosting, availability, note, at });
+                // One of their servers may have come up, or who's on changed.
+                crate::server_chat::look_soon(app);
+                crate::server_chat::list_changed(app);
                 if hello {
                     greet(app, &code);
                 }
@@ -509,6 +551,43 @@ async fn handle(app: &AppHandle, received: Received) {
         Applied::JoinRequested { from, server_id, session, offer, player } => {
             let app = app.clone();
             tauri::async_runtime::spawn(async move { crate::hosting::answer_join(&app, from, server_id, session, offer, player).await });
+        }
+        Applied::JoinReported { from, server_id, report } => {
+            let name = name_of(&from);
+            crate::connections::received(app, &name, server_id, report);
+        }
+        Applied::RoleGiven { from, server, role } => {
+            notify_social(
+                app,
+                Notification::new(note_id("role", &from), Category::Invites, format!("{} made you {} on {server}", name_of(&from), with_article(&role)), now)
+                    .body("Moderate it from your Servers page, without joining.")
+                    .actor(&from)
+                    .target(Target::Page { page: "servers".into() }),
+            );
+        }
+        Applied::RoleTaken { from, server } => {
+            notify_social(app, Notification::new(note_id("role", &from), Category::Invites, format!("{} took your role on {server} away", name_of(&from)), now).actor(&from).target(Target::Friends));
+        }
+        Applied::ModerateRequested { from, server_id, session, action } => {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move { crate::hosting::moderation::answer(app, from, server_id, session, action).await });
+        }
+        Applied::ModerateAnswered { session, view, error, .. } => crate::hosting::moderation::answered(&session, view, error),
+        Applied::ServerChatWatched { from, server_id, after, open } => {
+            tauri::async_runtime::spawn(crate::hosting::chat::watched(app.clone(), from, server_id, after, open));
+            return;
+        }
+        Applied::ServerChatSaying { from, server_id, id, text } => {
+            tauri::async_runtime::spawn(crate::hosting::chat::saying(app.clone(), from, server_id, id, text));
+            return;
+        }
+        Applied::ServerChatArrived { from, server_id, lines, player, refused, quiet } => {
+            crate::server_chat::arrived(app, &from, &server_id, lines, player, refused, quiet);
+            return;
+        }
+        Applied::ServerChatAnswered { from, server_id, id, line, error } => {
+            crate::server_chat::answered(app, &from, &server_id, &id, line, error);
+            return;
         }
         Applied::JoinAnswered { session, offer, server, error, starting, .. } => {
             crate::hosting::answered(app, &session, crate::hosting::Answer { offer, server, error, starting });
@@ -562,7 +641,7 @@ async fn handle(app: &AppHandle, received: Received) {
 }
 
 /// Whether a conversation is on screen in a focused window.
-fn is_viewing(app: &AppHandle, conversation: &str) -> bool {
+pub(crate) fn is_viewing(app: &AppHandle, conversation: &str) -> bool {
     let focused = app.get_webview_window("main").is_some_and(|window| window.is_focused().unwrap_or(false));
     focused && notifications::viewing(app).as_deref() == Some(conversation)
 }
@@ -1092,6 +1171,7 @@ pub async fn remove_friend(code: String, app: AppHandle, social: State<'_, Socia
     social.change(|data| data.remove(&code));
     social.seen().remove(&code);
     social.chat(|log| log.forget(&format!("friend:{code}")));
+    server_chat::friend_gone(&app, &code, true);
     let _ = send(&app, &code, &Message::Remove).await;
     Ok(view(&app).await)
 }
@@ -1102,6 +1182,7 @@ pub async fn block_friend(code: String, app: AppHandle, social: State<'_, Social
     let was_friend = social.change(|data| data.block(&code, now_ms()));
     social.seen().remove(&code);
     social.chat(|log| log.forget(&format!("friend:{code}")));
+    server_chat::friend_gone(&app, &code, true);
     notifications::settle(&app, |action| matches!(action, Action::AcceptFriend { code: done } | Action::DeclineFriend { code: done } if *done == code));
     if was_friend {
         let _ = send(&app, &code, &Message::Remove).await;
@@ -1252,11 +1333,28 @@ fn read_conversation(app: &AppHandle, conversation: &str) {
     });
 }
 
+/// A conversation's messages: a friend's or the party's, or a server's (which carry a little more).
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum Messages {
+    Friends(Vec<ChatMessage>),
+    Server(Vec<server_chat::ServerMessage>),
+}
+
+/// Whether a conversation is a Minecraft server's chat (see server_chat).
+fn is_server(conversation: &str) -> bool {
+    wisp_core::server_chat::Place::parse(conversation).is_some()
+}
+
 /// A conversation's messages, oldest first. Reading it marks it read.
 #[tauri::command]
-pub async fn get_chat(conversation: String, app: AppHandle, social: State<'_, Social>) -> Result<Vec<ChatMessage>, String> {
+pub async fn get_chat(conversation: String, app: AppHandle, social: State<'_, Social>) -> Result<Messages, String> {
+    if is_server(&conversation) {
+        server_chat::read(&app, &conversation);
+        return Ok(Messages::Server(server_chat::messages(&app, &conversation)));
+    }
     read_conversation(&app, &conversation);
-    Ok(social.read_chat(|log| log.messages(&conversation).to_vec()))
+    Ok(Messages::Friends(social.read_chat(|log| log.messages(&conversation).to_vec())))
 }
 
 /// The conversation on screen (none when the player looks elsewhere): its messages count as read
@@ -1264,8 +1362,12 @@ pub async fn get_chat(conversation: String, app: AppHandle, social: State<'_, So
 #[tauri::command]
 pub async fn set_open_conversation(conversation: Option<String>, app: AppHandle) -> Result<(), String> {
     notifications::set_viewing(&app, conversation.clone());
-    if let Some(conversation) = conversation {
-        read_conversation(&app, &conversation);
+    // A friend's server passes its chat on quicker while it's on screen.
+    server_chat::look_soon(&app);
+    match conversation {
+        Some(conversation) if is_server(&conversation) => server_chat::read(&app, &conversation),
+        Some(conversation) => read_conversation(&app, &conversation),
+        None => {}
     }
     Ok(())
 }
@@ -1273,7 +1375,10 @@ pub async fn set_open_conversation(conversation: Option<String>, app: AppHandle)
 /// Sends a message. It shows at once as sending; its ticks move as it reaches the relays and
 /// then them.
 #[tauri::command]
-pub async fn send_chat(conversation: String, text: String, reply_to: Option<String>, app: AppHandle, social: State<'_, Social>) -> Result<Vec<ChatMessage>, String> {
+pub async fn send_chat(conversation: String, text: String, reply_to: Option<String>, app: AppHandle, social: State<'_, Social>) -> Result<Messages, String> {
+    if is_server(&conversation) {
+        return server_chat::send(&app, &conversation, &text).await.map(Messages::Server);
+    }
     let text = social::clean_chat(&text);
     if text.is_empty() {
         return Err("Write something first.".into());
@@ -1293,37 +1398,46 @@ pub async fn send_chat(conversation: String, text: String, reply_to: Option<Stri
     social.typing_sent.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&conversation);
     let app = app.clone();
     tauri::async_runtime::spawn(async move { deliver(&app, &conversation, &message).await });
-    Ok(messages)
+    Ok(Messages::Friends(messages))
 }
 
 /// Sends one of our messages that didn't go, again.
 #[tauri::command]
-pub async fn retry_chat(conversation: String, id: String, app: AppHandle, social: State<'_, Social>) -> Result<Vec<ChatMessage>, String> {
+pub async fn retry_chat(conversation: String, id: String, app: AppHandle, social: State<'_, Social>) -> Result<Messages, String> {
+    if is_server(&conversation) {
+        return server_chat::retry(&app, &conversation, &id).map(Messages::Server);
+    }
     let message = social.read_chat(|log| log.get(&conversation, &id).cloned()).ok_or("That message is gone.")?;
     social.chat(|log| log.set_delivery(&conversation, &id, Delivery::Sending));
     let messages = social.read_chat(|log| log.messages(&conversation).to_vec());
     let app = app.clone();
     tauri::async_runtime::spawn(async move { deliver(&app, &conversation, &message).await });
-    Ok(messages)
+    Ok(Messages::Friends(messages))
 }
 
 /// Takes one of our messages out of the conversation here (it isn't taken back from them).
 #[tauri::command]
-pub async fn delete_chat_message(conversation: String, id: String, social: State<'_, Social>) -> Result<Vec<ChatMessage>, String> {
+pub async fn delete_chat_message(conversation: String, id: String, app: AppHandle, social: State<'_, Social>) -> Result<Messages, String> {
+    if is_server(&conversation) {
+        return server_chat::delete(&app, &conversation, &id).map(Messages::Server);
+    }
     let me = social.my_code();
     let ours = social.read_chat(|log| log.get(&conversation, &id).is_some_and(|message| message.from == me));
     if !ours {
         return Err("Only your own messages can be deleted.".into());
     }
-    Ok(social.chat(|log| {
+    Ok(Messages::Friends(social.chat(|log| {
         log.delete(&conversation, &id);
         log.messages(&conversation).to_vec()
-    }))
+    })))
 }
 
 /// Tells whoever's in the conversation that we're writing (at most every few seconds).
 #[tauri::command]
 pub async fn send_typing(conversation: String, app: AppHandle, social: State<'_, Social>) -> Result<(), String> {
+    if is_server(&conversation) {
+        return Ok(());
+    }
     let now = now_ms();
     {
         let mut sent = social.typing_sent.lock().unwrap_or_else(|poisoned| poisoned.into_inner());

@@ -29,6 +29,34 @@ impl DeviceInfo {
     }
 }
 
+/// Something that tells this computer from one its files were copied to, if the OS has it. It's
+/// only ever compared with what was kept here before, and never leaves this computer.
+pub(crate) fn machine_id() -> Option<String> {
+    static ID: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    ID.get_or_init(ask_machine_id).clone()
+}
+
+fn ask_machine_id() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        let mut id = [0u8; 16];
+        let wait = libc::timespec { tv_sec: 1, tv_nsec: 0 };
+        // The Mac's own hardware id.
+        (unsafe { libc::gethostuuid(id.as_mut_ptr(), &wait) } == 0).then(|| id.iter().map(|byte| format!("{byte:02x}")).collect())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::read_to_string("/etc/machine-id").ok().map(|id| id.trim().to_string()).filter(|id| !id.is_empty())
+    }
+    #[cfg(windows)]
+    {
+        let output = quiet_command("reg").args(["query", r"HKLM\SOFTWARE\Microsoft\Cryptography", "/v", "MachineGuid"]).output().ok()?;
+        String::from_utf8_lossy(&output.stdout).split_whitespace().last().filter(|id| id.len() == 36).map(str::to_string)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+    None
+}
+
 /// A program to run for its output, without a console window flashing up on Windows (where
 /// Wisp's own window has no console, so each console program would otherwise open one).
 pub(crate) fn quiet_command(program: &str) -> std::process::Command {

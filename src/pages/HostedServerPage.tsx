@@ -7,8 +7,8 @@ import {
   HardDrive,
   ImagePlus,
   LoaderCircle,
+  Network,
   Package,
-  PackageMinus,
   Play,
   RotateCcw,
   Send,
@@ -18,14 +18,15 @@ import {
   Square,
   Terminal,
   Trash2,
-  Undo2,
-  UserPlus,
   Users,
 } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AddressPanel } from "../components/hosting/AddressPanel";
+import { ConnectionsTab } from "../components/hosting/ConnectionsTab";
 import { ServerContentTab } from "../components/hosting/ServerContentTab";
+import { RolesSection } from "../components/hosting/RolesSection";
+import { JoinStrip, ServerHome, type ServerTab } from "../components/hosting/ServerHome";
 import { hostedStatus, softwareName, TONE_DOT, TONE_TEXT } from "../components/hosting/describe";
 import { useHostedServer } from "../components/hosting/useHosted";
 import { InstanceAvatar } from "../components/instances/InstanceAvatar";
@@ -46,15 +47,12 @@ import {
   getServerBackups,
   getServerPlayers,
   getServerProperties,
-  getSocial,
   getSystemMemory,
-  inviteToServer,
   openExternal,
   openServerFolder,
   pickServerIcon,
   onFileDrop,
   playHostedServer,
-  putBackServerMod,
   restartHostedServer,
   restoreServerBackup,
   sendServerCommand,
@@ -65,21 +63,22 @@ import {
   stopHostedServer,
   updateHostedServer,
 } from "../data/api";
-import type { HostedView, PageId, PlayerList, RestorePoint, ServerPlayers, SocialView } from "../data/types";
+import type { HostedView, PageId, PlayerList, RestorePoint, ServerPlayers } from "../data/types";
 import { cn } from "../lib/cn";
 import { formatBytes, loaderName, timeAgo } from "../lib/format";
 import { fadeUp } from "../lib/motion";
 import { useApp } from "../state/AppContext";
 
 const BACK_LABELS: Partial<Record<PageId, string>> = { servers: "Servers", friends: "Friends", worlds: "Worlds", home: "Home" };
-type Tab = "overview" | "console" | "content" | "players" | "settings" | "backups";
+type Tab = ServerTab;
 const TABS: { id: Tab; label: string; icon: typeof Server }[] = [
-  { id: "overview", label: "Overview", icon: Server },
-  { id: "console", label: "Console", icon: Terminal },
+  { id: "home", label: "Home", icon: Server },
+  { id: "players", label: "Players and roles", icon: Users },
   { id: "content", label: "Mods", icon: Package },
-  { id: "players", label: "Players", icon: Users },
+  { id: "world", label: "World and backups", icon: Globe2 },
+  { id: "console", label: "Console", icon: Terminal },
+  { id: "connections", label: "Connections", icon: Network },
   { id: "settings", label: "Settings", icon: Settings2 },
-  { id: "backups", label: "Backups", icon: RotateCcw },
 ];
 /** The tabs a server has: plugin servers have Plugins, modded ones Mods, Vanilla neither. */
 const tabsFor = (server: HostedView) =>
@@ -98,7 +97,7 @@ export function HostedServerPage({ serverId, backTo, onBack }: { serverId: strin
     (failure) => notify({ tone: "info", title: "The server couldn't start", body: failure }),
     (fixed) => notify({ tone: "success", title: "Wisp fixed the server", body: fixed }),
   );
-  const [tab, setTab] = useState<Tab>("overview");
+  const [tab, setTab] = useState<Tab>("home");
   const [busy, setBusy] = useState<string | null>(null);
   // Files dropped anywhere on the page go into this server: plugins, mods, data packs.
   const [dropping, setDropping] = useState(false);
@@ -168,6 +167,7 @@ export function HostedServerPage({ serverId, backTo, onBack }: { serverId: strin
       <m.section variants={fadeUp} className="wisp-surface relative isolate overflow-hidden rounded-[26px] p-7">
         <div className="pointer-events-none absolute -right-16 -top-20 -z-10 size-80 rounded-full bg-[radial-gradient(circle,rgba(244,238,228,0.08),transparent_65%)]" />
         <div className="flex flex-wrap items-start gap-6">
+          <div className="flex min-w-[min(100%,520px)] flex-1 flex-wrap items-start gap-6">
           <span className="relative flex shrink-0 self-start">
             <InstanceAvatar instance={{ name: server.name, loader: server.loader, icon: server.icon }} className="size-24 text-4xl" />
             <span aria-hidden="true" className={cn("absolute -bottom-1 -right-1 size-5 rounded-full border-[3px] border-ink-850", TONE_DOT[status.tone], status.busy && "animate-pulse")} />
@@ -183,9 +183,7 @@ export function HostedServerPage({ serverId, backTo, onBack }: { serverId: strin
               <span className="font-normal text-mute"> · {status.detail}</span>
             </p>
             {status.progress !== null && <ProgressBar value={status.progress} label="Setting up the server" tone="amber" className="max-w-md" />}
-          </div>
-        </div>
-        <div className="mt-6 flex flex-wrap items-center gap-2.5">
+            <div className="mt-3 flex flex-wrap items-center gap-2.5">
           <button
             type="button"
             onClick={live ? stop : start}
@@ -224,6 +222,15 @@ export function HostedServerPage({ serverId, backTo, onBack }: { serverId: strin
             <Action icon={<RotateCcw size={15} aria-hidden="true" />} label="Restart" disabled={busy !== null} onClick={() => void run("restart", async () => setServer(await restartHostedServer(server.id)), "Couldn't restart it")} />
           )}
           <Action icon={<FolderOpen size={15} aria-hidden="true" />} label="Open folder" onClick={() => void openServerFolder(server.id).catch((failure: unknown) => notify({ tone: "info", title: "Couldn't open the folder", body: message(failure) }))} />
+            </div>
+          </div>
+          </div>
+          <dl className="grid w-full grid-cols-2 gap-3 sm:grid-cols-4 xl:w-[360px] xl:grid-cols-2">
+            <Stat icon={<Users size={13} aria-hidden="true" />} label="Players" value={live ? `${server.players.length} of ${server.maxPlayers}` : `Up to ${server.maxPlayers}`} />
+            <MemoryStat server={server} onChange={setServer} />
+            <Stat icon={<HardDrive size={13} aria-hidden="true" />} label={server.software ? "Plugins" : "Mods"} value={server.modCount > 0 ? server.modCount.toLocaleString() : "None"} />
+            <Stat icon={<Globe2 size={13} aria-hidden="true" />} label="World" value={server.worldExists ? "Ready" : "Made on first start"} />
+          </dl>
         </div>
         {needsEula && !live && (
           <div className="mt-5 flex flex-wrap items-center gap-3 rounded-2xl border border-amber/25 bg-amber/8 p-4 text-sm">
@@ -237,12 +244,9 @@ export function HostedServerPage({ serverId, backTo, onBack }: { serverId: strin
         )}
       </m.section>
 
-      <m.dl variants={fadeUp} className="grid grid-cols-2 gap-3 md:grid-cols-4">
-        <Stat icon={<Users size={13} aria-hidden="true" />} label="Players" value={live ? `${server.players.length} of ${server.maxPlayers}` : `Up to ${server.maxPlayers}`} />
-        <MemoryStat server={server} onChange={setServer} />
-        <Stat icon={<HardDrive size={13} aria-hidden="true" />} label={server.software ? "Plugins" : "Mods"} value={server.modCount > 0 ? server.modCount.toLocaleString() : "None"} />
-        <Stat icon={<Globe2 size={13} aria-hidden="true" />} label="World" value={server.worldExists ? "Ready" : "Made on first start"} />
-      </m.dl>
+      <m.div variants={fadeUp}>
+        <JoinStrip server={server} onChange={setServer} onOpen={setTab} />
+      </m.div>
 
       <m.div variants={fadeUp} className="flex flex-col gap-5">
         <div role="tablist" aria-label={server.name} className="flex w-fit max-w-full gap-1 overflow-x-auto rounded-full border border-cream/8 bg-ink-850 p-1">
@@ -270,12 +274,22 @@ export function HostedServerPage({ serverId, backTo, onBack }: { serverId: strin
         </div>
         <AnimatePresence mode="popLayout" initial={false}>
           <m.div key={tab} role="tabpanel" initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.18 }}>
-            {tab === "overview" && <OverviewTab server={server} onChange={setServer} />}
-            {tab === "console" && <ConsoleTab server={server} lines={console} />}
+            {tab === "home" && <ServerHome server={server} onChange={setServer} onOpen={setTab} />}
+            {tab === "players" && <PlayersTab server={server} onChange={setServer} />}
             {tab === "content" && <ServerContentTab key={added} server={server} />}
-            {tab === "players" && <PlayersTab server={server} />}
+            {tab === "world" && <WorldTab server={server} onChange={setServer} />}
+            {tab === "console" && <ConsoleTab server={server} lines={console} />}
+            {tab === "connections" && (
+              <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_380px]">
+                <div className="min-w-0">
+                  <ConnectionsTab server={server} />
+                </div>
+                <aside>
+                  <AddressPanel server={server} onChange={setServer} />
+                </aside>
+              </div>
+            )}
             {tab === "settings" && <SettingsTab server={server} onChange={setServer} onDeleted={onBack} />}
-            {tab === "backups" && <BackupsTab server={server} />}
           </m.div>
         </AnimatePresence>
       </m.div>
@@ -360,147 +374,6 @@ function Stat({ icon, label, value }: { icon: ReactNode; label: string; value: s
       </dt>
       <dd className="mt-1 truncate font-display text-lg font-bold">{value}</dd>
     </div>
-  );
-}
-
-// ── Overview: who can join, and how ──
-
-function OverviewTab({ server, onChange }: { server: HostedView; onChange: (server: HostedView) => void }) {
-  const { notify, navigate } = useApp();
-  const [social, setSocial] = useState<SocialView | null | "off">(null);
-  const [inviting, setInviting] = useState<string | null>(null);
-  useEffect(() => {
-    let active = true;
-    getSocial().then(
-      (found) => active && setSocial(found.enabled ? found : "off"),
-      () => active && setSocial("off"),
-    );
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  const invite = async (code: string, name: string) => {
-    setInviting(code);
-    try {
-      onChange(await inviteToServer(server.id, code));
-      notify({ tone: "success", title: `Invited ${name}`, body: server.state === "running" ? "They can join from their Friends page." : "They can join once the server's running." });
-    } catch (failure: unknown) {
-      notify({ tone: "info", title: "Couldn't send the invite", body: message(failure) });
-    } finally {
-      setInviting(null);
-    }
-  };
-
-  return (
-    <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_360px]">
-      <div className="flex min-w-0 flex-col gap-5">
-        <Panel title="Friends" icon={<UserPlus size={19} aria-hidden="true" />} description={server.friendsJoin ? "Everyone on your friends list can join while it runs. Invite them so they see it." : "Only friends you invite can join."}>
-          {social === null ? (
-            <Skeleton className="mt-2 h-24 rounded-2xl" />
-          ) : social === "off" ? (
-            <div className="mt-2 flex flex-wrap items-center gap-3">
-              <p className="min-w-[220px] flex-1 text-sm leading-relaxed text-mute">Friends join through the Friends page. Turn it on to invite them.</p>
-              <Button variant="secondary" onClick={() => navigate("friends")}>
-                Open Friends
-              </Button>
-            </div>
-          ) : social.friends.length === 0 ? (
-            <p className="mt-2 text-sm text-mute">No friends yet. Add them on the Friends page with their friend code.</p>
-          ) : (
-            <ul className="mt-1 flex flex-col divide-y divide-cream/7">
-              {social.friends.map((friend) => {
-                const invited = server.invited.includes(friend.code);
-                const joined = server.friendsIn.includes(friend.code);
-                return (
-                  <li key={friend.code} className="flex items-center gap-3 py-2.5">
-                    {friend.profile.face ? (
-                      <img src={friend.profile.face} alt="" className="size-9 rounded-xl [image-rendering:pixelated]" />
-                    ) : (
-                      <span className="grid size-9 place-items-center rounded-xl bg-cream/8 font-display font-bold text-cream-300">{friend.profile.name.charAt(0).toUpperCase()}</span>
-                    )}
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-sm font-bold">{friend.profile.name}</p>
-                      <p className="truncate text-xs text-mute">{joined ? "Connected to it" : invited ? "Invited" : friend.status.state === "offline" ? "Offline" : "Online"}</p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => void invite(friend.code, friend.profile.name)}
-                      disabled={inviting !== null}
-                      className="flex h-8 items-center gap-1.5 rounded-full border border-cream/15 px-3 text-xs font-bold text-cream-300 transition-colors hover:border-cream/35 hover:text-cream disabled:opacity-50"
-                    >
-                      {inviting === friend.code ? <LoaderCircle size={12} className="animate-spin" aria-hidden="true" /> : <Send size={12} aria-hidden="true" />}
-                      {invited ? "Invite again" : "Invite"}
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </Panel>
-        {server.setAside.length > 0 && <SetAsidePanel server={server} onChange={onChange} />}
-        {server.players.length > 0 && (
-          <Panel title="On now" icon={<Users size={19} aria-hidden="true" />}>
-            <ul className="mt-1 flex flex-wrap gap-2">
-              {server.players.map((player) => (
-                <li key={player} className="flex items-center gap-1.5 rounded-full bg-moss/12 px-3 py-1.5 text-sm font-bold text-moss-soft">
-                  <span aria-hidden="true" className="size-1.5 rounded-full bg-moss" />
-                  {player}
-                </li>
-              ))}
-            </ul>
-          </Panel>
-        )}
-      </div>
-      <aside className="flex flex-col gap-5">
-        <AddressPanel server={server} onChange={onChange} />
-        {server.reach?.strictRouter && !server.reach.routerOpened && !server.address && (
-          <p className="rounded-2xl bg-amber/8 p-4 text-xs leading-relaxed text-amber-soft">
-            Your router is strict about incoming connections, so a friend whose router is strict too may not get through directly. An address from playit fixes that for everyone.
-          </p>
-        )}
-      </aside>
-    </div>
-  );
-}
-
-/** Mods Wisp took out of the server because they only run in the game. */
-function SetAsidePanel({ server, onChange }: { server: HostedView; onChange: (server: HostedView) => void }) {
-  const { notify } = useApp();
-  const [busy, setBusy] = useState<string | null>(null);
-  const putBack = async (file: string, name: string) => {
-    setBusy(file);
-    try {
-      onChange(await putBackServerMod(server.id, file));
-      notify({ tone: "success", title: `${name} is back in the server`, body: "It starts with it from now on." });
-    } catch (failure: unknown) {
-      notify({ tone: "info", title: `Couldn't put ${name} back`, body: message(failure) });
-    } finally {
-      setBusy(null);
-    }
-  };
-  return (
-    <Panel title="Set aside by Wisp" icon={<PackageMinus size={19} aria-hidden="true" />} description="These only run in the game, so they stopped the server as it loaded. Players still get them when they join.">
-      <ul className="mt-1 flex flex-col divide-y divide-cream/7">
-        {server.setAside.map((mod) => (
-          <li key={mod.file} className="flex items-center gap-3 py-2.5">
-            <div className="min-w-0 flex-1">
-              <p className="truncate text-sm font-bold">{mod.name || mod.file}</p>
-              <p className="truncate text-xs text-mute">{mod.file}</p>
-            </div>
-            <button
-              type="button"
-              onClick={() => void putBack(mod.file, mod.name || mod.file)}
-              disabled={busy !== null}
-              className="flex h-8 items-center gap-1.5 rounded-full border border-cream/15 px-3 text-xs font-bold text-cream-300 transition-colors hover:border-cream/35 hover:text-cream disabled:opacity-50"
-            >
-              {busy === mod.file ? <LoaderCircle size={12} className="animate-spin" aria-hidden="true" /> : <Undo2 size={12} aria-hidden="true" />}
-              Put back
-            </button>
-          </li>
-        ))}
-      </ul>
-    </Panel>
   );
 }
 
@@ -590,11 +463,13 @@ const LISTS: { id: PlayerList; title: string; description: string; empty: string
   { id: "banned", title: "Banned", description: "Who can't join, whatever the whitelist says.", empty: "Nobody." },
 ];
 
-function PlayersTab({ server }: { server: HostedView }) {
+function PlayersTab({ server, onChange }: { server: HostedView; onChange: (server: HostedView) => void }) {
   const { notify } = useApp();
   const [players, setPlayers] = useState<ServerPlayers | null>(null);
   const [names, setNames] = useState<Record<PlayerList, string>>({ whitelist: "", ops: "", banned: "" });
   const [busy, setBusy] = useState<string | null>(null);
+  // A role puts its player on the whitelist (and makes an Admin an operator).
+  const members = server.roles.members.map((member) => `${member.name}:${member.role}`).join();
   useEffect(() => {
     let active = true;
     getServerPlayers(server.id).then(
@@ -604,7 +479,7 @@ function PlayersTab({ server }: { server: HostedView }) {
     return () => {
       active = false;
     };
-  }, [server.id, server.players.length, server.state]);
+  }, [server.id, server.players.length, server.state, members]);
 
   const change = async (list: PlayerList, name: string, add: boolean) => {
     setBusy(`${list}-${name}`);
@@ -620,6 +495,8 @@ function PlayersTab({ server }: { server: HostedView }) {
 
   if (!players) return <Skeleton className="h-64 rounded-[24px]" />;
   return (
+    <div className="flex flex-col gap-5">
+    <RolesSection server={server} onChange={onChange} />
     <div className="grid items-start gap-5 xl:grid-cols-3">
       {LISTS.map((list) => {
         const entries = players[list.id];
@@ -654,7 +531,7 @@ function PlayersTab({ server }: { server: HostedView }) {
               <ul className="mt-2 flex flex-col divide-y divide-cream/7">
                 {entries.map((entry) => (
                   <li key={entry.name} className="flex items-center gap-2 py-2">
-                    <span className={cn("size-1.5 shrink-0 rounded-full", players.online.includes(entry.name) ? "bg-moss" : "bg-mute-2")} aria-hidden="true" />
+                    <span className={cn("size-1.5 shrink-0 rounded-full", players.online.some((name) => name.toLowerCase() === entry.name.toLowerCase()) ? "bg-moss" : "bg-mute-2")} aria-hidden="true" />
                     <span className="min-w-0 flex-1 truncate text-sm font-semibold">{entry.name}</span>
                     <button
                       type="button"
@@ -672,6 +549,7 @@ function PlayersTab({ server }: { server: HostedView }) {
           </Panel>
         );
       })}
+    </div>
     </div>
   );
 }
@@ -712,12 +590,11 @@ const FIELDS: Field[] = [
 const SHOWN = new Set(FIELDS.map((field) => field.key));
 
 function SettingsTab({ server, onChange, onDeleted }: { server: HostedView; onChange: (server: HostedView) => void; onDeleted: () => void }) {
-  const { notify, home } = useApp();
+  const { notify } = useApp();
   const [saved, setSaved] = useState<[string, string][] | null>(null);
   const [edits, setEdits] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
   const [systemMb, setSystemMb] = useState<number | null>(null);
-  const [replacing, setReplacing] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const live = server.state !== "stopped" && server.state !== "crashed";
 
@@ -819,7 +696,6 @@ function SettingsTab({ server, onChange, onDeleted }: { server: HostedView; onCh
           <div className="mt-1 flex flex-col divide-y divide-cream/7">
             <Toggle label="Friends can join" description="Everyone on your friends list, while it runs. Off: only friends you invite." checked={server.friendsJoin} onChange={(friendsJoin) => update({ friendsJoin })} />
             <Toggle label="Open the port on my router" description="Lets anyone with the address join (whitelist still applies). Needs UPnP on the router. Applies from the next start." checked={server.openPort} onChange={(openPort) => update({ openPort })} />
-            <Toggle label="Back up the world when it stops" description="A restore point each time, stored once per changed file." checked={server.backups} onChange={(backups) => update({ backups })} />
           </div>
         </section>
         <RunningSection server={server} update={update} />
@@ -828,20 +704,14 @@ function SettingsTab({ server, onChange, onDeleted }: { server: HostedView; onCh
           <MemoryControl server={server} max={maxMb} update={update} />
         </section>
         <section className="wisp-surface flex flex-col gap-3 rounded-[24px] p-5">
-          <h2 className="font-display text-lg font-bold">World</h2>
-          <p className="text-sm leading-relaxed text-mute">Swap in a copy of one of your singleplayer worlds. The current one is kept as a backup and in the server's folder.</p>
-          <Button variant="secondary" icon={Globe2} disabled={live || !home?.worlds.length} onClick={() => setReplacing(true)}>
-            Use another world
+          <h2 className="font-display text-lg font-bold">Delete the server</h2>
+          <p className="text-sm leading-relaxed text-mute">Its folder, world included, goes to the Trash. Its playit address goes too.</p>
+          <Button variant="secondary" icon={Trash2} disabled={live} onClick={() => setDeleting(true)} className="self-start">
+            Delete the server
           </Button>
-          <div className="mt-2 border-t border-cream/7 pt-3">
-            <Button variant="secondary" icon={Trash2} disabled={live} onClick={() => setDeleting(true)}>
-              Delete the server
-            </Button>
-            {live && <p className="mt-2 text-xs text-mute">Stop it first.</p>}
-          </div>
+          {live && <p className="text-xs text-mute">Stop it first.</p>}
         </section>
       </aside>
-      {replacing && <ReplaceWorldDialog server={server} onClose={() => setReplacing(false)} onReplaced={onChange} />}
       <Dialog
         open={deleting}
         onClose={() => setDeleting(false)}
@@ -1076,6 +946,44 @@ function ReplaceWorldDialog({ server, onClose, onReplaced }: { server: HostedVie
 
 // ── Backups ──
 
+/** The world: restore points, backing up by hand or when it stops, and swapping in another world. */
+function WorldTab({ server, onChange }: { server: HostedView; onChange: (server: HostedView) => void }) {
+  const { notify, home } = useApp();
+  const [replacing, setReplacing] = useState(false);
+  const live = server.state !== "stopped" && server.state !== "crashed";
+  return (
+    <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_360px]">
+      <div className="min-w-0">
+        <BackupsTab server={server} />
+      </div>
+      <aside className="flex flex-col gap-5">
+        <section className="wisp-surface rounded-[24px] p-5">
+          <h2 className="font-display text-lg font-bold">Backups</h2>
+          <div className="mt-1 flex flex-col">
+            <Toggle
+              label="Back up the world when it stops"
+              description="A restore point each time, stored once per changed file."
+              checked={server.backups}
+              onChange={(backups) =>
+                void updateHostedServer(server.id, { backups }).then(onChange, (failure: unknown) => notify({ tone: "info", title: "Couldn't change that", body: message(failure) }))
+              }
+            />
+          </div>
+        </section>
+        <section className="wisp-surface flex flex-col gap-3 rounded-[24px] p-5">
+          <h2 className="font-display text-lg font-bold">Use another world</h2>
+          <p className="text-sm leading-relaxed text-mute">Swap in a copy of one of your singleplayer worlds. The current one is kept as a backup and in the server's folder.</p>
+          <Button variant="secondary" icon={Globe2} disabled={live || !home?.worlds.length} onClick={() => setReplacing(true)} className="self-start">
+            Choose a world
+          </Button>
+          {live && <p className="text-xs text-mute">Stop it first.</p>}
+        </section>
+      </aside>
+      {replacing && <ReplaceWorldDialog server={server} onClose={() => setReplacing(false)} onReplaced={onChange} />}
+    </div>
+  );
+}
+
 function BackupsTab({ server }: { server: HostedView }) {
   const { notify, now } = useApp();
   const [backups, setBackups] = useState<RestorePoint[] | null>(null);
@@ -1089,8 +997,8 @@ function BackupsTab({ server }: { server: HostedView }) {
 
   return (
     <Panel
-      title="Backups"
-      description={server.backups ? "A restore point of the world each time the server stops. Each one stores only what changed." : "Backups when it stops are off (Settings)."}
+      title="Restore points"
+      description={server.backups ? "A restore point of the world each time the server stops. Each one stores only what changed." : "Backups when it stops are off: back up by hand, or turn them on beside this."}
       action={
         <Button
           variant="secondary"

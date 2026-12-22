@@ -1,8 +1,9 @@
 //! Java for Minecraft, from Mojang's own runtime builds (the ones the official launcher uses), so
 //! players never have to install or pick a Java themselves.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
@@ -10,9 +11,17 @@ use super::LaunchError;
 use super::download::Download;
 use crate::HttpClient;
 
-const RUNTIME_INDEX: &str = "https://launchermeta.mojang.com/v1/products/java-runtime/2ec0cc96c44e5a76b9c8b7c39df7210883d12871/all.json";
+pub(super) const RUNTIME_INDEX: &str = "https://launchermeta.mojang.com/v1/products/java-runtime/2ec0cc96c44e5a76b9c8b7c39df7210883d12871/all.json";
 /// Written once a runtime is fully installed; later launches skip the network entirely.
 const INSTALLED_MARKER: &str = ".wisp-installed";
+/// A newer build goes beside the one it replaces, in "<platform>+<version>", so a game or server
+/// still running on the old one isn't disturbed.
+const NEWER: char = '+';
+/// How long a replaced build stays, in case something is still running on it.
+const KEEP_REPLACED: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+/// Mojang's list of runtimes: platform, then component, then its builds.
+pub(super) type RuntimeIndex = HashMap<String, HashMap<String, Vec<RuntimeEntry>>>;
 
 /// Mojang's name for this computer in the runtime index. Versions without Apple Silicon natives
 /// need the Intel build on an Apple Silicon Mac (it runs under Rosetta).
@@ -39,7 +48,7 @@ pub struct RuntimePlan {
 }
 
 #[derive(Deserialize)]
-struct RuntimeEntry {
+pub(super) struct RuntimeEntry {
     manifest: ManifestRef,
     version: RuntimeVersion,
 }
@@ -85,7 +94,7 @@ struct RawDownload {
     url: String,
 }
 
-fn java_binary(home: &Path) -> PathBuf {
+pub(super) fn java_binary(home: &Path) -> PathBuf {
     if cfg!(target_os = "macos") {
         home.join("jre.bundle/Contents/Home/bin/java")
     } else if cfg!(windows) {
@@ -97,9 +106,83 @@ fn java_binary(home: &Path) -> PathBuf {
 
 /// The installed `java` for this component, if a previous launch already set it up.
 pub fn installed(runtimes_dir: &Path, component: &str, platform: &str) -> Option<PathBuf> {
-    let home = runtimes_dir.join(component).join(platform);
-    let java = java_binary(&home);
-    (home.join(INSTALLED_MARKER).is_file() && java.is_file()).then_some(java)
+    builds(runtimes_dir, component, platform).into_iter().next().map(|build| java_binary(&build.home))
+}
+
+/// One finished build of a runtime on disk.
+struct Build {
+    home: PathBuf,
+    since: SystemTime,
+}
+
+/// The finished builds of a runtime, the one put in last (the one to use) first.
+fn builds(runtimes_dir: &Path, component: &str, platform: &str) -> Vec<Build> {
+    let mut found: Vec<Build> = std::fs::read_dir(runtimes_dir.join(component))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| base_platform(&entry.file_name().to_string_lossy()) == platform)
+        .filter_map(|entry| {
+            let home = entry.path();
+            let marker = std::fs::metadata(home.join(INSTALLED_MARKER)).ok()?;
+            java_binary(&home).is_file().then(|| Build { since: marker.modified().unwrap_or(SystemTime::UNIX_EPOCH), home })
+        })
+        .collect();
+    found.sort_by(|a, b| b.since.cmp(&a.since).then_with(|| b.home.cmp(&a.home)));
+    found
+}
+
+fn base_platform(folder: &str) -> &str {
+    folder.split(NEWER).next().unwrap_or(folder)
+}
+
+/// "25.0.5.1-1" as people know it: "25.0.5".
+pub(super) fn plain_version(version: &str) -> String {
+    let numbers = version.split(['-', '+']).next().unwrap_or(version);
+    numbers.split('.').take(3).collect::<Vec<_>>().join(".")
+}
+
+/// What it takes to bring an installed runtime up to the build Mojang offers now, if that's a
+/// different one.
+pub(super) async fn update(
+    client: &HttpClient,
+    runtimes_dir: &Path,
+    index: &RuntimeIndex,
+    runtime: &InstalledRuntime,
+) -> Result<Option<RuntimePlan>, LaunchError> {
+    let entry = index
+        .get(&runtime.platform)
+        .and_then(|components| components.get(&runtime.component))
+        .and_then(|entries| entries.first());
+    let Some(entry) = entry.filter(|entry| entry.version.name != runtime.version) else {
+        return Ok(None);
+    };
+    let folder: String = format!("{}{NEWER}{}", runtime.platform, entry.version.name)
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || "+-._".contains(c) { c } else { '_' })
+        .collect();
+    plan_into(client, entry, runtimes_dir.join(&runtime.component).join(folder)).await.map(Some)
+}
+
+/// Deletes builds that were replaced over a week ago, and downloads abandoned as long ago.
+pub(super) fn clear_replaced(runtimes_dir: &Path) {
+    let old = |since: SystemTime| since.elapsed().is_ok_and(|age| age > KEEP_REPLACED);
+    for component in std::fs::read_dir(runtimes_dir).into_iter().flatten().flatten() {
+        let name = component.file_name().to_string_lossy().into_owned();
+        for entry in std::fs::read_dir(component.path()).into_iter().flatten().flatten() {
+            let folder = entry.file_name().to_string_lossy().into_owned();
+            let home = entry.path();
+            let current = builds(runtimes_dir, &name, base_platform(&folder)).into_iter().next();
+            let finished = home.join(INSTALLED_MARKER).is_file();
+            let gone = match current {
+                Some(current) if finished => current.home != home && old(current.since),
+                _ => !finished && folder.contains(NEWER) && entry.metadata().and_then(|meta| meta.modified()).is_ok_and(old),
+            };
+            if gone {
+                let _ = std::fs::remove_dir_all(&home);
+            }
+        }
+    }
 }
 
 /// Works out what installing the runtime takes. Only the small manifests are fetched here.
@@ -109,8 +192,7 @@ pub async fn plan(
     component: &str,
     platform: &str,
 ) -> Result<RuntimePlan, LaunchError> {
-    let index: HashMap<String, HashMap<String, Vec<RuntimeEntry>>> =
-        fetch_json(client, RUNTIME_INDEX).await?;
+    let index: RuntimeIndex = fetch_json(client, RUNTIME_INDEX).await?;
     let entry = index
         .get(platform)
         .and_then(|components| components.get(component))
@@ -118,9 +200,11 @@ pub async fn plan(
         .ok_or_else(|| {
             LaunchError::NoJava(format!("{component} isn't available for {platform}"))
         })?;
-    let manifest: RuntimeManifest = fetch_json(client, &entry.manifest.url).await?;
+    plan_into(client, entry, runtimes_dir.join(component).join(platform)).await
+}
 
-    let home = runtimes_dir.join(component).join(platform);
+async fn plan_into(client: &HttpClient, entry: &RuntimeEntry, home: PathBuf) -> Result<RuntimePlan, LaunchError> {
+    let manifest: RuntimeManifest = fetch_json(client, &entry.manifest.url).await?;
     let mut downloads = Vec::new();
     let mut links = Vec::new();
     for (relative, file) in manifest.files {
@@ -225,18 +309,19 @@ pub fn installed_runtimes(runtimes_dir: &Path) -> Vec<InstalledRuntime> {
         let Ok(platforms) = std::fs::read_dir(component.path()) else {
             continue;
         };
-        for platform in platforms.flatten() {
-            let home = platform.path();
-            let Ok(version) = std::fs::read_to_string(home.join(INSTALLED_MARKER)) else {
+        let component = component.file_name().to_string_lossy().into_owned();
+        let platforms: BTreeSet<String> = platforms.flatten().map(|entry| base_platform(&entry.file_name().to_string_lossy()).to_string()).collect();
+        for platform in platforms {
+            let builds = builds(runtimes_dir, &component, &platform);
+            let Some(version) = builds.first().and_then(|build| std::fs::read_to_string(build.home.join(INSTALLED_MARKER)).ok()) else {
                 continue;
             };
-            let component = component.file_name().to_string_lossy().into_owned();
             found.push(InstalledRuntime {
                 major: major_version(&component),
-                component,
-                platform: platform.file_name().to_string_lossy().into_owned(),
+                component: component.clone(),
+                platform,
                 version: version.trim().to_string(),
-                size_bytes: crate::storage::dir_size(&home),
+                size_bytes: builds.iter().map(|build| crate::storage::dir_size(&build.home)).sum(),
             });
         }
     }
@@ -258,14 +343,16 @@ pub fn remove_runtime(runtimes_dir: &Path, component: &str, platform: &str) -> s
             "not a runtime",
         ));
     }
-    let home = runtimes_dir.join(component).join(platform);
-    if !home.join(INSTALLED_MARKER).is_file() {
+    let builds = builds(runtimes_dir, component, platform);
+    if builds.is_empty() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::NotFound,
             "that Java isn't installed",
         ));
     }
-    std::fs::remove_dir_all(&home)?;
+    for build in builds {
+        std::fs::remove_dir_all(&build.home)?;
+    }
     // Drop the component folder too once it's empty.
     let _ = std::fs::remove_dir(runtimes_dir.join(component));
     Ok(())

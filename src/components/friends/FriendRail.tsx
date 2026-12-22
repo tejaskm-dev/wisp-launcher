@@ -1,23 +1,28 @@
 import { Ban, Check, ChevronDown, Copy, LogIn, MessageCircle, PartyPopper, Search, Star, UserMinus, UserPlus, Volume2, VolumeX, X } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { blockFriend, removeFriend, setAvailability, setFriendFavorite, setFriendMuted, setStatusText, unblockFriend } from "../../data/api";
-import type { Availability, Friend, ServerCard, SocialView } from "../../data/types";
+import type { Availability, Friend, ServerCard, ServerChatSummary, SocialView } from "../../data/types";
 import { cn } from "../../lib/cn";
-import { AVAILABILITY, filterFriends, joinableServer, presenceOf, sectionFriends, type FriendTab, type PresenceTone } from "../../lib/friends";
+import { AVAILABILITY, filterFriends, firstServers, joinableServer, listServers, presenceOf, sectionFriends, type FriendTab, type PresenceTone } from "../../lib/friends";
 import { timeAgo } from "../../lib/format";
+import { useLatest } from "../../lib/hooks";
 import { Button } from "../ui/Button";
 import { ContextMenu, type MenuAt, type MenuItem } from "../ui/ContextMenu";
 import { Dialog } from "../ui/Dialog";
 import { Popover } from "../ui/Popover";
 import { FriendAvatar, PresenceDot } from "./FriendAvatar";
+import { RailRow } from "./RailRow";
+import { openServer, sameSelection, stepThrough, type Selection } from "./selection";
+import { ServerList, type ServerDoes } from "./ServerList";
 import type { Act } from "./useSocial";
-
-export type Selection = { kind: "home" } | { kind: "friend"; code: string } | { kind: "party" };
 
 const TONE_OF: Record<Availability, PresenceTone> = { online: "online", away: "away", busy: "busy", invisible: "offline" };
 
 interface FriendRailProps {
   social: SocialView;
+  /** The servers you're in, and what can be done with them. */
+  servers?: ServerChatSummary[];
+  serverDoes?: ServerDoes;
   selected: Selection;
   onSelect: (selection: Selection) => void;
   onAddFriend: () => void;
@@ -35,8 +40,14 @@ const MOD = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator
 /** Whether a key press landed in something being typed in. */
 const typing = (target: EventTarget | null) => target instanceof HTMLElement && (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName));
 
-/** The left of the Friends page: you, then everyone, as a chat app lists them. */
-export function FriendRail({ social, selected, onSelect, onAddFriend, busy, act, now, onJoin, joining }: FriendRailProps) {
+const NO_SERVERS: ServerChatSummary[] = [];
+
+/**
+ * The left of the Friends page: you, then everyone, as a chat app lists them. Group chats come
+ * first (the party, then the servers you're in: that's where friends are), then friends by who's
+ * around.
+ */
+export function FriendRail({ social, servers = NO_SERVERS, serverDoes, selected, onSelect, onAddFriend, busy, act, now, onJoin, joining }: FriendRailProps) {
   const [tab, setTab] = useState<FriendTab>("online");
   const [query, setQuery] = useState("");
   const [menu, setMenu] = useState<{ at: MenuAt; friend: Friend } | null>(null);
@@ -45,6 +56,10 @@ export function FriendRail({ social, selected, onSelect, onAddFriend, busy, act,
   const closeMenu = useCallback(() => setMenu(null), []);
   const pending = social.incoming.length + social.outgoing.length;
   const shown = filterFriends(social.friends, tab === "online" ? "online" : "all", query, now);
+  const [allServers, setAllServers] = useState(false);
+  const open = openServer(selected);
+  const matching = listServers(servers, tab, query, open);
+  const listed = allServers || query.trim() ? matching : firstServers(matching, open);
   const online = social.friends.filter((friend) => presenceOf(friend, now).tone !== "offline").length;
   const tabs: { id: FriendTab; label: string; count?: number }[] = [
     { id: "online", label: "Online", count: online },
@@ -69,9 +84,15 @@ export function FriendRail({ social, selected, onSelect, onAddFriend, busy, act,
     return () => observer.disconnect();
   }, [tab]);
 
-  // The order friends show in, for stepping through them from the keyboard.
-  const order = tab === "online" || tab === "all" ? sectionFriends(shown, now).flatMap((section) => section.friends) : [];
-  const orderKey = order.map((friend) => friend.code).join(",");
+  // The order chats show in, for stepping through them from the keyboard.
+  const order: Selection[] =
+    tab === "online" || tab === "all"
+      ? [
+          ...listed.map((server): Selection => ({ kind: "server", conversation: server.conversation })),
+          ...sectionFriends(shown, now).flatMap((section) => section.friends.map((friend): Selection => ({ kind: "friend", code: friend.code }))),
+        ]
+      : [];
+  const inOrder = useLatest(order);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (document.querySelector("[role=dialog], [role=menu]")) return;
@@ -84,19 +105,19 @@ export function FriendRail({ social, selected, onSelect, onAddFriend, busy, act,
         event.preventDefault();
         onAddFriend();
       } else if (event.altKey && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
-        const codes = orderKey ? orderKey.split(",") : [];
-        if (codes.length === 0) return;
+        const next = stepThrough(inOrder.current, selected, event.key === "ArrowDown" ? 1 : -1);
+        if (!next) return;
         event.preventDefault();
-        const at = selected.kind === "friend" ? codes.indexOf(selected.code) : -1;
-        const next = event.key === "ArrowDown" ? (at + 1) % codes.length : at <= 0 ? codes.length - 1 : at - 1;
-        onSelect({ kind: "friend", code: codes[next] });
+        onSelect(next);
       } else if (event.key === "Escape" && !typing(event.target) && selected.kind !== "home") {
         onSelect({ kind: "home" });
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [orderKey, selected, onSelect, onAddFriend]);
+  }, [inOrder, selected, onSelect, onAddFriend]);
+
+  const searches = servers.length > 0 ? "Search friends and servers" : "Search friends";
 
   const menuItems = (friend: Friend): MenuItem[] => {
     const server = joinableServer(friend);
@@ -155,7 +176,7 @@ export function FriendRail({ social, selected, onSelect, onAddFriend, busy, act,
         </button>
         <label className="ui-field flex h-9 items-center gap-2 rounded-xl border border-cream/8 bg-ink-900/60 px-3 focus-within:border-cream/25">
           <Search size={14} className="shrink-0 text-mute" aria-hidden="true" />
-          <span className="sr-only">Search friends</span>
+          <span className="sr-only">{searches}</span>
           <input
             ref={search}
             value={query}
@@ -165,10 +186,10 @@ export function FriendRail({ social, selected, onSelect, onAddFriend, busy, act,
                 setQuery("");
                 event.currentTarget.blur();
               } else if (event.key === "Enter" && order[0]) {
-                onSelect({ kind: "friend", code: order[0].code });
+                onSelect(order[0]);
               }
             }}
-            placeholder="Search friends"
+            placeholder={searches}
             className="min-w-0 flex-1 bg-transparent text-[13px] text-cream outline-none placeholder:text-mute-2"
           />
           {!query && <kbd className="rounded-md border border-cream/10 px-1.5 font-sans text-[10px] font-semibold text-mute-2">/</kbd>}
@@ -217,10 +238,14 @@ export function FriendRail({ social, selected, onSelect, onAddFriend, busy, act,
                 </span>
               </RailRow>
             )}
+            {serverDoes && <ServerList servers={listed} count={matching.length} expanded={allServers} onExpand={setAllServers} selected={selected} onSelect={onSelect} does={serverDoes} />}
             {shown.length === 0 ? (
-              <p className="px-3 py-6 text-center text-[13px] leading-relaxed text-mute">
-                {query ? `No friends match "${query}".` : social.friends.length === 0 ? "No friends yet. Add one with their friend code." : "Nobody's on right now."}
-              </p>
+              // With a server found, there's no need to say that no friend was.
+              query && matching.length > 0 ? null : (
+                <p className="px-3 py-6 text-center text-[13px] leading-relaxed text-mute">
+                  {query ? (servers.length > 0 ? `Nothing matches "${query}".` : `No friends match "${query}".`) : social.friends.length === 0 ? "No friends yet. Add one with their friend code." : matching.length > 0 ? "No friends are on right now." : "Nobody's on right now."}
+                </p>
+              )
             ) : (
               sectionFriends(shown, now).map((section) => (
                 <section key={section.key} aria-label={section.title} className="mt-2">
@@ -233,7 +258,7 @@ export function FriendRail({ social, selected, onSelect, onAddFriend, busy, act,
                         <FriendRow
                           friend={friend}
                           now={now}
-                          selected={selected.kind === "friend" && selected.code === friend.code}
+                          selected={sameSelection(selected, { kind: "friend", code: friend.code })}
                           onClick={() => onSelect({ kind: "friend", code: friend.code })}
                           onMenu={(at) => setMenu({ at, friend })}
                           onJoin={joining ? null : (server) => onJoin(friend.code, server)}
@@ -248,31 +273,6 @@ export function FriendRail({ social, selected, onSelect, onAddFriend, busy, act,
         )}
       </div>
     </aside>
-  );
-}
-
-function RailRow({ selected, onClick, onMenu, unread = 0, className, children }: { selected: boolean; onClick: () => void; onMenu?: (at: MenuAt) => void; unread?: number; className?: string; children: React.ReactNode }) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      onContextMenu={
-        onMenu &&
-        ((event) => {
-          event.preventDefault();
-          // From the keyboard (the menu key, Shift+F10) there's no pointer: open by the row.
-          const box = event.currentTarget.getBoundingClientRect();
-          onMenu(event.clientX || event.clientY ? { x: event.clientX, y: event.clientY } : { x: box.left + 40, y: box.bottom - 4 });
-        })
-      }
-      aria-current={selected ? "true" : undefined}
-      aria-haspopup={onMenu ? "menu" : undefined}
-      className={cn("lit group relative flex w-full items-center gap-3 rounded-2xl px-2.5 py-2 text-left transition-colors", selected ? "bg-cream/10" : "hover:bg-cream/[0.05]", className)}
-    >
-      <span aria-hidden="true" className={cn("absolute left-0 top-1/2 w-1 -translate-y-1/2 rounded-full bg-cream transition-[height,opacity] duration-300", selected ? "h-6 opacity-100" : "h-2 opacity-0")} />
-      {children}
-      {unread > 0 && <span className="ui-count grid h-5 min-w-5 shrink-0 place-items-center rounded-full bg-ember px-1.5 text-[11px] font-bold text-ink-900">{unread > 99 ? "99+" : unread}</span>}
-    </button>
   );
 }
 

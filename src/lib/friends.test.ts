@@ -1,10 +1,15 @@
 import { describe, expect, it } from "vitest";
-import type { ChatMessage, Friend, WispNotification } from "../data/types";
+import type { ChatMessage, Friend, ServerChatSummary, WispNotification } from "../data/types";
 import {
+  cameBack,
   dayLabel,
   filterFriends,
+  firstServers,
   formatFriendCode,
+  keepSame,
+  lastLine,
   layoutChat,
+  listServers,
   notificationTitle,
   presenceOf,
   quoteOf,
@@ -12,7 +17,9 @@ import {
   readTypedCode,
   sectionFriends,
   sectionNotifications,
+  serverHeadline,
   serverLine,
+  serverRowLine,
   shortKey,
   sortFriends,
   ticksOf,
@@ -240,5 +247,49 @@ describe("notifications", () => {
   it("counts what folded into one", () => {
     expect(notificationTitle(item("Juniper", 1, false, 3))).toBe("Juniper (3)");
     expect(notificationTitle(item("Juniper", 1, false))).toBe("Juniper");
+  });
+});
+
+describe("servers' chat", () => {
+  const server = (name: string, rest: Partial<ServerChatSummary> = {}): ServerChatSummary => ({ conversation: `server:address:${name}`, kind: "address", name, serverId: null, host: null, hostName: null, address: name, state: "unknown", players: [], online: null, maxPlayers: null, player: "Tess", canSend: false, why: null, notice: null, muted: false, unread: 0, playing: false, shared: null, silenced: [], last: null, ...rest });
+  const said = (id: string, from: string, at: number, rest: Partial<ChatMessage> = {}): ChatMessage => ({ id, from, text: id, at, ...rest });
+  const names = (servers: ServerChatSummary[]) => servers.map((one) => one.name);
+
+  it("puts the one you're playing on first, then those that are up, then by who spoke last", () => {
+    const all = [server("quiet", { last: said("a", "mc:Alex", 1) }), server("recent", { last: said("b", "mc:Alex", 9) }), server("up", { state: "running" }), server("here", { playing: true })];
+    expect(names(listServers(all, "all", "", null))).toEqual(["here", "up", "recent", "quiet"]);
+    expect(names(listServers(all, "online", "", null))).toEqual(["here", "up"]);
+    // One that's open or unread stays in sight.
+    expect(names(listServers(all, "online", "", "server:address:quiet"))).toEqual(["here", "up", "quiet"]);
+    expect(names(listServers(all, "online", "REC", null))).toEqual(["recent"]);
+  });
+
+  it("shortens a long list, but never hides an unread or open one", () => {
+    const all = Array.from({ length: 9 }, (_, index) => server(`s${index}`, { unread: index === 7 ? 2 : 0 }));
+    expect(names(firstServers(all, "server:address:s8"))).toEqual(["s0", "s1", "s2", "s3", "s4", "s7", "s8"]);
+    expect(firstServers(all.slice(0, 6), null).length).toBe(6);
+  });
+
+  it("says what was said while you were away, else who's there", () => {
+    expect(serverRowLine(server("a", { unread: 1, last: said("over here", "mc:Alex", 1) }))).toBe("Alex: over here");
+    expect(serverRowLine(server("a", { kind: "own", state: "running", players: ["Alex", "Steve", "Ivy", "Mika"] }))).toBe("Alex, Steve and 2 more");
+    expect(serverRowLine(server("a", { kind: "own", state: "stopped" }))).toBe("Stopped");
+    expect(serverHeadline(server("a", { kind: "friend", hostName: "Juniper", state: "stopped" }))).toBe("Juniper's server · Not running");
+    expect(lastLine(said("waves", "me", 1, { action: true }), "Tess")).toBe("Tess waves");
+  });
+
+  it("gives /me a line of its own, and keeps Wisp's and the game's messages apart", () => {
+    const rows = layoutChat([said("a", "mc:Alex", 1000), said("b", "mc:Alex", 2000), said("c", "mc:Alex", 3000, { viaWisp: true }), said("d", "mc:Alex", 4000, { action: true })], "me", 5000, null);
+    expect(rows.filter((row) => row.kind !== "day").map((row) => (row.kind === "group" ? row.messages.map((message) => message.id) : row.kind))).toEqual([["a", "b"], ["c"], "action"]);
+  });
+
+  it("knows a message of ours that came back from the host under another id", () => {
+    const before = [said("mine", "me", 1, { delivery: "sending", viaWisp: true })];
+    const next = [said("host1", "me", 1, { viaWisp: true }), said("host2", "mc:Alex", 2)];
+    expect(cameBack(before, next, "me")).toEqual(["host1"]);
+    expect(cameBack(before, before, "me")).toEqual([]);
+    const same = keepSame(next, [{ ...next[0] }, { ...next[1], text: "changed" }]);
+    expect(same[0]).toBe(next[0]);
+    expect(same[1]).not.toBe(next[1]);
   });
 });

@@ -1,4 +1,4 @@
-import type { HostedView, ServerSoftware } from "../../data/types";
+import type { HostedView, PlayitView, ServerSoftware } from "../../data/types";
 import { loaderName, timeAgo } from "../../lib/format";
 
 const SOFTWARE_NAMES: Record<ServerSoftware, string> = { paper: "Paper", purpur: "Purpur", folia: "Folia", spigot: "Spigot" };
@@ -73,3 +73,29 @@ export function hostedStatus(server: HostedView, now: number): HostedStatus {
 
 export const TONE_DOT: Record<HostedStatus["tone"], string> = { moss: "bg-moss", amber: "bg-amber", coral: "bg-coral", mute: "bg-mute-2" };
 export const TONE_TEXT: Record<HostedStatus["tone"], string> = { moss: "text-moss-soft", amber: "text-amber-soft", coral: "text-coral", mute: "text-mute" };
+
+/** playit can carry players right now: this build runs it, and playit.gg still knows this computer
+ * (a link it forgot stays saved, and gives no address until it's made again). */
+export function playitWorks(playit: Pick<PlayitView, "builtIn" | "linked" | "problem"> | null | undefined): boolean {
+  return playit?.builtIn === true && playit.linked && !playit.problem;
+}
+
+/** Where a playit account's tunnels are deleted, to make room for another. */
+export const PLAYIT_TUNNELS = "https://playit.gg/account/tunnels";
+
+/**
+ * Where a server without a public address stands, and what a click does about it: "asking"
+ * (Wisp is getting one), "full" (the playit account has no room: make some on playit.gg),
+ * "stuck" (playit didn't give one: try again), "missing" (it has none:
+ * make it), "given" (another server has it until this one starts), "setup" (playit isn't linked).
+ */
+export function missingAddress(
+  server: Pick<HostedView, "addressAsking" | "addressProblem" | "accountFull" | "addressWentTo">,
+  playit: Parameters<typeof playitWorks>[0],
+): "asking" | "full" | "stuck" | "missing" | "given" | "setup" {
+  if (!playitWorks(playit)) return "setup";
+  // Wisp asks again in the background: what's wrong stays up until it isn't.
+  if (server.addressProblem) return server.accountFull ? "full" : "stuck";
+  if (server.addressAsking) return "asking";
+  return server.addressWentTo ? "given" : "missing";
+}

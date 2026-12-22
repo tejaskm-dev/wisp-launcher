@@ -12,8 +12,14 @@
 //! skin as their game connects (even when they joined from Minecraft's own server list) is waited
 //! for a moment, so they arrive with it. Tester builds all sign with one key made from a build
 //! secret, and every game trusts it, so players see each other's skins on any Wisp-hosted server.
+//!
+//! A running server writes a name in lower case before it looks it up (to put someone on its
+//! whitelist or operators, say). Mojang answers with the name as it's really written; for offline
+//! players, whose UUID comes from the name exactly as written, the skin server does the same from
+//! the names it has seen (`Names`), so "op alex" finds Alex and not a stranger called alex.
 
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -54,11 +60,16 @@ pub enum Who<'a> {
     Joining(&'a str),
 }
 
+/// How long Minecraft waits for a login check before turning the player away with "Authentication
+/// servers are down" (authlib's read timeout, the same in 26.3 and 26.4.1).
+pub const LOGIN_CHECK_LIMIT: Duration = Duration::from_secs(5);
+
 /// How long a server's login waits for a player's Wisp to hand in their skin, before letting them
 /// in without one. Their Wisp hands it in as their game starts, for the Wisp servers in its list;
 /// for an address typed in the game, only as it connects, which through a tunnel such as playit's
-/// is a few round trips (a knock, then the skin): seconds, not a moment.
-pub const HAND_IN_WAIT: Duration = Duration::from_secs(10);
+/// is a few round trips (a knock, then the skin). Someone without Wisp never hands one in, so this
+/// has to end well before `LOGIN_CHECK_LIMIT`, or they can't join at all.
+pub const HAND_IN_WAIT: Duration = Duration::from_millis(3500);
 
 /// Keys besides its own whose skin data the game should trust (base64 DER public keys): servers
 /// hosted with Wisp that sign with their own.
@@ -71,6 +82,91 @@ pub type Lookup = Arc<dyn Fn(Who<'_>) -> Option<Player> + Send + Sync>;
 /// Friends playing on a server hosted here, by UUID (plain lowercase hex), with the skins they
 /// handed in: the skin server answers for them too.
 pub type Guests = Arc<std::sync::RwLock<std::collections::HashMap<String, Player>>>;
+
+/// How players' names are really written, by the name in lower case: learned from players
+/// logging in, friends joining, the names a host types and the servers' own name caches. Kept in
+/// a file, so a name learned once is known after Wisp restarts.
+#[derive(Debug, Default)]
+pub struct Names {
+    path: Option<PathBuf>,
+    /// Lower case → as written, with when it was learned (for keeping the newest).
+    names: HashMap<String, (String, u64)>,
+    counter: u64,
+}
+
+/// The names book, shared with whoever learns names.
+pub type KnownNames = Arc<std::sync::RwLock<Names>>;
+
+/// The most names kept: the ones learned longest ago go first.
+const MOST_NAMES: usize = 4096;
+
+impl Names {
+    /// The book kept in `path` (empty if there's none yet, or it can't be read).
+    pub fn load(path: PathBuf) -> Self {
+        let mut names = Self { path: None, ..Self::default() };
+        if let Ok(bytes) = std::fs::read(&path)
+            && let Ok(list) = serde_json::from_slice::<Vec<String>>(&bytes)
+        {
+            for name in list {
+                names.learn(&name);
+            }
+        }
+        names.path = Some(path);
+        names
+    }
+
+    /// How `name` is really written, when that's known.
+    pub fn written(&self, name: &str) -> Option<&str> {
+        self.names.get(&name.to_ascii_lowercase()).map(|(written, _)| written.as_str())
+    }
+
+    /// Learns how a name is written (a name Minecraft wouldn't take is ignored). True when that's
+    /// new; the book is saved then.
+    pub fn learn(&mut self, name: &str) -> bool {
+        if !wisp_name(name) || name.len() < 3 {
+            return false;
+        }
+        self.counter += 1;
+        let counter = self.counter;
+        let key = name.to_ascii_lowercase();
+        let changed = match self.names.get_mut(&key) {
+            Some((written, at)) => {
+                *at = counter;
+                if written == name {
+                    false
+                } else {
+                    *written = name.to_string();
+                    true
+                }
+            }
+            None => {
+                self.names.insert(key, (name.to_string(), counter));
+                true
+            }
+        };
+        if self.names.len() > MOST_NAMES {
+            let mut ages: Vec<u64> = self.names.values().map(|(_, at)| *at).collect();
+            ages.sort_unstable();
+            let cut = ages[self.names.len() - MOST_NAMES];
+            self.names.retain(|_, (_, at)| *at >= cut);
+        }
+        if changed && let Some(path) = &self.path {
+            let mut list: Vec<(&String, &u64)> = self.names.values().map(|(written, at)| (written, at)).collect();
+            list.sort_by_key(|(_, at)| **at);
+            let list: Vec<&String> = list.into_iter().map(|(written, _)| written).collect();
+            if let Ok(text) = serde_json::to_vec(&list) {
+                if let Some(folder) = path.parent() {
+                    let _ = std::fs::create_dir_all(folder);
+                }
+                let temp = path.with_extension("tmp");
+                if std::fs::write(&temp, text).is_ok() {
+                    let _ = std::fs::rename(&temp, path);
+                }
+            }
+        }
+        changed
+    }
+}
 
 /// Told about each question the game asked and the status it got back (method, path, status),
 /// for checking what a game really asks.
@@ -103,6 +199,7 @@ struct Inner {
     lookup: Lookup,
     observe: Option<Observe>,
     trusted: Option<Trusted>,
+    names: Option<KnownNames>,
     hand_in_wait: Duration,
 }
 
@@ -151,6 +248,12 @@ pub async fn start_observed(key: RsaPrivateKey, lookup: Lookup, observe: Option<
 /// `start_observed`, also trusting `trusted` keys (read each time the game asks), and waiting up
 /// to `hand_in_wait` for a player logging in whose skin hasn't been handed in yet.
 pub async fn start_with(key: RsaPrivateKey, lookup: Lookup, observe: Option<Observe>, trusted: Option<Trusted>, hand_in_wait: Duration) -> std::io::Result<SkinServer> {
+    start_named(key, lookup, observe, trusted, None, hand_in_wait).await
+}
+
+/// `start_with`, answering name lookups with names as `names` has them written, and learning how
+/// the players logging in write theirs.
+pub async fn start_named(key: RsaPrivateKey, lookup: Lookup, observe: Option<Observe>, trusted: Option<Trusted>, names: Option<KnownNames>, hand_in_wait: Duration) -> std::io::Result<SkinServer> {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
     let port = listener.local_addr()?.port();
     let public = RsaPublicKey::from(&key);
@@ -166,7 +269,7 @@ pub async fn start_with(key: RsaPrivateKey, lookup: Lookup, observe: Option<Obse
         "signaturePublickey": public_pem,
     })
     .to_string();
-    let inner = Arc::new(Inner { port, signer: SigningKey::<sha1_10::Sha1>::new(key), public_der: public_der.clone(), metadata: metadata.clone(), lookup, observe, trusted, hand_in_wait });
+    let inner = Arc::new(Inner { port, signer: SigningKey::<sha1_10::Sha1>::new(key), public_der: public_der.clone(), metadata: metadata.clone(), lookup, observe, trusted, names, hand_in_wait });
     tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
             let inner = inner.clone();
@@ -270,6 +373,11 @@ fn wisp_name(name: &str) -> bool {
     (1..=16).contains(&name.len()) && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
+/// How `name` is really written, as far as the names book knows (as it came otherwise).
+fn written(inner: &Inner, name: &str) -> String {
+    inner.names.as_ref().and_then(|names| names.read().unwrap_or_else(|poisoned| poisoned.into_inner()).written(name).map(str::to_string)).unwrap_or_else(|| name.to_string())
+}
+
 fn answer(inner: &Inner, method: &str, target: &str, body: &[u8]) -> Response {
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
     let param = |key: &str| query.split('&').find_map(|pair| pair.split_once('=').filter(|(name, _)| *name == key).map(|(_, value)| value));
@@ -280,8 +388,17 @@ fn answer(inner: &Inner, method: &str, target: &str, body: &[u8]) -> Response {
             let signed = param("unsigned") == Some("false");
             profile(inner, Who::Uuid(uuid), signed)
         }
+        // A login: the game sends the player's name exactly as it's written, so it's learned.
         ("GET", ["sessionserver", "session", "minecraft", "hasJoined"]) => match param("username") {
-            Some(name) => profile(inner, Who::Name(name), true),
+            Some(name) => {
+                let response = profile(inner, Who::Name(name), true);
+                if response.status == 200
+                    && let Some(names) = &inner.names
+                {
+                    names.write().unwrap_or_else(|poisoned| poisoned.into_inner()).learn(name);
+                }
+                response
+            }
             None => Response::empty(204),
         },
         ("POST", ["sessionserver", "session", "minecraft", "join"]) => Response::empty(204),
@@ -290,12 +407,12 @@ fn answer(inner: &Inner, method: &str, target: &str, body: &[u8]) -> Response {
             let found: Vec<Value> = names
                 .iter()
                 .take(10)
-                .filter_map(|name| (inner.lookup)(Who::Name(name)))
+                .filter_map(|name| (inner.lookup)(Who::Name(&written(inner, name))))
                 .map(|player| json!({ "id": player.uuid, "name": player.name }))
                 .collect();
             Response::json(Value::Array(found))
         }
-        ("GET", ["api", "users", "profiles", "minecraft", name]) => match (inner.lookup)(Who::Name(name)) {
+        ("GET", ["api", "users", "profiles", "minecraft", name]) => match (inner.lookup)(Who::Name(&written(inner, name))) {
             Some(player) => Response::json(json!({ "id": player.uuid, "name": player.name })),
             None => Response::empty(204),
         },
@@ -477,6 +594,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn someone_without_wisp_is_let_in_before_the_game_gives_up() {
+        let key = RsaPrivateKey::new(&mut rand_core::OsRng, 1024).unwrap();
+        let lookup: Lookup = Arc::new(|who| match who {
+            Who::Joining(_) => None,
+            Who::Name(name) | Who::Uuid(name) => Some(Player { uuid: "0123456789abcdef0123456789abcdef".into(), name: name.into(), skin: None }),
+        });
+        let server = start(key, lookup).await.unwrap();
+        let started = std::time::Instant::now();
+        let (status, _) = get(server.port, "GET", "/sessionserver/session/minecraft/hasJoined?username=Vanilla&serverId=x", "").await;
+        assert_eq!(status, 200);
+        assert!(started.elapsed() + Duration::from_secs(1) < LOGIN_CHECK_LIMIT, "took {:?}", started.elapsed());
+    }
+
+    #[tokio::test]
     async fn the_game_trusts_the_keys_it_is_told_to() {
         let key = RsaPrivateKey::new(&mut rand_core::OsRng, 1024).unwrap();
         let other = RsaPrivateKey::new(&mut rand_core::OsRng, 1024).unwrap();
@@ -488,6 +619,54 @@ mod tests {
         let keys: Value = serde_json::from_slice(&body).unwrap();
         let listed: Vec<&str> = keys["profilePropertyKeys"].as_array().unwrap().iter().map(|key| key["publicKey"].as_str().unwrap()).collect();
         assert_eq!(listed, vec![server.public_key.as_str(), public_der(&other).unwrap().as_str()]);
+    }
+
+    #[tokio::test]
+    async fn names_a_server_looks_up_in_lower_case_come_back_as_written() {
+        let dir = std::env::temp_dir().join(format!("wisp-skin-names-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let names: KnownNames = Arc::new(std::sync::RwLock::new(Names::load(dir.join("names.json"))));
+        // Anyone asked for by name is a stand-in whose UUID comes from the name as asked.
+        let lookup: Lookup = Arc::new(|who| match who {
+            Who::Name(name) => Some(Player { uuid: crate::accounts::offline_uuid(name), name: name.into(), skin: None }),
+            _ => None,
+        });
+        let key = RsaPrivateKey::new(&mut rand_core::OsRng, 1024).unwrap();
+        let server = start_named(key, lookup, None, None, Some(names.clone()), Duration::from_millis(10)).await.unwrap();
+        // Before anything is known, the name comes back as asked.
+        let (_, body) = get(server.port, "POST", "/api/profiles/minecraft", r#"["tejas"]"#).await;
+        assert_eq!(serde_json::from_slice::<Value>(&body).unwrap()[0]["name"], "tejas");
+        // Tejas logs in once: from then on "tejas" (what the server asks for "op Tejas") is Tejas,
+        // with Tejas's UUID, so the operator list names the player who really joins.
+        assert_eq!(get(server.port, "GET", "/sessionserver/session/minecraft/hasJoined?username=Tejas&serverId=x", "").await.0, 200);
+        let (_, body) = get(server.port, "POST", "/api/profiles/minecraft", r#"["tejas"]"#).await;
+        let found: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(found[0]["name"], "Tejas");
+        assert_eq!(found[0]["id"], crate::accounts::offline_uuid("Tejas"));
+        let (_, body) = get(server.port, "GET", "/api/users/profiles/minecraft/TEJAS", "").await;
+        assert_eq!(serde_json::from_slice::<Value>(&body).unwrap()["name"], "Tejas");
+        // Kept for next time.
+        let again = Names::load(dir.join("names.json"));
+        assert_eq!(again.written("tejas"), Some("Tejas"));
+        assert_eq!(again.written("someone"), None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_names_book_keeps_the_newest() {
+        let mut names = Names::default();
+        assert!(names.learn("Alex"));
+        assert!(!names.learn("Alex"), "nothing new");
+        assert!(names.learn("ALEX"), "written another way now");
+        assert_eq!(names.written("alex"), Some("ALEX"));
+        assert!(!names.learn("no spaces"));
+        assert!(!names.learn("ab"));
+        for at in 0..(MOST_NAMES + 10) {
+            names.learn(&format!("p{at}"));
+        }
+        assert_eq!(names.names.len(), MOST_NAMES);
+        assert_eq!(names.written("p0"), None, "the oldest went first");
+        assert!(names.written(&format!("p{}", MOST_NAMES + 9)).is_some());
     }
 
     #[test]

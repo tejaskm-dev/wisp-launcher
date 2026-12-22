@@ -17,7 +17,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::client::TlsStream;
 
-use super::{Keys, Service, TunnelError, answer, answer_stranger, fingerprint_of, provider};
+use super::{DoorNote, Keys, Service, TunnelError, answer, answer_stranger, fingerprint_of, provider};
 use crate::servers::{ServerAddress, resolve};
 
 /// The link's protocol through a door, as both sides name it in TLS.
@@ -49,14 +49,14 @@ impl Door {
         let keys = keys.clone();
         let task = tokio::spawn(async move {
             loop {
-                let Ok((stream, _)) = listener.accept().await else {
+                let Ok((stream, from)) = listener.accept().await else {
                     // Out of connections for a moment, say: wait rather than spin.
                     tokio::time::sleep(Duration::from_millis(100)).await;
                     continue;
                 };
                 let (tls, service, keys) = (tls.clone(), service.clone(), keys.clone());
                 tokio::spawn(async move {
-                    let _ = take(stream, server, tls, &service, &keys).await;
+                    let _ = take(stream, from, server, tls, &service, &keys).await;
                 });
             }
         });
@@ -80,20 +80,34 @@ impl Drop for Door {
 
 /// One connection at the door: a game's goes through to the server as it came; another Wisp's
 /// gets its stream.
-async fn take(mut stream: TcpStream, server: SocketAddr, tls: Arc<rustls::ServerConfig>, service: &Service, keys: &Keys) -> Result<(), TunnelError> {
+async fn take(mut stream: TcpStream, from: SocketAddr, server: SocketAddr, tls: Arc<rustls::ServerConfig>, service: &Service, keys: &Keys) -> Result<(), TunnelError> {
     let _ = stream.set_nodelay(true);
     let Ok(Ok((start, wisp))) = tokio::time::timeout(FIRST_WITHIN, first_packet(&mut stream)).await else {
         return Ok(());
     };
     if !wisp {
-        let mut to_server = TcpStream::connect(server).await?;
+        let ping = next_state(&start) == Some(1);
+        let mut to_server = match tokio::time::timeout(CONNECT_WITHIN, TcpStream::connect(server)).await {
+            Ok(Ok(to_server)) => to_server,
+            Ok(Err(error)) => {
+                service.door_note(DoorNote::ServerDown { from, error: error.to_string() });
+                return Err(error.into());
+            }
+            Err(_) => {
+                service.door_note(DoorNote::ServerDown { from, error: "it didn't answer in time".into() });
+                return Ok(());
+            }
+        };
         let _ = to_server.set_nodelay(true);
         to_server.write_all(&start).await?;
-        if next_state(&start) == Some(1) {
+        if ping {
             let skin_key = service.skin_key.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
             return mark_status(stream, to_server, skin_key).await;
         }
-        let _ = tokio::io::copy_bidirectional(&mut stream, &mut to_server).await;
+        service.door_note(DoorNote::Game { from });
+        let began = std::time::Instant::now();
+        let ended = tokio::io::copy_bidirectional(&mut stream, &mut to_server).await;
+        service.door_note(DoorNote::GameEnded { from, after: began.elapsed(), broke: ended.err().map(|error| error.to_string()) });
         return Ok(());
     }
     let acceptor = tokio_rustls::TlsAcceptor::from(tls);
@@ -102,6 +116,7 @@ async fn take(mut stream: TcpStream, server: SocketAddr, tls: Arc<rustls::Server
     };
     let peer = tls.get_ref().1.peer_certificates().and_then(|certificates| certificates.first()).map(|certificate| fingerprint_of(certificate)).unwrap_or_default();
     let (read, write) = tokio::io::split(tls);
+    service.door_note(DoorNote::Wisp { from, known: keys.allows(&peer) });
     if keys.allows(&peer) {
         answer(write, read, service, &peer).await
     } else {

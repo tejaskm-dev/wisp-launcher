@@ -642,6 +642,10 @@
 :root[data-skin="native"][data-look] :is(.wisp-surface, .ui-panel, .ui-empty)::after {
   background: none;
 }
+/* Sync's panels are full of text and rows, so they keep clear of the thick frame (up to 25px). */
+:root[data-skin="native"][data-look] .sync-surface {
+  padding: 36px 38px;
+}
 /* Cards: a chunky two-pixel bevel, lit in the style's light when you point at one or pick it. */
 :root[data-skin="native"][data-look] :is(.wisp-card, .ui-card)::before {
   border: 2px solid var(--n-edge);

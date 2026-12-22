@@ -7221,7 +7221,7 @@ dependencies = [
 
 [[package]]
 name = "wisp"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "aws-lc-rs",
  "base64 0.22.1",
@@ -7247,7 +7247,7 @@ dependencies = [
 
 [[package]]
 name = "wisp-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
  "flate2",
@@ -7256,6 +7256,7 @@ dependencies = [
  "hickory-resolver",
  "igd-next",
  "image",
+ "libc",
  "md-5",
  "nostr",
  "nostr-sdk",
@@ -7279,6 +7280,7 @@ dependencies = [
  "tokio-rustls",
  "tokio-util",
  "toml 1.2.1+spec-1.1.0",
+ "uuid",
  "whoami",
  "zip",
 ]

@@ -8,6 +8,7 @@ pub(crate) mod download;
 pub(crate) mod installer;
 pub(crate) mod java;
 pub mod macos;
+mod refresh;
 mod version;
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -28,6 +29,7 @@ pub use java::{
     InstalledRuntime, JavaProbe, installed_runtimes, major_version, probe as probe_java,
     remove_runtime,
 };
+pub use refresh::{Refreshed, refresh};
 use version::{AssetIndexRef, ResolvedLibraries, substitute};
 pub use version::{Environment, VersionJson};
 
@@ -249,6 +251,8 @@ pub struct Prepared {
     quick_play: Option<QuickPlay>,
     /// Told the address each time the game connects to a server.
     on_connect: ConnectHook,
+    /// Told every line the game prints.
+    on_line: LineHook,
 }
 
 /// Called with a server's address (`host` or `host:port`) as the game connects to it, from its
@@ -264,6 +268,19 @@ impl std::fmt::Debug for ConnectHook {
     }
 }
 
+/// Called with each line the game prints, as it prints it. It holds up the reading of the game's
+/// output, so it must be quick.
+pub type OnLine = Arc<dyn Fn(&str) + Send + Sync>;
+
+#[derive(Clone, Default)]
+struct LineHook(Option<OnLine>);
+
+impl std::fmt::Debug for LineHook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.0.is_some() { "LineHook(set)" } else { "LineHook(none)" })
+    }
+}
+
 impl Prepared {
     /// Where the game will go as soon as it opens, if anywhere.
     pub fn quick_play(&self) -> Option<&QuickPlay> {
@@ -273,6 +290,11 @@ impl Prepared {
     /// Tells `hook` each time the game connects to a server.
     pub fn on_connect(&mut self, hook: OnConnect) {
         self.on_connect = ConnectHook(Some(hook));
+    }
+
+    /// Tells `hook` each line the game prints.
+    pub fn on_line(&mut self, hook: OnLine) {
+        self.on_line = LineHook(Some(hook));
     }
 }
 
@@ -599,6 +621,7 @@ pub async fn prepare(
         hook_env,
         quick_play,
         on_connect: ConnectHook::default(),
+        on_line: LineHook::default(),
     })
 }
 
@@ -990,6 +1013,7 @@ pub async fn run(
             tail.clone(),
             window_tx.clone(),
             prepared.on_connect.0.clone(),
+            prepared.on_line.0.clone(),
         )));
     }
     if let Some(stderr) = child.stderr.take() {
@@ -998,6 +1022,7 @@ pub async fn run(
             tail.clone(),
             window_tx.clone(),
             prepared.on_connect.0.clone(),
+            prepared.on_line.0.clone(),
         )));
     }
     drop(window_tx);
@@ -1105,6 +1130,7 @@ async fn collect_lines(
     tail: Arc<Mutex<VecDeque<String>>>,
     window: Arc<Mutex<Option<oneshot::Sender<()>>>>,
     on_connect: Option<OnConnect>,
+    on_line: Option<OnLine>,
 ) {
     let mut reader = BufReader::new(stream);
     let mut buffer = Vec::new();
@@ -1119,6 +1145,9 @@ async fn collect_lines(
             && let Some(address) = crate::servers::connecting_to(&line)
         {
             hook(address);
+        }
+        if let Some(hook) = &on_line {
+            hook(&line);
         }
         if WINDOW_UP_MARKERS.iter().any(|marker| line.contains(marker))
             && let Some(sender) = window.lock().ok().and_then(|mut slot| slot.take())
@@ -1443,6 +1472,7 @@ mod tests {
             hook_env: Vec::new(),
             quick_play: None,
             on_connect: ConnectHook::default(),
+            on_line: LineHook::default(),
         };
         let (_keep_running, stop) = oneshot::channel();
         let exit = run(prepared, &|_| {}, stop, || 0).await.unwrap();

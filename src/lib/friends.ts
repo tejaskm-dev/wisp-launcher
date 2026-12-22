@@ -1,4 +1,4 @@
-import type { Availability, ChatMessage, Friend, FriendStatus, NotificationCategory, ServerCard, WispNotification } from "../data/types";
+import type { Availability, ChatMessage, Conversation, Friend, FriendStatus, NotificationCategory, ServerCard, ServerChatSummary, WispNotification } from "../data/types";
 import { loaderName, timeAgo } from "./format";
 
 // ── Friend codes ──
@@ -197,6 +197,8 @@ export type ChatRow =
   | { kind: "group"; key: string; from: string; mine: boolean; messages: ChatMessage[] }
   | { kind: "card"; key: string; message: ChatMessage; mine: boolean }
   | { kind: "notice"; key: string; message: ChatMessage }
+  /** "/me waves" on a server: "Alex waves", a line of its own. */
+  | { kind: "action"; key: string; message: ChatMessage; mine: boolean }
   /** "New" above the first message that wasn't read when the chat opened. */
   | { kind: "unread"; key: string };
 
@@ -224,9 +226,14 @@ export function layoutChat(messages: ChatMessage[], me: string, now: number, fir
       rows.push({ kind: "card", key: message.id, message, mine });
       continue;
     }
+    if (message.action) {
+      rows.push({ kind: "action", key: message.id, message, mine });
+      continue;
+    }
     const previous = rows[rows.length - 1];
     const last = previous?.kind === "group" ? previous.messages[previous.messages.length - 1] : null;
-    if (previous?.kind === "group" && previous.from === message.from && last && message.at - last.at <= GROUP_GAP_MS) {
+    // On a server, what's said from Wisp and what's said in the game are marked apart.
+    if (previous?.kind === "group" && previous.from === message.from && last && message.at - last.at <= GROUP_GAP_MS && Boolean(last.viaWisp) === Boolean(message.viaWisp)) {
       previous.messages.push(message);
     } else {
       rows.push({ kind: "group", key: `group-${message.id}`, from: message.from, mine, messages: [message] });
@@ -240,6 +247,25 @@ export function firstUnreadOf(messages: ChatMessage[], me: string, unread: numbe
   if (unread <= 0) return null;
   const theirs = messages.filter((message) => message.from !== me && message.kind?.type !== "notice");
   return theirs[Math.max(0, theirs.length - unread)]?.id ?? null;
+}
+
+/** `next`, with each message that hasn't changed kept as the object it was: its row needn't be drawn again. */
+export function keepSame(before: ChatMessage[], next: ChatMessage[]): ChatMessage[] {
+  const known = new Map(before.map((message) => [message.id, message]));
+  return next.map((message) => {
+    const old = known.get(message.id);
+    return old && JSON.stringify(old) === JSON.stringify(message) ? old : message;
+  });
+}
+
+/** Ours that were on their way and came back under the host's own id: the ids they have now (they aren't new). */
+export function cameBack(before: ChatMessage[], next: ChatMessage[], me: string): string[] {
+  const had = new Set(before.map((message) => message.id));
+  const has = new Set(next.map((message) => message.id));
+  const waiting = before.filter((message) => message.from === me && message.delivery === "sending" && !has.has(message.id)).map((message) => message.at);
+  if (waiting.length === 0) return [];
+  // In the order they went: a message's words can change on the way ("/me waves" becomes "waves").
+  return next.filter((message) => message.from === me && message.viaWisp && !had.has(message.id)).slice(0, waiting.length).map((message) => message.id);
 }
 
 /** The message a reply answers, shortened for the quote above it. */
@@ -257,6 +283,91 @@ export function typingLine(names: string[]): string | null {
   if (names.length === 1) return `${names[0]} is typing`;
   if (names.length === 2) return `${names[0]} and ${names[1]} are typing`;
   return "Several people are typing";
+}
+
+// ── Servers' chat ──
+
+/** The longest line a server's chat takes, from Wisp as in the game (wisp_core::server_chat::TEXT_LIMIT). */
+export const SERVER_CHAT_LIMIT = 256;
+
+/** Whether a conversation is a Minecraft server's chat. */
+export const isServerChat = (conversation: Conversation) => conversation.startsWith("server:");
+
+/** Up, or on its way up, or you're on it. */
+export const isServerUp = (server: ServerChatSummary) => server.playing || server.state === "running" || server.state === "starting";
+
+/** How many servers the list shows before "Show more" (every address you ever played on ends up in it). */
+export const SERVERS_AT_ONCE = 5;
+
+/**
+ * The servers a tab lists: under Online the ones that are up (and any with something unread, or
+ * open right now), under All every one. What's typed searches them all, by name, host and address.
+ * The ones you're playing on come first, then the ones that are up, then by when someone last spoke.
+ */
+export function listServers(servers: ServerChatSummary[], tab: FriendTab, query: string, open: Conversation | null): ServerChatSummary[] {
+  const term = query.trim().toLowerCase();
+  const rank = (server: ServerChatSummary) => (server.playing ? 0 : server.state === "running" ? 1 : server.state === "starting" ? 2 : 3);
+  return servers
+    .filter((server) => {
+      if (term) return [server.name, server.hostName ?? "", server.address ?? ""].join(" ").toLowerCase().includes(term);
+      return tab === "all" || (tab === "online" && (isServerUp(server) || server.unread > 0 || server.conversation === open));
+    })
+    .sort((a, b) => {
+      const ranks = rank(a) - rank(b);
+      // The ones that are up keep their places: sorted by who spoke last, they'd swap as people talk.
+      return ranks !== 0 || rank(a) < 3 ? ranks : (b.last?.at ?? 0) - (a.last?.at ?? 0);
+    });
+}
+
+/** The first few of a long list, with every one that's unread or open among them. */
+export function firstServers(servers: ServerChatSummary[], open: Conversation | null): ServerChatSummary[] {
+  // One more would take the room "Show more" does.
+  if (servers.length <= SERVERS_AT_ONCE + 1) return servers;
+  return servers.filter((server, index) => index < SERVERS_AT_ONCE || server.unread > 0 || server.conversation === open);
+}
+
+/** "Alex", "Alex and Steve", "Alex, Steve and 3 more". */
+export function namesLine(names: string[]): string {
+  if (names.length <= 2) return names.join(" and ");
+  return names.length === 3 ? `${names[0]}, ${names[1]} and ${names[2]}` : `${names[0]}, ${names[1]} and ${names.length - 2} more`;
+}
+
+/** "Alex: over here", "Alex waves", "You: on my way". */
+export function lastLine(message: ChatMessage, player: string | null): string {
+  const who = message.from === "me" ? (message.action ? (player ?? "You") : "You") : playerOf(message.from);
+  return message.action ? `${who} ${message.text}` : `${who}: ${message.text}`;
+}
+
+/** The player a server's message is from ("mc:Alex"). */
+export const playerOf = (from: string) => (from.startsWith("mc:") ? from.slice("mc:".length) : from);
+
+/** How many are on, as far as Wisp knows: "3 of 10 on", "Nobody's on". */
+function countLine(server: ServerChatSummary): string | null {
+  if (server.online === null) return null;
+  if (server.online === 0) return "Nobody's on";
+  return server.maxPlayers ? `${server.online} of ${server.maxPlayers} on` : `${server.online} on`;
+}
+
+/** The line under a server's name in the list: what was said while you were away, else who's there. */
+export function serverRowLine(server: ServerChatSummary): string {
+  if (server.unread > 0 && server.last) return lastLine(server.last, server.player);
+  if (server.playing) return "You're playing here";
+  if (server.state === "starting") return "Starting up";
+  if (server.kind === "own") return server.state === "running" ? (server.players.length > 0 ? namesLine(server.players) : "Up, nobody's on") : "Stopped";
+  if (server.kind === "friend") return [`${server.hostName}'s server`, server.state === "running" && server.online ? `${server.online} on` : null].filter(Boolean).join(" · ");
+  return server.address && server.address !== server.name ? server.address : "You're not on it";
+}
+
+/** The line under a server's name in its chat: whose it is, and who's on (just how many, where the names are listed anyway). */
+export function serverHeadline(server: ServerChatSummary, names = true): string {
+  if (server.state === "starting") return "Starting up";
+  const whose = server.kind === "friend" ? `${server.hostName}'s server` : server.kind === "address" && server.address !== server.name ? server.address : null;
+  const here = server.playing ? "You're playing here" : null;
+  if (server.state === "running") {
+    const on = names && !server.playing && server.players.length > 0 ? `${namesLine(server.players)} ${server.players.length === 1 ? "is" : "are"} on` : countLine(server);
+    return [here ?? whose, on].filter(Boolean).join(" · ") || "Up";
+  }
+  return [whose, server.kind === "own" ? "Stopped" : server.kind === "friend" ? "Not running" : "You're not on it"].filter(Boolean).join(" · ");
 }
 
 // ── Notifications ──

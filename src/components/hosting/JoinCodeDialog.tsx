@@ -6,6 +6,7 @@ import { loaderName } from "../../lib/format";
 import { useApp } from "../../state/AppContext";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
+import { latestJoinProblem, showJoinProblem } from "../../state/joinProblems";
 
 const message = (failure: unknown) => (failure instanceof Error ? failure.message : String(failure));
 const runsName = (loader: string, software: string | null | undefined) => (software ? software.charAt(0).toUpperCase() + software.slice(1) : loaderName(loader));
@@ -139,7 +140,23 @@ export function JoinCodeDialog({ open, onClose }: { open: boolean; onClose: () =
             </ul>
           </div>
         )}
-        {error && <p className="rounded-xl bg-coral/10 px-3.5 py-2.5 text-sm text-coral">{error}</p>}
+        {error && (
+          <div className="flex items-start gap-3 rounded-xl bg-coral/10 px-3.5 py-2.5 text-sm text-coral">
+            <p className="min-w-0 flex-1">{error}</p>
+            {found && (
+              <button
+                type="button"
+                onClick={() => {
+                  const report = latestJoinProblem();
+                  if (report) showJoinProblem(report);
+                }}
+                className="shrink-0 font-bold underline-offset-2 hover:underline"
+              >
+                What went wrong
+              </button>
+            )}
+          </div>
+        )}
       </form>
     </Dialog>
   );
