@@ -8,6 +8,7 @@ pub(crate) mod download;
 pub(crate) mod installer;
 pub(crate) mod java;
 pub mod macos;
+mod refresh;
 mod version;
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -28,6 +29,7 @@ pub use java::{
     InstalledRuntime, JavaProbe, installed_runtimes, major_version, probe as probe_java,
     remove_runtime,
 };
+pub use refresh::{Refreshed, refresh};
 use version::{AssetIndexRef, ResolvedLibraries, substitute};
 pub use version::{Environment, VersionJson};
 

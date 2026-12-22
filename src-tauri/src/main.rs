@@ -5,6 +5,7 @@ mod app_icon;
 mod away;
 mod connections;
 mod fixes;
+mod game_fixes;
 mod hosting;
 mod imports;
 mod instance_page;
@@ -1832,6 +1833,7 @@ fn main() {
             social::start_if_enabled(app.handle());
             server_chat::start(app.handle());
             sync::start(app.handle());
+            game_fixes::start(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
