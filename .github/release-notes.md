@@ -6,10 +6,10 @@ An early preview of Wisp, a fast Minecraft: Java Edition launcher.
 
 | System | File |
 |---|---|
-| macOS, Apple Silicon (M1 and later) | `Wisp_0.3.0_aarch64.dmg` |
-| macOS, Intel | `Wisp_0.3.0_x64.dmg` |
-| Windows, x64 | `Wisp_0.3.0_x64-setup.exe`, or the `.msi` |
-| Windows, ARM64 | `Wisp_0.3.0_arm64-setup.exe` |
+| macOS, Apple Silicon (M1 and later) | `Wisp_0.3.1_aarch64.dmg` |
+| macOS, Intel | `Wisp_0.3.1_x64.dmg` |
+| Windows, x64 | `Wisp_0.3.1_x64-setup.exe`, or the `.msi` |
+| Windows, ARM64 | `Wisp_0.3.1_arm64-setup.exe` |
 | Linux, x64 | the `amd64.AppImage`, `.deb` (Debian, Ubuntu) or `x86_64.rpm` (Fedora, openSUSE) |
 | Linux, ARM64 | the `aarch64.AppImage`, `arm64.deb` or `aarch64.rpm` |
 
@@ -21,7 +21,13 @@ These builds aren't code-signed yet, so your system checks with you the first ti
 
 ### What's new
 
-If you have 0.2.0, Wisp offers this update in its own window: Update now installs it and restarts where you were.
+If you have an earlier version, Wisp offers this update in its own window: Update now installs it and restarts where you were.
+
+- **Friends get in more reliably**: some computers couldn't look up which port a server's public address uses, so joining failed although the server was up. The host's Wisp now sends the port along, and when a join still fails, the report says what was tried and what answered.
+- **Roles show up for the people who have them**: a friend with a role sees your server on their Servers page, with how it's doing, a way in, and what their role lets them manage.
+- **Updates don't get stuck at 0 B**: Wisp passes over download addresses that never answer, and a slow or stalled download carries on over another connection. You'll notice it from the next update on, since this one still arrives the old way.
+
+### New in 0.3.0
 
 - **Host a server on your computer**: vanilla, plugins or mods, set up for you, with a library of plugins and mods that fetches what they need. Friends who use Wisp join with a link or a code, with no router settings to change on most connections.
 - **Roles for your server**: give moderators only the permissions you choose. They can use them in the game or from Wisp.
