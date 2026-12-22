@@ -154,7 +154,17 @@ pub struct Store {
 }
 
 /// Only one Wisp on this computer syncs at a time; dropped, the next one may.
-pub struct Turn(#[allow(dead_code)] Option<std::fs::File>);
+pub struct Turn(Option<std::fs::File>);
+
+impl Drop for Turn {
+    /// Closing the file isn't enough: a program started at that moment holds on to it for a bit,
+    /// and the lock with it.
+    fn drop(&mut self) {
+        if let Some(file) = &self.0 {
+            let _ = file.unlock();
+        }
+    }
+}
 
 /// A fresh random id for a computer or an instance.
 pub fn random_id() -> String {
