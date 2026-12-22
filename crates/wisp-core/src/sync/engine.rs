@@ -1,5 +1,6 @@
-//! Running sync: for every world and instance, working out what should happen and doing it,
-//! then describing where everything stands for the sync page and the badges.
+//! What the app calls: turning sync on and off, syncing everything or one instance, checking
+//! before a game starts, looking back through versions, and the overview the sync page and the
+//! badges show. The work itself is in `run`.
 //!
 //! It adapts to what it finds rather than following a fixed script:
 //! - before a game starts, only that instance and its worlds are synced, newest copy first;
@@ -10,28 +11,30 @@
 //! - big downloads (a new world or instance over a gigabyte) wait to be asked for.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
 use super::folders::{FolderKind, kind_of};
 use super::instances::{self, InstanceManifest};
-use super::plan::{Local, Plan, plan};
-use super::remote::{Commit, DeviceRecord, ItemKind, Playing, Remote, RemoteError, heads};
-use super::state::{FolderChoice, State, Store, Synced, random_id};
-use super::worlds::{self, World, Who, WorldManifest, content_hash, world_key};
+use super::plan::Line;
+use super::remote::{Commit, DeviceRecord, ItemKind, Playing, Remote, RemoteError};
+use super::run::{DAY, LocalWorld, Next, Run, instance_key, size};
+use super::state::{Event, EventKind, FolderChoice, State, Store, write_json};
+use super::worlds::{self, Brought, Keep, Who, World, WorldManifest, content_hash};
 use super::{Fetch, SyncError};
 use crate::device::DeviceInfo;
 use crate::instances::{GAME_DIR, Instance, InstanceStore};
 use crate::settings::SyncPrefs;
 use crate::snapshots::Snapshots;
+use crate::swap;
 
 const STATUS: &str = "status.json";
-/// New worlds and instances bigger than this wait to be asked for.
-const BIG: u64 = 1024 * 1024 * 1024;
-/// A computer that checked in this recently while playing is still playing.
-const PLAYING_FRESH_MS: i64 = 3 * 60 * 1000;
-const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+/// What a folder that isn't a cloud app's is called in sentences.
+const ANY_FOLDER: &str = "the sync folder";
+/// How long to wait for another Wisp on this computer to finish syncing.
+const TURN: Duration = Duration::from_secs(30);
 
 /// What sync uses on this computer.
 pub struct Context<'a> {
@@ -44,6 +47,15 @@ pub struct Context<'a> {
     pub fetch: &'a dyn Fetch,
     /// Told what's moving as it moves (None when nothing is).
     pub activity: &'a dyn Fn(Option<Activity>),
+    /// Whether an instance is being played (or starting) here, asked again before each step.
+    pub playing: &'a dyn Fn(&str) -> bool,
+    /// Runs the last step of changing an instance while it can't be started. False when it's
+    /// being played: then the step didn't run.
+    pub hold: &'a dyn Fn(&str, &mut dyn FnMut()) -> bool,
+    /// Whether to stop as soon as it's safe, because a game wants to start.
+    pub stop: &'a dyn Fn() -> bool,
+    /// How many of a world's automatic restore points to keep.
+    pub keep_restore_points: usize,
     pub now: fn() -> i64,
 }
 
@@ -67,6 +79,8 @@ pub enum Phase {
     Waiting,
     /// The folder isn't there (a drive unplugged, a cloud app signed out).
     Unreachable,
+    /// A newer Wisp uses the folder in a way this one doesn't know.
+    NeedsUpdate,
     Failed,
 }
 
@@ -75,6 +89,16 @@ pub enum Phase {
 pub enum Direction {
     Up,
     Down,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Step {
+    Checking,
+    Sending,
+    Bringing,
+    /// Everything has arrived and is being put in place.
+    Placing,
 }
 
 /// Something moving right now.
@@ -86,6 +110,7 @@ pub struct Activity {
     pub direction: Direction,
     pub done: u64,
     pub total: u64,
+    pub step: Step,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -114,21 +139,30 @@ pub struct Choice {
 pub enum ItemState {
     /// The same here and in the cloud, as of `at` (made by `device`).
     Synced { at: i64, device: String },
-    /// Waiting to go up: it's being played here, or this kind of thing isn't synced.
-    Pending,
+    /// Waiting to go up, and why.
+    Pending { why: Option<String> },
     /// Newer in the cloud; comes down when it can (always before it's played).
     CloudNewer { at: i64, device: String },
     /// Changed here and on another computer. Worlds are never merged: pick one, or keep both.
     Conflict { choices: Vec<Choice>, here_at: Option<i64> },
     /// Being played on another computer right now.
     InUse { device: String },
-    /// A cloud app is still bringing some of its files.
-    Waiting { files: u32 },
+    /// A cloud app is still bringing some of its files. Stuck once that takes over an hour: the
+    /// other computers have been asked to send them again.
+    Waiting {
+        files: u32,
+        #[serde(default)]
+        since: Option<i64>,
+        #[serde(default)]
+        stuck: bool,
+    },
     /// In the cloud but not on this computer.
     CloudOnly { at: i64, device: String, bytes: u64, needs_instance: bool },
     /// Taken out of the cloud (by `device`); this computer's copy stays.
     Removed { device: String },
-    Failed { message: String },
+    /// Synced by a newer Wisp than this one.
+    NeedsUpdate {},
+    Failed { message: String, advice: Option<String> },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -139,9 +173,66 @@ pub struct ItemStatus {
     pub name: String,
     /// The instance on this computer (its id here), when there is one.
     pub instance_id: Option<String>,
+    #[serde(default)]
+    pub instance_name: Option<String>,
     /// For a world, its folder.
     pub world: Option<String>,
     pub state: ItemState,
+    /// How big its newest version is.
+    #[serde(default)]
+    pub bytes: Option<u64>,
+    /// How many versions of it the cloud has.
+    #[serde(default)]
+    pub versions: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TroubleKind {
+    Unreachable,
+    NeedsUpdate,
+    DiskFull,
+    FolderFull,
+    NotAllowed,
+    Clock,
+    Other,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TroubleAction {
+    Retry,
+    OpenFolder,
+    CheckUpdates,
+    PickFolder,
+}
+
+/// The one thing wrong with sync as a whole, and what to do about it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Trouble {
+    pub kind: TroubleKind,
+    pub title: String,
+    pub advice: String,
+    pub action: Option<TroubleAction>,
+}
+
+impl Trouble {
+    /// `about` is the sync folder's name ("iCloud Drive"), or for clocks the other computer's.
+    pub(super) fn new(kind: TroubleKind, about: &str) -> Self {
+        let (title, advice, action) = match kind {
+            TroubleKind::Unreachable if about == ANY_FOLDER => ("Can't find the sync folder".into(), "Is the drive it's on connected? Everything here is safe, and syncs again once it's back.".into(), Some(TroubleAction::Retry)),
+            TroubleKind::Unreachable => (format!("Can't reach {about}"), format!("Is {about} running and signed in? Everything here is safe, and syncs again once it's back."), Some(TroubleAction::Retry)),
+            TroubleKind::NeedsUpdate => ("Update Wisp to keep syncing".into(), "Another computer has a newer Wisp, which keeps this folder in a way this one doesn't know. Nothing is synced here until it's updated too.".into(), Some(TroubleAction::CheckUpdates)),
+            TroubleKind::DiskFull => ("This computer's disk is full".into(), "Make some room and Wisp carries on where it left off. Nothing was changed.".into(), Some(TroubleAction::Retry)),
+            TroubleKind::FolderFull => (format!("{about} is full"), "Make some room there and Wisp carries on. Everything on this computer is safe, but not everything is in the cloud yet.".into(), Some(TroubleAction::Retry)),
+            TroubleKind::NotAllowed => (format!("Wisp isn't allowed to write in {about}"), "Give Wisp access to the folder in your system's settings, or pick another folder.".into(), Some(TroubleAction::OpenFolder)),
+            TroubleKind::Clock => (format!("This computer's clock and {about}'s don't agree"), "Check the date and time on both. Until they match, a world changed in two places is kept twice, since Wisp can't tell which was played last.".into(), None),
+            TroubleKind::Other => ("Sync didn't finish".into(), about.to_string(), Some(TroubleAction::Retry)),
+        };
+        let title: String = title.chars().take(1).flat_map(char::to_uppercase).chain(title.chars().skip(1)).collect();
+        Self { kind, title, advice, action }
+    }
 }
 
 /// Everything the sync page and badges show.
@@ -160,6 +251,20 @@ pub struct Overview {
     /// What sync settled by itself this time, a sentence each (worlds changed on two computers).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub settled: Vec<String>,
+    #[serde(default)]
+    pub trouble: Option<Trouble>,
+    /// What sync did lately, newest first.
+    #[serde(default)]
+    pub log: Vec<Event>,
+}
+
+/// An update that was cut off and can't be finished yet.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Unfinished {
+    pub instance_id: String,
+    pub name: String,
+    pub why: String,
 }
 
 /// What stands in the way of starting an instance.
@@ -172,6 +277,10 @@ pub struct LaunchCheck {
     pub in_use: Option<String>,
     /// Some files are still arriving: the cloud's newest copy isn't all here yet.
     pub waiting: u32,
+    /// An update that was cut off and couldn't be finished: playing now would play half of it.
+    pub unfinished: Vec<ItemStatus>,
+    /// Newest copies that couldn't be brought here.
+    pub failed: Vec<ItemStatus>,
 }
 
 /// How to settle a world that changed in two places.
@@ -186,62 +295,143 @@ pub enum Resolution {
     Both { commit: String },
 }
 
+/// What turning sync on with a folder would do.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncPlan {
+    pub label: String,
+    pub kind: FolderKind,
+    pub worlds: u32,
+    pub instances: u32,
+    /// What would go up at most, before compression.
+    pub send_bytes: u64,
+    pub cloud_worlds: u32,
+    pub cloud_instances: u32,
+    pub bring_bytes: u64,
+    pub free_here: Option<u64>,
+    /// Why turning it on wouldn't work, if it wouldn't.
+    pub problem: Option<String>,
+}
+
+/// One version of a world or instance in the cloud.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Version {
+    pub commit: String,
+    pub at: i64,
+    pub device: String,
+    pub this_device: bool,
+    pub files: u32,
+    pub bytes: u64,
+    /// It's what's on this computer now.
+    pub current: bool,
+    pub newest: bool,
+    /// How many of its files aren't in the folder (yet).
+    pub missing: u32,
+}
+
+/// What reading every file in the sync folder found.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Checked {
+    pub files: u32,
+    pub bytes: u64,
+    pub damaged: u32,
+    /// Files a version needs that aren't there.
+    pub missing: u32,
+    pub repaired: u32,
+}
+
 fn save_overview(store: &Store, overview: &Overview) {
-    let path = store.dir().join(STATUS);
-    let _ = std::fs::create_dir_all(store.dir());
-    let temp = path.with_extension("json.tmp");
-    if std::fs::write(&temp, serde_json::to_vec(overview).unwrap_or_default()).is_ok() {
-        let _ = std::fs::rename(temp, path);
-    }
+    // Losing it costs nothing: the next sync works it out again.
+    let _ = write_json(&store.dir().join(STATUS), overview);
 }
 
 /// Where things stood after the last sync (cheap: nothing is checked).
 pub fn overview(data: &Path) -> Overview {
     let store = Store::new(data);
-    let state = store.load();
+    let Ok(state) = store.load() else { return Overview::default() };
     if state.folder.is_none() {
         return Overview::default();
     }
     let mut overview: Overview = std::fs::read(store.dir().join(STATUS)).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
     overview.folder = state.folder.clone();
     overview.last_synced = state.last_synced;
+    overview.log = store.log();
     if overview.phase == Phase::Off {
         overview.phase = Phase::Idle;
     }
     overview
 }
 
+/// The sync folder in a sentence: "iCloud Drive", or "the sync folder" for one of the player's own.
+pub(super) fn called(folder: &FolderChoice) -> &str {
+    if folder.kind == FolderKind::Folder { ANY_FOLDER } else { &folder.label }
+}
+
+fn turn(store: &Store) -> Result<super::state::Turn, SyncError> {
+    store.turn(TURN)?.ok_or_else(|| SyncError::Other("Another Wisp on this computer is syncing right now.".into()))
+}
+
+fn described(path: &Path) -> (FolderKind, String) {
+    let parent = path.parent().unwrap_or(path);
+    if path.file_name().is_some_and(|name| name == super::FOLDER_NAME) { kind_of(parent) } else { kind_of(path) }
+}
+
 /// Turns sync on with `path` (a Wisp folder, new or one another computer made), then syncs.
 pub fn connect(ctx: &Context, path: &Path) -> Result<Overview, SyncError> {
     let store = Store::new(ctx.data);
-    let mut state = store.load();
-    let parent = path.parent().unwrap_or(path);
-    let (kind, label) = if path.file_name().is_some_and(|name| name == super::FOLDER_NAME) { kind_of(parent) } else { kind_of(path) };
+    let turn = turn(&store)?;
+    let mut state = store.load()?;
+    let (kind, label) = described(path);
     let remote = Remote::new(path, &state.device_id);
-    remote.set_up((ctx.now)())?;
+    if remote.needs_newer_wisp()? {
+        return Err(SyncError::Other("A newer Wisp uses this folder. Update Wisp on this computer first.".into()));
+    }
+    remote.set_up((ctx.now)()).map_err(SyncError::folder)?;
     // A different folder than before starts afresh: what was synced there means nothing here.
-    if state.folder.as_ref().is_none_or(|folder| folder.path != path) {
-        state.items.clear();
-        state.declined.clear();
-        for entry in std::fs::read_dir(store.dir().join("bases")).into_iter().flatten().flatten() {
-            let _ = std::fs::remove_file(entry.path());
+    // The same one goes on where it left off, even if there's nothing in it: its cloud app may only
+    // be about to fill it, and what really is gone is put back like at any other sync.
+    let before = state.folder.as_ref().map(|folder| folder.path.clone()).or_else(|| state.last_folder.clone());
+    let same = before.is_some_and(|before| before == path || crate::disk::same_file(&before, path));
+    let known: Vec<String> = state.items.keys().cloned().collect();
+    for key in known {
+        if !same {
+            state.items.remove(&key);
+            state.gone.remove(&key);
+            store.forget_item(&key);
         }
     }
+    if !same {
+        state.declined.clear();
+        state.places.clear();
+        state.gone.clear();
+        state.sending.clear();
+        store.set_unused(&Default::default())?;
+    }
+    state.waits.clear();
+    state.sightings.clear();
     state.folder = Some(FolderChoice { path: path.to_path_buf(), kind, label, since: (ctx.now)() });
+    state.last_folder = Some(path.to_path_buf());
+    // Not the first thing a computer that hardly knows the folder should do.
+    state.last_tidy = (ctx.now)();
     store.save(&state)?;
-    run(ctx, Scope::Everything, &HashSet::new(), &HashSet::new())
+    run_in_turn(ctx, &store, Scope::Everything, HashSet::new(), &turn)
 }
 
 /// Turns sync off here. Nothing is deleted: the sync folder and every world stay as they are.
 pub fn disconnect(ctx: &Context) -> Result<Overview, SyncError> {
     let store = Store::new(ctx.data);
-    let mut state = store.load();
+    let _turn = turn(&store)?;
+    let mut state = store.load()?;
     if let Some(folder) = &state.folder {
         // Tell the other computers this one has stopped playing anything.
         let remote = Remote::new(&folder.path, &state.device_id);
-        if remote.reachable() {
-            let _ = remote.write_device(&DeviceRecord { id: state.device_id.clone(), name: ctx.device.name.clone(), os: ctx.device.os.clone(), seen: (ctx.now)(), playing: Vec::new(), wants: Vec::new() });
+        if remote.reachable() && !remote.needs_newer_wisp().unwrap_or(true) {
+            let record = record(ctx, &remote, &state, Vec::new());
+            let _ = remote.write_device(&DeviceRecord { wants: Vec::new(), ..record });
         }
+        state.last_folder = Some(folder.path.clone());
     }
     state.folder = None;
     store.save(&state)?;
@@ -250,23 +440,33 @@ pub fn disconnect(ctx: &Context) -> Result<Overview, SyncError> {
     Ok(overview)
 }
 
-fn instance_key(sync_id: &str) -> String {
-    format!("i-{sync_id}")
-}
-
 /// Writes this computer's record: that it's around, and which instances it's playing.
-pub fn check_in(ctx: &Context, playing: &[String]) -> Result<(), SyncError> {
+pub fn check_in(ctx: &Context) -> Result<(), SyncError> {
     let store = Store::new(ctx.data);
-    let state = store.load();
+    let state = store.load()?;
     let Some(folder) = &state.folder else { return Ok(()) };
     let remote = Remote::new(&folder.path, &state.device_id);
-    if !remote.reachable() {
+    if !remote.reachable() || remote.needs_newer_wisp()? {
         return Ok(());
     }
-    write_record(ctx, &remote, &state, playing)
+    write_record(ctx, &remote, &state, None)
 }
 
-fn write_record(ctx: &Context, remote: &Remote, state: &State, playing: &[String]) -> Result<(), SyncError> {
+fn record(ctx: &Context, remote: &Remote, state: &State, playing: Vec<Playing>) -> DeviceRecord {
+    DeviceRecord {
+        id: state.device_id.clone(),
+        name: ctx.device.name.clone(),
+        os: ctx.device.os.clone(),
+        seen: (ctx.now)(),
+        playing,
+        wants: state.wanted.iter().cloned().collect(),
+        items: remote.items().map_or(0, |items| items.len() as u32),
+    }
+}
+
+/// `finishing` is an instance whose game just closed: it counts as played until what it changed
+/// has been sent, so no other computer starts from the version before.
+fn write_record(ctx: &Context, remote: &Remote, state: &State, finishing: Option<&str>) -> Result<(), SyncError> {
     let now = (ctx.now)();
     let previous: HashMap<String, i64> = remote
         .devices()
@@ -274,575 +474,338 @@ fn write_record(ctx: &Context, remote: &Remote, state: &State, playing: &[String
         .find(|record| record.id == state.device_id)
         .map(|record| record.playing.into_iter().map(|play| (play.item, play.since)).collect())
         .unwrap_or_default();
-    let playing = playing
-        .iter()
-        .filter_map(|id| ctx.instances.get(id))
+    let playing = ctx
+        .instances
+        .list()
+        .into_iter()
         .filter_map(|instance| {
             let key = instance_key(instance.sync_id.as_deref()?);
-            let since = previous.get(&key).copied().unwrap_or(now);
-            Some(Playing { item: key, name: instance.name, since })
+            let since = previous.get(&key).copied();
+            let playing = (ctx.playing)(&instance.id) || (finishing == Some(instance.id.as_str()) && since.is_some());
+            playing.then(|| Playing { item: key, name: instance.name, since: since.unwrap_or(now) })
         })
         .collect();
-    let wants = state.wanted.iter().cloned().collect();
-    remote.write_device(&DeviceRecord { id: state.device_id.clone(), name: ctx.device.name.clone(), os: ctx.device.os.clone(), seen: now, playing, wants })?;
-    Ok(())
+    remote.write_device(&record(ctx, remote, state, playing)).map_err(SyncError::folder)
 }
 
-/// A world on this computer.
-struct LocalWorld {
-    instance: Instance,
-    folder: String,
-    dir: PathBuf,
-    name: String,
+/// Finishes updates to instances and worlds that were cut off (a crash, a power cut), whether or
+/// not sync is on. Instances being played are left alone. Returns the ones that can't be finished
+/// yet: something has their files open, usually.
+pub fn finish_cut_off(data: &Path, instances: &InstanceStore, playing: &dyn Fn(&str) -> bool, now: i64) -> Vec<Unfinished> {
+    let mut stuck = Vec::new();
+    let mut events = Vec::new();
+    for instance in instances.list() {
+        let Some(dir) = instances.dir_of(&instance.id) else { continue };
+        let saves = dir.join(GAME_DIR).join(crate::worlds::SAVES);
+        for base in [dir.as_path(), saves.as_path()] {
+            if !swap::unfinished(base) || playing(&instance.id) {
+                continue;
+            }
+            let called = |label: &str| if label.is_empty() { instance.name.clone() } else { label.to_string() };
+            match swap::recover(base) {
+                Ok(done) => events.extend(done.iter().map(|label| Event { at: now, kind: EventKind::Finished, text: format!("Finished an update to {} that had been cut off.", called(label)), key: None })),
+                Err(errors) => stuck.extend(errors.into_iter().map(|(label, error)| Unfinished { instance_id: instance.id.clone(), name: called(&label), why: error.to_string() })),
+            }
+        }
+    }
+    Store::new(data).note(events);
+    stuck
 }
 
-struct Run<'a, 'c> {
-    ctx: &'a Context<'c>,
-    store: Store,
-    state: State,
-    remote: Remote,
-    now: i64,
-    busy: &'a HashSet<String>,
-    /// Items the player asked for, even if big or once declined.
-    asked: &'a HashSet<String>,
-    /// Instances being played on other computers: item key to computer name.
-    elsewhere: HashMap<String, String>,
-    waiting: u32,
-    /// Files other computers can't get from Modrinth any more; this one copies in any it has.
-    others_want: HashSet<String>,
-    /// Files this computer couldn't get from Modrinth this time.
-    wanted: BTreeSet<String>,
-    /// Conflicts settled by themselves this time, a sentence each.
-    settled: Vec<String>,
+/// Finishes an update to one instance that was cut off, before it starts: played half updated, what
+/// was played would be written over when the update is finished later. Says why if it can't be.
+pub fn finish_before_playing(data: &Path, instances: &InstanceStore, instance_id: &str, now: i64) -> Result<(), String> {
+    match finish_cut_off(data, instances, &|id| id != instance_id, now).into_iter().find(|unfinished| unfinished.instance_id == instance_id) {
+        Some(unfinished) => Err(format!("An update to {} was cut off, and can't be finished yet: {}. Close anything that may have its files open, then try again.", unfinished.name, unfinished.why)),
+        None => Ok(()),
+    }
 }
 
-impl Run<'_, '_> {
-    fn who(&self) -> Who<'_> {
-        Who { device: &self.state.device_id, device_name: &self.ctx.device.name, now: self.now }
-    }
-
-    fn record(&mut self, key: &str, commit: &Commit) {
-        self.state.items.insert(key.to_string(), Synced { base: commit.id.clone(), content: commit.content.clone(), at: commit.at, device: commit.device_name.clone() });
-        let _ = self.store.save(&self.state);
-    }
-
-    /// Whether something this big comes down by itself: up to a gigabyte always, and more while
-    /// there's plenty of room (as much as a fifth of the free space, up to 16 GB).
-    fn small_enough(&self, bytes: u64) -> bool {
-        bytes <= BIG || crate::device::free_space(self.ctx.data).is_some_and(|free| bytes <= (free / 5).min(16 * BIG))
-    }
-
-    fn synced_state(&self, key: &str) -> ItemState {
-        match self.state.items.get(key) {
-            Some(synced) => ItemState::Synced { at: synced.at, device: synced.device.clone() },
-            None => ItemState::Pending,
-        }
-    }
-
-    // ── Instances ──
-
-    /// Gives every instance here a sync id: the id of the same instance in the cloud when one
-    /// clearly is (same name, version and loader, not claimed by another instance here),
-    /// otherwise a new one.
-    fn link_instances(&mut self) {
-        let locals = self.ctx.instances.list();
-        let claimed: HashSet<String> = locals.iter().filter_map(|instance| instance.sync_id.clone()).collect();
-        let mut cloud: Vec<(String, InstanceManifest)> = Vec::new();
-        if locals.iter().any(|instance| instance.sync_id.is_none()) {
-            for key in self.remote.items().into_iter().filter(|key| key.starts_with("i-")) {
-                let sync_id = key.trim_start_matches("i-").to_string();
-                if claimed.contains(&sync_id) {
-                    continue;
-                }
-                if let Some(head) = heads(&self.remote.commits(&key)).into_iter().find(|commit| !commit.removed)
-                    && let Ok(manifest) = self.remote.get_json::<InstanceManifest>(&head.manifest)
-                {
-                    cloud.push((sync_id, manifest));
-                }
-            }
-        }
-        for instance in locals.into_iter().filter(|instance| instance.sync_id.is_none()) {
-            let matched = cloud.iter().position(|(_, manifest)| instances::looks_like(&instance, manifest));
-            let sync_id = match matched {
-                Some(index) => cloud.remove(index).0,
-                None => random_id(),
-            };
-            let _ = self.ctx.instances.update(&instance.id, |instance| instance.sync_id = Some(sync_id));
-        }
-    }
-
-    /// The cloud's current version of an instance: its newest commit, or several branches merged.
-    fn cloud_instance(&self, commits: &[Commit], base: &InstanceManifest) -> Result<Option<(Vec<Commit>, InstanceManifest)>, SyncError> {
-        let live: Vec<Commit> = heads(commits).into_iter().filter(|commit| !commit.removed).cloned().collect();
-        let Some(first) = live.first() else { return Ok(None) };
-        let mut merged: InstanceManifest = self.remote.get_json(&first.manifest)?;
-        for other in &live[1..] {
-            let theirs: InstanceManifest = self.remote.get_json(&other.manifest)?;
-            merged = instances::merge(base, &merged, &theirs, false);
-        }
-        Ok(Some((live, merged)))
-    }
-
-    fn sync_instance(&mut self, key: &str, local: Option<&Instance>) -> ItemStatus {
-        let commits = self.remote.commits(key);
-        let sync_id = key.trim_start_matches("i-").to_string();
-        let latest_name = commits.last().map(|commit| commit.name.clone());
-        let name = local.map(|instance| instance.name.clone()).or(latest_name).unwrap_or_else(|| "Instance".into());
-        let mut status = ItemStatus { key: key.to_string(), kind: ItemKind::Instance, name, instance_id: local.map(|instance| instance.id.clone()), world: None, state: ItemState::Pending };
-        if let Some(instance) = local
-            && self.busy.contains(&instance.id)
-        {
-            status.state = self.synced_state(key);
-            return status;
-        }
-        if heads(&commits).first().is_some_and(|head| head.removed) {
-            status.state = ItemState::Removed { device: commits.last().map(|commit| commit.device_name.clone()).unwrap_or_default() };
-            return status;
-        }
-        status.state = match self.instance_step(key, &sync_id, local, &commits) {
-            Ok(state) => state,
-            Err(SyncError::Remote(RemoteError::Missing)) => {
-                self.waiting += 1;
-                ItemState::Waiting { files: 1 }
-            }
-            Err(SyncError::Changing) => ItemState::Pending,
-            Err(error) => ItemState::Failed { message: error.to_string() },
-        };
-        status
-    }
-
-    fn instance_step(&mut self, key: &str, sync_id: &str, local: Option<&Instance>, commits: &[Commit]) -> Result<ItemState, SyncError> {
-        let had = self.state.items.get(key).cloned();
-        let base: InstanceManifest = had.as_ref().and_then(|_| self.store.base_manifest(key)).unwrap_or_default();
-        let cloud = self.cloud_instance(commits, &base)?;
-        let Some(instance) = local else {
-            // Only in the cloud: bring it here, unless it was removed here or is big.
-            let Some((live, manifest)) = cloud else { return Ok(ItemState::Pending) };
-            let head = &live[0];
-            let asked = self.asked.contains(key);
-            let declined = (had.is_some() || self.state.declined.contains(key)) && !asked;
-            if declined || !self.ctx.prefs.instances || manifest.definition.is_none() || (!self.small_enough(manifest.total_bytes()) && !asked) {
-                return Ok(ItemState::CloudOnly { at: head.at, device: head.device_name.clone(), bytes: manifest.total_bytes(), needs_instance: false });
-            }
-            let created = instances::create_from(self.ctx.instances, sync_id, &manifest, self.now)?;
-            self.state.declined.remove(key);
-            let dir = self.ctx.instances.dir_of(&created.id).ok_or_else(|| SyncError::Other("the new instance went missing".into()))?;
-            return self.instance_merge(key, sync_id, &created, &dir, Some((live, manifest)), &InstanceManifest::default(), false);
-        };
-        let dir = self.ctx.instances.dir_of(&instance.id).ok_or_else(|| SyncError::Other("that instance is gone".into()))?;
-        self.instance_merge(key, sync_id, instance, &dir, cloud, &base, had.is_some())
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn instance_merge(&mut self, key: &str, sync_id: &str, instance: &Instance, dir: &Path, cloud: Option<(Vec<Commit>, InstanceManifest)>, base: &InstanceManifest, have_base: bool) -> Result<ItemState, SyncError> {
-        let mut cache = self.store.hash_cache();
-        let mut known = std::mem::take(&mut self.state.known_files);
-        if let Some((_, manifest)) = &cloud {
-            for (hash, url) in instances::links(manifest) {
-                known.insert(hash, Some(url));
-            }
-        }
-        let current = instances::local_manifest(instance, dir, self.ctx.prefs, &mut cache, &mut known, self.ctx.fetch);
-        self.state.known_files = known;
-        cache.save();
-        let (current, resolved) = current?;
-        if !self.others_want.is_empty() {
-            let _ = instances::serve_wanted(&self.remote, &dir.join(GAME_DIR), &current, &self.others_want);
-        }
-        let (parents, theirs) = match &cloud {
-            Some((live, manifest)) => (live.iter().map(|commit| commit.id.clone()).collect::<Vec<_>>(), Some(manifest)),
-            None => (Vec::new(), None),
-        };
-        // First meeting of two copies: the cloud's wins where they differ; after that, this
-        // computer's changes are the newer ones.
-        let merged = match theirs {
-            Some(theirs) => instances::merge(base, &current, theirs, have_base),
-            None => current.clone(),
-        };
-        if merged != current {
-            let name = instance.name.clone();
-            let progress = reporter(self.ctx, key, &name, Direction::Down);
-            let applied = instances::apply(self.ctx.instances, &instance.id, &current, &merged, &self.remote, self.ctx.fetch, &progress)?;
-            (self.ctx.activity)(None);
-            self.wanted.extend(applied.wanted);
-            if applied.waiting > 0 {
-                self.waiting += applied.waiting;
-                return Ok(ItemState::Waiting { files: applied.waiting });
-            }
-        }
-        let needs_commit = theirs.is_none_or(|theirs| *theirs != merged) || parents.len() > 1;
-        if needs_commit && !resolved {
-            // Modrinth couldn't be asked which mods it has, and copying every jar into the sync
-            // folder instead would waste space: send it once Modrinth answers.
-            return Ok(ItemState::Pending);
-        }
-        let commit = if needs_commit {
-            let game_dir = dir.join(GAME_DIR);
-            let name = merged.name().unwrap_or(&instance.name).to_string();
-            let progress = reporter(self.ctx, key, &name, Direction::Up);
-            let who = self.who();
-            let commit = instances::upload(&self.remote, &game_dir, key, sync_id, &merged, parents, &who, &progress)?;
-            (self.ctx.activity)(None);
-            commit
-        } else {
-            let (live, _) = cloud.as_ref().expect("no commit needed means the cloud has it");
-            live[0].clone()
-        };
-        self.store.set_base_manifest(key, &merged)?;
-        self.record(key, &commit);
-        Ok(ItemState::Synced { at: commit.at, device: commit.device_name.clone() })
-    }
-
-    // ── Worlds ──
-
-    fn sync_world(&mut self, key: &str, instance: &Instance, local: Option<&LocalWorld>) -> ItemStatus {
-        let commits = self.remote.commits(key);
-        let cloud_name = commits.last().map(|commit| commit.name.clone());
-        let folder = local.map(|world| world.folder.clone()).or_else(|| commits.last().and_then(|commit| commit.world.clone())).unwrap_or_default();
-        let name = local.map(|world| world.name.clone()).or(cloud_name).unwrap_or_else(|| folder.clone());
-        let mut status = ItemStatus { key: key.to_string(), kind: ItemKind::World, name, instance_id: Some(instance.id.clone()), world: Some(folder.clone()), state: ItemState::Pending };
-        if self.busy.contains(&instance.id) {
-            status.state = self.synced_state(key);
-            return status;
-        }
-        status.state = match self.world_step(key, instance, &folder, local, &commits) {
-            Ok(state) => state,
-            Err(SyncError::Changing) => ItemState::Pending,
-            Err(error) => ItemState::Failed { message: error.to_string() },
-        };
-        status
-    }
-
-    fn world_step(&mut self, key: &str, instance: &Instance, folder: &str, local: Option<&LocalWorld>, commits: &[Commit]) -> Result<ItemState, SyncError> {
-        let sync_id = instance.sync_id.clone().unwrap_or_default();
-        let game_dir = self.ctx.instances.game_dir(&instance.id).ok_or_else(|| SyncError::Other("that instance is gone".into()))?;
-        let dir = local.map(|world| world.dir.clone()).unwrap_or_else(|| game_dir.join(crate::worlds::SAVES).join(folder));
-        let files = match local {
-            Some(_) => Some(self.ctx.snapshots.scan(&dir, &instance.id, folder)?),
-            None => None,
-        };
-        let content = files.as_deref().map(content_hash);
-        let base = self.state.items.get(key).cloned();
-        let decision = plan(commits, Local { content: content.as_deref(), base: base.as_ref().map(|synced| (synced.base.as_str(), synced.content.as_str())) });
-        let by_id = |id: &str| commits.iter().find(|commit| commit.id == id).cloned();
-        let elsewhere = self.elsewhere.get(&instance_key(&sync_id)).cloned();
-        let name = local.map(|world| world.name.clone()).or_else(|| commits.last().map(|commit| commit.name.clone())).unwrap_or_else(|| folder.to_string());
-        let world = World { key, instance_id: &instance.id, instance_sync: &sync_id, folder, dir: &dir, name: &name };
-
-        match decision {
-            Plan::InStep => Ok(self.synced_state(key)),
-            Plan::Adopt { head } => {
-                let commit = by_id(&head).expect("planned from these commits");
-                self.record(key, &commit);
-                Ok(ItemState::Synced { at: commit.at, device: commit.device_name })
-            }
-            Plan::Upload { parents } => {
-                let who = self.who();
-                let progress = reporter(self.ctx, key, &name, Direction::Up);
-                let commit = worlds::upload(&self.remote, self.ctx.snapshots, &world, parents, &who, &progress)?;
-                (self.ctx.activity)(None);
-                self.record(key, &commit);
-                Ok(ItemState::Synced { at: commit.at, device: commit.device_name })
-            }
-            Plan::Download { head } => {
-                let commit = by_id(&head).expect("planned from these commits");
-                if let Some(device) = elsewhere {
-                    return Ok(ItemState::InUse { device });
-                }
-                self.bring(key, &world, &commit, false)
-            }
-            Plan::Join { heads: ids } => {
-                let tips: Vec<Commit> = ids.iter().filter_map(|id| by_id(id)).collect();
-                let refs: Vec<&Commit> = tips.iter().collect();
-                let who = self.who();
-                let joined = worlds::join(&self.remote, &refs, &tips[0], &who)?;
-                if content.as_deref() == Some(joined.content.as_str()) {
-                    self.record(key, &joined);
-                    Ok(ItemState::Synced { at: joined.at, device: joined.device_name })
-                } else {
-                    // Take it from the top with the branches tied: usually it's now a plain download.
-                    let commits = self.remote.commits(key);
-                    self.world_step(key, instance, folder, local, &commits)
-                }
-            }
-            Plan::Conflict { heads: ids } => {
-                let choices = ids
-                    .iter()
-                    .filter_map(|id| by_id(id))
-                    .map(|commit| Choice { commit: commit.id, device: commit.device_name, at: commit.at })
-                    .collect();
-                let here_at = std::fs::metadata(dir.join("level.dat")).ok().and_then(|meta| meta.modified().ok()).and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok()).map(|elapsed| elapsed.as_millis() as i64);
-                if self.ctx.prefs.settle_conflicts && elsewhere.is_none() {
-                    return self.settle(key, &world, commits, here_at);
-                }
-                Ok(ItemState::Conflict { choices, here_at })
-            }
-            Plan::New { head } | Plan::Gone { head } => {
-                let commit = by_id(&head).expect("planned from these commits");
-                let asked = self.asked.contains(key);
-                let declined = (base.is_some() || self.state.declined.contains(key)) && !asked;
-                if declined || !self.ctx.prefs.worlds || (!self.small_enough(commit.bytes) && !asked) || elsewhere.is_some() {
-                    return Ok(ItemState::CloudOnly { at: commit.at, device: commit.device_name, bytes: commit.bytes, needs_instance: false });
-                }
-                self.state.declined.remove(key);
-                self.bring(key, &world, &commit, false)
-            }
-            Plan::Removed => {
-                let device = heads(commits).first().map(|commit| commit.device_name.clone()).unwrap_or_default();
-                Ok(ItemState::Removed { device })
-            }
-        }
-    }
-
-    /// Brings a commit's version of a world here.
-    fn bring(&mut self, key: &str, world: &World, commit: &Commit, keep_current: bool) -> Result<ItemState, SyncError> {
-        let progress = reporter(self.ctx, key, world.name, Direction::Down);
-        let waiting = worlds::download(&self.remote, self.ctx.snapshots, world, commit, keep_current, self.now, &progress)?;
-        (self.ctx.activity)(None);
-        if let Some(files) = waiting {
-            self.waiting += files;
-            return Ok(ItemState::Waiting { files });
-        }
-        self.record(key, commit);
-        Ok(ItemState::Synced { at: commit.at, device: commit.device_name.clone() })
-    }
-
-    /// Settles a world changed here and on another computer without asking: the copy played last
-    /// wins, and nothing is lost. When the other computer's is newer, this computer's copy is kept
-    /// as a restore point before it's replaced; when this one's is newer, it goes up as the way
-    /// forward and the other stays in the folder's history (and in its own computer's restore
-    /// points).
-    fn settle(&mut self, key: &str, world: &World, commits: &[Commit], here_at: Option<i64>) -> Result<ItemState, SyncError> {
-        let tips: Vec<Commit> = heads(commits).into_iter().filter(|commit| !commit.removed).cloned().collect();
-        let Some(newest) = tips.iter().max_by_key(|commit| commit.at).cloned() else {
-            return Ok(ItemState::Pending);
-        };
-        if here_at.is_none_or(|here| newest.at > here) {
-            let state = self.bring(key, world, &newest, true)?;
-            if let ItemState::Waiting { .. } = state {
-                return Ok(state);
-            }
-            if tips.len() > 1 {
-                let refs: Vec<&Commit> = tips.iter().collect();
-                let who = self.who();
-                let joined = worlds::join(&self.remote, &refs, &newest, &who)?;
-                self.record(key, &joined);
-            }
-            self.settled.push(format!(
-                "{} changed here and on {}. Kept {}'s copy, played later; this computer's is a restore point.",
-                world.name, newest.device_name, newest.device_name
-            ));
-            Ok(ItemState::Synced { at: newest.at, device: newest.device_name })
-        } else {
-            let who = self.who();
-            let progress = reporter(self.ctx, key, world.name, Direction::Up);
-            let commit = worlds::upload(&self.remote, self.ctx.snapshots, world, tips.iter().map(|tip| tip.id.clone()).collect(), &who, &progress)?;
-            (self.ctx.activity)(None);
-            self.record(key, &commit);
-            self.settled.push(format!(
-                "{} changed here and on {}. Kept this computer's copy, played later; {}'s stays in its restore points.",
-                world.name, newest.device_name, newest.device_name
-            ));
-            Ok(ItemState::Synced { at: commit.at, device: commit.device_name })
-        }
-    }
-
-    /// Clears out history nobody needs, about once a week.
-    fn tidy(&mut self) {
-        if self.now - self.state.last_tidy < 7 * DAY_MS {
-            return;
-        }
-        let remote = &self.remote;
-        let freed = remote.tidy(self.now - 30 * DAY_MS, 10, |manifest, kind| match kind {
-            ItemKind::World => remote.get_json::<WorldManifest>(manifest).ok().map(|manifest| manifest.files.into_iter().map(|file| file.hash).collect()),
-            ItemKind::Instance => remote.get_json::<InstanceManifest>(manifest).ok().map(|manifest| instances::stored_hashes(&manifest)),
-        });
-        if freed.is_ok() {
-            self.state.last_tidy = self.now;
+/// The same for the servers Wisp hosts: going back to a backup of one may have been cut off.
+pub fn finish_cut_off_servers(servers: &Path) {
+    for server in std::fs::read_dir(servers).into_iter().flatten().flatten() {
+        if swap::unfinished(&server.path()) {
+            let _ = swap::recover(&server.path());
         }
     }
 }
 
-/// Passes progress on as activity, and says when it's done.
-fn reporter<'f>(ctx: &'f Context<'_>, key: &'f str, name: &'f str, direction: Direction) -> impl Fn(u64, u64) + 'f {
-    move |done, total| {
-        (ctx.activity)((total > 0 && done < total).then(|| Activity { key: key.to_string(), name: name.to_string(), direction, done, total }));
-    }
-}
-
-fn local_worlds(store: &InstanceStore, instance: &Instance) -> Vec<LocalWorld> {
-    let Some(game_dir) = store.game_dir(&instance.id) else { return Vec::new() };
-    crate::worlds::list_info(&game_dir)
-        .into_iter()
-        .filter_map(|info| {
-            let dir = crate::worlds::world_dir(&game_dir, &info.folder)?;
-            Some(LocalWorld { instance: instance.clone(), folder: info.folder, dir, name: info.name })
-        })
-        .collect()
-}
-
-/// Syncs everything (or one instance and its worlds). `busy` are instances being played here:
-/// they're left alone. `asked` are items the player asked to bring here.
-pub fn run(ctx: &Context, scope: Scope, busy: &HashSet<String>, asked: &HashSet<String>) -> Result<Overview, SyncError> {
+/// Syncs everything (or one instance and its worlds).
+pub fn run(ctx: &Context, scope: Scope) -> Result<Overview, SyncError> {
     let store = Store::new(ctx.data);
-    let state = store.load();
+    let turn = turn(&store)?;
+    run_in_turn(ctx, &store, scope, HashSet::new(), &turn)
+}
+
+fn stopped(store: &Store, mut previous: Overview, phase: Phase, trouble: Trouble) -> Overview {
+    previous.phase = phase;
+    previous.message = Some(trouble.advice.clone());
+    previous.trouble = Some(trouble);
+    previous.settled = Vec::new();
+    save_overview(store, &previous);
+    previous
+}
+
+/// What went wrong with the folder as a whole, going by an error.
+pub(super) fn trouble_of(error: &SyncError, remote: &Remote, folder: Option<&FolderChoice>) -> Trouble {
+    let kind = match error {
+        SyncError::FolderFull => TroubleKind::FolderFull,
+        SyncError::NotAllowed => TroubleKind::NotAllowed,
+        SyncError::Io(error) if crate::disk::is_full(error) => TroubleKind::DiskFull,
+        _ if !remote.reachable() => TroubleKind::Unreachable,
+        _ => TroubleKind::Other,
+    };
+    match folder {
+        Some(folder) if kind != TroubleKind::Other => Trouble::new(kind, called(folder)),
+        _ => Trouble::new(kind, &error.to_string()),
+    }
+}
+
+/// The instances on this computer. An instance's folder copied by hand still says it's the
+/// original, and can't be played or changed as one of its own: it's left out.
+pub(super) fn instances_here(instances: &InstanceStore) -> Vec<Instance> {
+    let mut seen = HashSet::new();
+    instances.list().into_iter().filter(|instance| seen.insert(instance.id.clone())).filter_map(|instance| instances.get(&instance.id)).collect()
+}
+
+fn run_in_turn(ctx: &Context, store: &Store, scope: Scope, asked: HashSet<String>, turn: &super::state::Turn) -> Result<Overview, SyncError> {
+    Ok(run_through(ctx, store, scope, asked, turn)?.0)
+}
+
+/// Syncs, and says whether it got to the end (with whatever went wrong with single items).
+fn run_through(ctx: &Context, store: &Store, scope: Scope, asked: HashSet<String>, _turn: &super::state::Turn) -> Result<(Overview, bool), SyncError> {
+    let state = store.load()?;
     let Some(folder) = state.folder.clone() else {
-        return Ok(Overview::default());
+        return Ok((Overview::default(), true));
     };
     let now = (ctx.now)();
+    let stuck = finish_cut_off(ctx.data, ctx.instances, ctx.playing, now);
     let remote = Remote::new(&folder.path, &state.device_id);
     let previous = overview(ctx.data);
     if !remote.reachable() {
-        let overview = Overview {
-            phase: Phase::Unreachable,
-            message: Some(match folder.kind {
-                FolderKind::Folder => "Wisp can't find its sync folder. Is the drive it's on connected?".to_string(),
-                _ => format!("Wisp can't find its folder in {}. Is {} running and signed in?", folder.label, folder.label),
-            }),
-            settled: Vec::new(),
-            ..previous
-        };
-        save_overview(&store, &overview);
-        return Ok(overview);
+        return Ok((stopped(store, previous, Phase::Unreachable, Trouble::new(TroubleKind::Unreachable, called(&folder))), false));
     }
-    remote.set_up(now)?;
-    let me = state.device_id.clone();
-    let others: Vec<DeviceRecord> = remote.devices().into_iter().filter(|record| record.id != me).collect();
-    let elsewhere: HashMap<String, String> = others
-        .iter()
-        .filter(|record| now - record.seen < PLAYING_FRESH_MS)
-        .flat_map(|record| record.playing.iter().map(|play| (play.item.clone(), record.name.clone())))
-        .collect();
-    let others_want: HashSet<String> = others.iter().flat_map(|record| record.wants.iter().cloned()).collect();
-    let mut run = Run { ctx, store, state, remote, now, busy, asked, elsewhere, waiting: 0, others_want, wanted: BTreeSet::new(), settled: Vec::new() };
-    let busy_list: Vec<String> = busy.iter().cloned().collect();
-    write_record(ctx, &run.remote, &run.state, &busy_list)?;
-    run.link_instances();
-
-    let in_scope = |instance_id: Option<&str>| match scope {
-        Scope::Everything => true,
-        Scope::Instance(id) => instance_id == Some(id),
+    if remote.needs_newer_wisp()? {
+        return Ok((stopped(store, previous, Phase::NeedsUpdate, Trouble::new(TroubleKind::NeedsUpdate, called(&folder))), false));
+    }
+    let mut run = Run::new(ctx, store, state, remote, asked);
+    let finishing = match scope {
+        Scope::Instance(id) => Some(id),
+        Scope::Everything => None,
     };
-    let mut statuses: Vec<ItemStatus> = Vec::new();
-
-    // Instances first: a world needs its instance.
-    let locals = ctx.instances.list();
-    let cloud_keys: BTreeSet<String> = run.remote.items().into_iter().collect();
-    let mut instance_keys: BTreeSet<String> = locals.iter().filter_map(|instance| instance.sync_id.as_deref().map(instance_key)).collect();
-    if scope == Scope::Everything {
-        instance_keys.extend(cloud_keys.iter().filter(|key| key.starts_with("i-")).cloned());
-    }
-    if ctx.prefs.instances || ctx.prefs.options || ctx.prefs.servers || ctx.prefs.resource_packs || ctx.prefs.screenshots {
-        for key in &instance_keys {
-            let local = locals.iter().find(|instance| instance.sync_id.as_deref().map(instance_key).as_deref() == Some(key.as_str()));
-            if !in_scope(local.map(|instance| instance.id.as_str())) {
-                continue;
-            }
-            statuses.push(run.sync_instance(key, local));
+    let done = go_through(&mut run, scope, finishing, &stuck);
+    (ctx.activity)(None);
+    match done {
+        Ok(()) | Err(SyncError::Stopped) => {}
+        Err(error) => {
+            // What was done is kept, and so is what was learned.
+            let _ = run.save();
+            store.note(std::mem::take(&mut run.events));
+            let trouble = trouble_of(&error, &run.remote, Some(&folder));
+            let phase = if trouble.kind == TroubleKind::Unreachable { Phase::Unreachable } else { Phase::Failed };
+            return Ok((stopped(store, previous, phase, trouble), false));
         }
     }
+    let interrupted = matches!(done, Err(SyncError::Stopped));
 
-    // Then worlds, in every instance here (including ones that just arrived).
-    let locals = ctx.instances.list();
-    if ctx.prefs.worlds {
-        for instance in locals.iter().filter(|instance| in_scope(Some(&instance.id))) {
-            let Some(sync_id) = instance.sync_id.clone() else { continue };
-            let here = local_worlds(ctx.instances, instance);
-            let prefix = format!("w-{sync_id}-");
-            let mut keys: BTreeSet<String> = here.iter().map(|world| world_key(&sync_id, &world.folder)).collect();
-            keys.extend(cloud_keys.iter().filter(|key| key.starts_with(&prefix)).cloned());
-            for key in keys {
-                let local = here.iter().find(|world| world_key(&sync_id, &world.folder) == key);
-                debug_assert!(local.is_none_or(|world| world.instance.id == instance.id));
-                statuses.push(run.sync_world(&key, instance, local));
+    let Run { mut state, remote, waiting, wanted, settled, events, trouble, mut statuses, .. } = run;
+    // Ask the other computers for whatever couldn't be had this time (a full run starts the list
+    // afresh; anything less only adds to it).
+    if scope == Scope::Everything && !interrupted {
+        state.wanted = wanted;
+        if now - state.last_check >= DAY || state.last_check > now {
+            state.last_check = now;
+        }
+    } else {
+        state.wanted.extend(wanted);
+    }
+    if waiting == 0 && !interrupted && trouble.as_ref().is_none_or(|trouble| trouble.kind == TroubleKind::Clock) {
+        state.last_synced = Some(now);
+    }
+    // Measuring the folder means walking all of it, so it's done at most hourly.
+    let usage = if previous.usage.is_some() && (scope != Scope::Everything || (0..60 * 60 * 1000).contains(&(now - state.last_usage))) {
+        previous.usage
+    } else {
+        state.last_usage = now;
+        Some(remote.usage())
+    };
+    store.save(&state)?;
+    // (Not being able to say so doesn't undo the sync.)
+    let _ = write_record(ctx, &remote, &state, None);
+    store.note(events);
+
+    // Items outside this run keep what they last said.
+    if scope != Scope::Everything || interrupted {
+        let done: HashSet<String> = statuses.iter().map(|status| status.key.clone()).collect();
+        statuses.extend(previous.items.into_iter().filter(|status| !done.contains(&status.key)));
+    }
+    let names: HashMap<String, String> = instances_here(ctx.instances).into_iter().filter_map(|instance| Some((instance_key(instance.sync_id.as_deref()?), instance.name))).collect();
+    let mut devices: Vec<DeviceSeen> = remote
+        .devices()
+        .into_iter()
+        .map(|record| {
+            let this = record.id == state.device_id;
+            let noticed = state.sightings.get(&record.id).map_or(record.seen, |sighting| sighting.noticed);
+            let fresh = now - noticed < 3 * 60 * 1000;
+            DeviceSeen {
+                this,
+                playing: if this || fresh { record.playing.iter().map(|play| names.get(&play.item).cloned().unwrap_or_else(|| play.name.clone())).collect() } else { Vec::new() },
+                // A clock that's ahead doesn't make it seen in the future.
+                seen: record.seen.min(now.max(noticed)),
+                id: record.id,
+                name: record.name,
+                os: record.os,
             }
+        })
+        .collect();
+    devices.sort_by_key(|device| (!device.this, std::cmp::Reverse(device.seen)));
+    let message = (waiting > 0).then(|| {
+        let files = if waiting == 1 { "1 file".to_string() } else { format!("{waiting} files") };
+        format!("Waiting for {} to bring {files} from your other computer.", called(&folder))
+    });
+    let phase = match &trouble {
+        Some(trouble) if trouble.kind != TroubleKind::Clock => Phase::Failed,
+        _ if waiting > 0 => Phase::Waiting,
+        _ => Phase::Idle,
+    };
+    let overview = Overview { phase, folder: state.folder.clone(), message, last_synced: state.last_synced, devices, items: statuses, usage, settled, trouble, log: store.log() };
+    save_overview(store, &overview);
+    Ok((overview, true))
+}
+
+fn go_through(run: &mut Run, scope: Scope, finishing: Option<&str>, stuck: &[Unfinished]) -> Result<(), SyncError> {
+    let ctx = run.ctx;
+    run.remote.set_up(run.now).map_err(SyncError::folder)?;
+    run.look_around();
+    // (A full folder can still be brought from.)
+    if let Err(error) = write_record(ctx, &run.remote, &run.state, finishing) {
+        run.cannot_write(error)?;
+    }
+    run.finish_sending()?;
+    run.serve()?;
+    run.link_instances()?;
+    run.save()?;
+
+    // One that's half updated is neither its old self nor its new one: it isn't touched.
+    let whole = |instance: &Instance| !stuck.iter().any(|unfinished| unfinished.instance_id == instance.id);
+    let in_scope = |instance: &Instance| whole(instance) && match scope {
+        Scope::Everything => true,
+        Scope::Instance(id) => instance.id == id,
+    };
+    // Instances first: a world needs its instance.
+    let locals = instances_here(ctx.instances);
+    let prefs = ctx.prefs;
+    if prefs.instances || prefs.options || prefs.servers || prefs.resource_packs || prefs.screenshots {
+        let mut keys: BTreeSet<String> = locals.iter().filter(|instance| in_scope(instance)).filter_map(|instance| instance.sync_id.as_deref().map(instance_key)).collect();
+        if scope == Scope::Everything {
+            let kept_out: HashSet<String> = locals.iter().filter(|instance| !whole(instance)).filter_map(|instance| instance.sync_id.as_deref().map(instance_key)).collect();
+            keys.extend(run.remote.items()?.into_iter().filter(|key| key.starts_with("i-") && !kept_out.contains(key)));
+        }
+        for key in &keys {
+            let local = locals.iter().find(|instance| instance.sync_id.as_deref().map(instance_key).as_ref() == Some(key));
+            run.instance(key, local)?;
+        }
+    }
+    // Then worlds, in every instance here (including ones that just arrived).
+    if prefs.worlds {
+        let locals = instances_here(ctx.instances);
+        for instance in locals.iter().filter(|instance| in_scope(instance)) {
+            run.worlds(instance)?;
         }
         // Worlds whose instance isn't on this computer can't be placed; say so.
         if scope == Scope::Everything {
-            let here: HashSet<String> = locals.iter().filter_map(|instance| instance.sync_id.clone()).collect();
-            for key in cloud_keys.iter().filter(|key| key.starts_with("w-")) {
-                let commits = run.remote.commits(key);
-                let Some(head) = heads(&commits).into_iter().find(|commit| !commit.removed).cloned() else { continue };
-                if here.contains(&head.instance) {
+            let here: HashSet<&str> = locals.iter().filter_map(|instance| instance.sync_id.as_deref()).collect();
+            for key in run.remote.items()?.into_iter().filter(|key| key.starts_with("w-")) {
+                let Ok(history) = run.remote.history(&key) else { continue };
+                let line = Line { commits: history.commits, ..Line::default() };
+                let Some(head) = line.live().first().map(|commit| (*commit).clone()) else { continue };
+                if here.contains(head.instance.as_str()) {
                     continue;
                 }
-                statuses.push(ItemStatus {
-                    key: key.clone(),
+                run.statuses.push(ItemStatus {
+                    key,
                     kind: ItemKind::World,
-                    name: head.name.clone(),
+                    name: head.name,
                     instance_id: None,
-                    world: head.world.clone(),
-                    state: ItemState::CloudOnly { at: head.at, device: head.device_name.clone(), bytes: head.bytes, needs_instance: true },
+                    instance_name: None,
+                    world: head.world,
+                    state: ItemState::CloudOnly { at: head.at, device: head.device_name, bytes: head.bytes, needs_instance: true },
+                    bytes: Some(head.bytes),
+                    versions: line.commits.iter().filter(|commit| !commit.removed).count() as u32,
                 });
             }
         }
     }
-
-    if scope == Scope::Everything {
-        run.tidy();
+    // (Tidying can wait for a day when everything can be read.)
+    if scope == Scope::Everything
+        && let Err(error) = run.tidy()
+        && (matches!(error, SyncError::Stopped) || !run.remote.reachable())
+    {
+        return Err(error);
     }
-    let mut state = run.state;
-    // Ask the other computers for whatever Modrinth wouldn't give this time (a full run starts the
-    // list afresh; one instance's run only adds to it).
-    let wanted_before = state.wanted.clone();
-    if scope == Scope::Everything {
-        state.wanted = run.wanted;
-    } else {
-        state.wanted.extend(run.wanted);
-    }
-    if state.wanted != wanted_before {
-        let _ = write_record(ctx, &run.remote, &state, &busy_list);
-    }
-    let phase = if run.waiting > 0 { Phase::Waiting } else { Phase::Idle };
-    if run.waiting == 0 {
-        state.last_synced = Some(now);
-    }
-    let _ = run.store.save(&state);
-
-    // Items outside this run keep what they last said.
-    let done: HashSet<String> = statuses.iter().map(|status| status.key.clone()).collect();
-    if scope != Scope::Everything {
-        statuses.extend(previous.items.into_iter().filter(|status| !done.contains(&status.key)));
-    }
-    let names: HashMap<String, String> = ctx.instances.list().into_iter().filter_map(|instance| Some((instance_key(instance.sync_id.as_deref()?), instance.name))).collect();
-    let mut devices: Vec<DeviceSeen> = run
-        .remote
-        .devices()
-        .into_iter()
-        .map(|record| DeviceSeen {
-            this: record.id == me,
-            playing: if now - record.seen < PLAYING_FRESH_MS { record.playing.iter().map(|play| names.get(&play.item).cloned().unwrap_or_else(|| play.name.clone())).collect() } else { Vec::new() },
-            id: record.id,
-            name: record.name,
-            os: record.os,
-            seen: record.seen,
-        })
-        .collect();
-    devices.sort_by_key(|device| (!device.this, std::cmp::Reverse(device.seen)));
-    // Measuring the folder means walking all of it, so it's done at most hourly.
-    let usage = match previous.usage {
-        Some(usage) if scope != Scope::Everything => Some(usage),
-        _ => Some(run.remote.usage()),
-    };
-    let message = (run.waiting > 0).then(|| {
-        let label = state.folder.as_ref().map_or("the cloud", |folder| folder.label.as_str());
-        let files = if run.waiting == 1 { "1 file".to_string() } else { format!("{} files", run.waiting) };
-        format!("Waiting for {label} to bring {files} from your other computer.")
-    });
-    let overview = Overview { phase, folder: state.folder.clone(), message, last_synced: state.last_synced, devices, items: statuses, usage, settled: run.settled };
-    save_overview(&run.store, &overview);
-    Ok(overview)
+    Ok(())
 }
 
 /// Syncs an instance and its worlds just before it starts, and says what stands in the way.
-pub fn before_launch(ctx: &Context, instance_id: &str, busy: &HashSet<String>) -> Result<LaunchCheck, SyncError> {
-    let overview = run(ctx, Scope::Instance(instance_id), busy, &HashSet::new())?;
+pub fn before_launch(ctx: &Context, instance_id: &str) -> Result<LaunchCheck, SyncError> {
+    let instance = ctx.instances.get(instance_id);
+    let name = instance.as_ref().map(|instance| instance.name.clone()).unwrap_or_default();
     let mut check = LaunchCheck::default();
+    for unfinished in finish_cut_off(ctx.data, ctx.instances, ctx.playing, (ctx.now)()).into_iter().filter(|unfinished| unfinished.instance_id == instance_id) {
+        check.unfinished.push(ItemStatus {
+            key: instance_id.to_string(),
+            kind: ItemKind::Instance,
+            name: unfinished.name,
+            instance_id: Some(instance_id.to_string()),
+            instance_name: Some(name.clone()),
+            world: None,
+            state: ItemState::Failed { message: format!("An update to it was cut off, and can't be finished yet: {}.", unfinished.why), advice: Some("Close anything that may have its files open, then try again.".into()) },
+            bytes: None,
+            versions: 0,
+        });
+    }
+    if !check.unfinished.is_empty() || Store::new(ctx.data).load()?.folder.is_none() {
+        return Ok(check);
+    }
+    let store = Store::new(ctx.data);
+    let (overview, finished) = {
+        let turn = turn(&store)?;
+        run_through(ctx, &store, Scope::Instance(instance_id), HashSet::new(), &turn)?
+    };
+    if matches!(overview.phase, Phase::Unreachable | Phase::NeedsUpdate) {
+        return Ok(check);
+    }
+    if !finished {
+        // Whether this is the newest can't be told, and that has to be said.
+        let trouble = overview.trouble.unwrap_or_else(|| Trouble::new(TroubleKind::Other, "it stopped partway"));
+        check.failed.push(ItemStatus {
+            key: instance_id.to_string(),
+            kind: ItemKind::Instance,
+            name: name.clone(),
+            instance_id: Some(instance_id.to_string()),
+            instance_name: Some(name),
+            world: None,
+            state: ItemState::Failed { message: trouble.title, advice: Some(trouble.advice) },
+            bytes: None,
+            versions: 0,
+        });
+        return Ok(check);
+    }
+    let own = ctx.instances.get(instance_id).and_then(|instance| instance.sync_id).map(|id| instance_key(&id));
+    check.in_use = own.and_then(|own| {
+        let store = Store::new(ctx.data);
+        let state = store.load().ok()?;
+        let remote = Remote::new(&state.folder.as_ref()?.path, &state.device_id);
+        let mut run = Run::new(ctx, &store, state, remote, HashSet::new());
+        run.look_around();
+        run.elsewhere.remove(&own)
+    });
     for item in overview.items.into_iter().filter(|item| item.instance_id.as_deref() == Some(instance_id)) {
         match &item.state {
             ItemState::Conflict { .. } => check.conflicts.push(item),
             ItemState::InUse { device } => check.in_use = Some(device.clone()),
-            ItemState::Waiting { files } => check.waiting += files,
+            ItemState::Waiting { files, .. } => check.waiting += files,
+            ItemState::Failed { .. } => check.failed.push(item),
             _ => {}
         }
     }
@@ -850,35 +813,44 @@ pub fn before_launch(ctx: &Context, instance_id: &str, busy: &HashSet<String>) -
 }
 
 /// Brings a world or instance that's only in the cloud here, big or not, even if it was removed
-/// here before.
-pub fn fetch_item(ctx: &Context, key: &str, busy: &HashSet<String>) -> Result<Overview, SyncError> {
+/// here before. One that's here and was taken out of the cloud is synced again.
+pub fn fetch_item(ctx: &Context, key: &str) -> Result<Overview, SyncError> {
     let store = Store::new(ctx.data);
-    let mut state = store.load();
+    let turn = turn(&store)?;
+    let mut state = store.load()?;
     state.declined.remove(key);
-    // Removed here before: forget that, so it counts as new.
-    let here = ctx.instances.list().into_iter().any(|instance| instance.sync_id.as_deref().map(instance_key).as_deref() == Some(key));
-    if key.starts_with("i-") && !here {
-        state.items.remove(key);
-        store.forget_base_manifest(key);
-    }
     store.save(&state)?;
-    let asked = HashSet::from([key.to_string()]);
-    run(ctx, Scope::Everything, busy, &asked)
+    run_in_turn(ctx, &store, Scope::Everything, HashSet::from([key.to_string()]), &turn)
+}
+
+/// The sync folder, if it can be used right now.
+fn open(state: &State) -> Result<Remote, SyncError> {
+    let folder = state.folder.as_ref().ok_or_else(|| SyncError::Other("Sync is off.".into()))?;
+    let remote = Remote::new(&folder.path, &state.device_id);
+    if !remote.reachable() {
+        return Err(SyncError::Other(Trouble::new(TroubleKind::Unreachable, called(folder)).title));
+    }
+    if remote.needs_newer_wisp()? {
+        return Err(SyncError::Other("A newer Wisp uses the sync folder. Update Wisp on this computer first.".into()));
+    }
+    Ok(remote)
 }
 
 /// Takes a world out of the cloud. Every computer keeps the copy it has; they just stop syncing it.
 pub fn take_out(ctx: &Context, key: &str) -> Result<Overview, SyncError> {
     let store = Store::new(ctx.data);
-    let mut state = store.load();
-    let folder = state.folder.clone().ok_or_else(|| SyncError::Other("sync is off".into()))?;
-    let remote = Remote::new(&folder.path, &state.device_id);
-    let commits = remote.commits(key);
-    let tips: Vec<&Commit> = heads(&commits).into_iter().filter(|commit| !commit.removed).collect();
+    let _turn = turn(&store)?;
+    let mut state = store.load()?;
+    let remote = open(&state)?;
+    let line = Line { commits: remote.history(key)?.commits, ..Line::default() };
+    let tips = line.live();
     if let Some(like) = tips.first() {
-        let who = Who { device: &state.device_id, device_name: &ctx.device.name, now: (ctx.now)() };
-        worlds::remove(&remote, &tips, like, &who)?;
+        let who = Who { device: &state.device_id, device_name: &ctx.device.name, now: (ctx.now)().max(like.at + 1) };
+        remote.write_commit(&worlds::removal(&tips, like, &who)).map_err(SyncError::folder)?;
+        let text = format!("Took {} out of the cloud. Every computer keeps the copy it has.", like.name);
+        store.note(vec![Event { at: (ctx.now)(), kind: EventKind::Removed, text, key: Some(key.to_string()) }]);
     }
-    state.items.remove(key);
+    // (What it was stays known: another world of that name later isn't this one.)
     state.declined.insert(key.to_string());
     store.save(&state)?;
     let mut overview = overview(ctx.data);
@@ -889,79 +861,315 @@ pub fn take_out(ctx: &Context, key: &str) -> Result<Overview, SyncError> {
     Ok(overview)
 }
 
+/// The instance a world (by its key) belongs to on this computer, and the world, if it's here.
+fn find_world(run: &mut Run, key: &str) -> Result<(Instance, Option<LocalWorld>), SyncError> {
+    for instance in instances_here(run.ctx.instances) {
+        let Some(sync_id) = instance.sync_id.clone() else { continue };
+        if !key.starts_with(&format!("w-{sync_id}-")) {
+            continue;
+        }
+        if (run.ctx.playing)(&instance.id) {
+            return Err(SyncError::Other(format!("{} is being played. Close the game first.", instance.name)));
+        }
+        let world = run.worlds_here(&instance, &sync_id)?.into_iter().find(|world| world.key == key);
+        return Ok((instance, world));
+    }
+    Err(SyncError::Other("That world's instance isn't on this computer.".into()))
+}
+
+fn still_arriving() -> SyncError {
+    SyncError::Other("Some of that version's files are still on their way. Nothing was changed; try again in a moment.".into())
+}
+
 /// Settles a world that changed here and on another computer.
-pub fn resolve(ctx: &Context, key: &str, resolution: Resolution, busy: &HashSet<String>) -> Result<Overview, SyncError> {
+pub fn resolve(ctx: &Context, key: &str, resolution: Resolution) -> Result<Overview, SyncError> {
     let store = Store::new(ctx.data);
-    let state = store.load();
-    let folder = state.folder.clone().ok_or_else(|| SyncError::Other("sync is off".into()))?;
-    let now = (ctx.now)();
-    let remote = Remote::new(&folder.path, &state.device_id);
-    let commits = remote.commits(key);
-    let tips: Vec<Commit> = heads(&commits).into_iter().filter(|commit| !commit.removed).cloned().collect();
-    let (instance, local) = ctx
-        .instances
-        .list()
-        .into_iter()
-        .filter(|instance| !busy.contains(&instance.id))
-        .find_map(|instance| {
-            let sync_id = instance.sync_id.clone()?;
-            let world = local_worlds(ctx.instances, &instance).into_iter().find(|world| world_key(&sync_id, &world.folder) == key);
-            let owns = world.is_some() || tips.first().is_some_and(|tip| tip.instance == sync_id);
-            owns.then_some((instance, world))
-        })
-        .ok_or_else(|| SyncError::Other("that world's instance isn't here, or is being played".into()))?;
+    let turn = turn(&store)?;
+    let state = store.load()?;
+    let remote = open(&state)?;
+    let mut run = Run::new(ctx, &store, state, remote, HashSet::new());
+    let (instance, local) = find_world(&mut run, key)?;
     let sync_id = instance.sync_id.clone().unwrap_or_default();
+    let history = run.remote.history(key)?;
+    let line = run.line(history);
+    let tips: Vec<Commit> = line.live().into_iter().cloned().collect();
+    let local = local.ok_or_else(|| SyncError::Other("That world isn't on this computer any more.".into()))?;
     let game_dir = ctx.instances.game_dir(&instance.id).ok_or_else(|| SyncError::Other("that instance is gone".into()))?;
-    let folder_name = local.as_ref().map(|world| world.folder.clone()).or_else(|| tips.first().and_then(|tip| tip.world.clone())).unwrap_or_default();
-    let dir = game_dir.join(crate::worlds::SAVES).join(&folder_name);
-    let name = local.as_ref().map(|world| world.name.clone()).unwrap_or_else(|| folder_name.clone());
-    let nothing_asked = HashSet::new();
-    let mut run = Run { ctx, store, state, remote, now, busy, asked: &nothing_asked, elsewhere: HashMap::new(), waiting: 0, others_want: HashSet::new(), wanted: BTreeSet::new(), settled: Vec::new() };
-    let world = World { key, instance_id: &instance.id, instance_sync: &sync_id, folder: &folder_name, dir: &dir, name: &name };
-    let chosen = |commit: &str| tips.iter().find(|tip| tip.id == commit).cloned().ok_or_else(|| SyncError::Other("that version isn't there any more".into()));
-    match resolution {
+    let world = World { key, instance_id: &instance.id, instance_sync: &sync_id, folder: &local.folder, cloud_name: &local.cloud_name, dir: &local.dir, name: &local.name };
+    let ids: Vec<String> = tips.iter().map(|tip| tip.id.clone()).collect();
+    let chosen = match &resolution {
         Resolution::Here => {
-            let who = run.who();
-            let progress = reporter(run.ctx, key, &name, Direction::Up);
-            let commit = worlds::upload(&run.remote, ctx.snapshots, &world, tips.iter().map(|tip| tip.id.clone()).collect(), &who, &progress)?;
+            run.upload(&world, &line, ids.clone(), ids)?;
+            None
+        }
+        Resolution::Cloud { commit } | Resolution::Both { commit } => Some(tips.iter().find(|tip| tip.id == *commit).cloned().ok_or_else(|| SyncError::Other("That version isn't the newest any more. Look again.".into()))?),
+    };
+    if let Some(commit) = chosen {
+        if matches!(resolution, Resolution::Both { .. }) {
+            // All of the other version first, so that nothing is copied for nothing.
+            if worlds::fetch(&run.remote, ctx.snapshots, &local.dir, &commit, None, &|_, _| Ok(()))?.is_err() {
+                return Err(still_arriving());
+            }
+            // This computer's copy becomes its own world, named after this computer.
+            let own = run.fresh_name(&game_dir.join(crate::worlds::SAVES), instance.sync_id.as_deref().unwrap_or_default(), &format!("{} ({})", local.name, ctx.device.name))?;
+            crate::worlds::import_folder(&local.dir, &game_dir, &own)?;
+        }
+        match run.bring(&world, &commit, Keep::ForGood)? {
+            Next::Done(ItemState::Synced { .. }) => {}
+            Next::Done(ItemState::Waiting { .. }) => return Err(still_arriving()),
+            _ => return Err(SyncError::Other("The game started meanwhile. Nothing was changed.".into())),
+        }
+        if tips.len() > 1 {
+            run.tie_to(&line, &tips, &commit, &world)?;
+        }
+    }
+    (ctx.activity)(None);
+    run.save()?;
+    store.note(std::mem::take(&mut run.events));
+    drop(run);
+    run_in_turn(ctx, &store, Scope::Instance(&instance.id), HashSet::new(), &turn)
+}
+
+/// The versions of a world or instance in the cloud, newest first.
+pub fn versions(ctx: &Context, key: &str) -> Result<Vec<Version>, SyncError> {
+    let store = Store::new(ctx.data);
+    let state = store.load()?;
+    let remote = open(&state)?;
+    let device = state.device_id.clone();
+    let mut run = Run::new(ctx, &store, state, remote, HashSet::new());
+    run.only_looking = true;
+    // What's here now, for a world: it may have been played since the last sync.
+    let content = match find_world(&mut run, key) {
+        Ok((instance, Some(world))) => ctx.snapshots.scan(&world.dir, &instance.id, &world.folder).ok().map(|scan| content_hash(&scan.files)),
+        Ok((_, None)) => None,
+        Err(_) => run.state.items.get(key).map(|synced| synced.content.clone()),
+    };
+    let line = Line { commits: run.remote.history(key)?.commits, ..Line::default() };
+    let newest = line.live().first().map(|commit| commit.id.clone());
+    let base = run.state.items.get(key).map(|synced| synced.base.clone());
+    // One of several with the same contents is the current one: the one last synced, if it is.
+    let now = line.commits.iter().filter(|commit| !commit.removed && Some(&commit.content) == content.as_ref()).max_by_key(|commit| (Some(&commit.id) == base.as_ref(), commit.at)).map(|commit| commit.id.clone());
+    let mut there: HashMap<String, bool> = HashMap::new();
+    let mut missing = |commit: &Commit| -> u32 {
+        let needed = match needed_by(&run.remote, commit) {
+            Ok(needed) => needed,
+            Err(_) => return 1,
+        };
+        needed.into_iter().filter(|hash| !*there.entry(hash.clone()).or_insert_with(|| run.remote.has(hash))).count() as u32
+    };
+    Ok(line
+        .commits
+        .iter()
+        .rev()
+        .filter(|commit| !commit.removed)
+        .map(|commit| Version {
+            commit: commit.id.clone(),
+            at: commit.at,
+            device: commit.device_name.clone(),
+            this_device: commit.device == device,
+            files: commit.files,
+            bytes: commit.bytes,
+            current: now.as_ref() == Some(&commit.id),
+            newest: newest.as_ref() == Some(&commit.id),
+            missing: missing(commit),
+        })
+        .collect())
+}
+
+/// The contents a version needs from the folder.
+fn needed_by(remote: &Remote, commit: &Commit) -> Result<BTreeSet<String>, RemoteError> {
+    Ok(match commit.kind {
+        ItemKind::World => remote.get_json::<WorldManifest>(&commit.manifest)?.files.into_iter().map(|file| file.hash).collect(),
+        ItemKind::Instance => instances::stored_hashes(&remote.get_json(&commit.manifest)?).into_iter().collect(),
+    })
+}
+
+/// Goes back to an earlier version, or (for a world, with `as_copy`) brings it back as a world of
+/// its own.
+pub fn restore_version(ctx: &Context, key: &str, commit: &str, as_copy: bool) -> Result<Overview, SyncError> {
+    let store = Store::new(ctx.data);
+    let turn = turn(&store)?;
+    let state = store.load()?;
+    let remote = open(&state)?;
+    let mut run = Run::new(ctx, &store, state, remote, HashSet::new());
+    let history = run.remote.history(key)?;
+    let line = run.line(history);
+    let version = line.get(commit).filter(|commit| !commit.removed).cloned().ok_or_else(|| SyncError::Other("That version isn't in the cloud any more.".into()))?;
+    let live: Vec<Commit> = line.live().into_iter().cloned().collect();
+    let parents: Vec<String> = if live.is_empty() { line.heads().0.iter().map(|commit| commit.id.clone()).collect() } else { live.iter().map(|commit| commit.id.clone()).collect() };
+    let instance = if key.starts_with("i-") {
+        let instance = instances_here(ctx.instances).into_iter().find(|instance| instance.sync_id.as_deref().map(instance_key).as_deref() == Some(key)).ok_or_else(|| SyncError::Other("That instance isn't on this computer.".into()))?;
+        if (ctx.playing)(&instance.id) {
+            return Err(SyncError::Other(format!("{} is being played. Close the game first.", instance.name)));
+        }
+        let target: InstanceManifest = run.remote.get_json(&version.manifest).map_err(|_| still_arriving())?;
+        let theirs = run.merged(&line, &parents, true, 0).ok();
+        match run.instance_merge(key, &instance, &line, &live, parents, theirs, Some(&target))? {
+            Next::Done(ItemState::Synced { .. }) => {}
+            Next::Done(ItemState::Waiting { .. }) => return Err(still_arriving()),
+            Next::Done(ItemState::Pending { why }) => return Err(SyncError::Other(format!("{}. Try again in a moment.", why.unwrap_or_else(|| "It can't be done right now".into())))),
+            _ => return Err(SyncError::Changing),
+        }
+        instance
+    } else {
+        let (instance, local) = find_world(&mut run, key)?;
+        let sync_id = instance.sync_id.clone().unwrap_or_default();
+        let saves = ctx.instances.game_dir(&instance.id).ok_or_else(|| SyncError::Other("that instance is gone".into()))?.join(crate::worlds::SAVES);
+        std::fs::create_dir_all(&saves)?;
+        let put = |run: &mut Run, world: &World| match run.bring_only(world, &version, Keep::ForGood)? {
+            Brought::Done(_) => Ok(()),
+            Brought::Waiting(_) => Err(still_arriving()),
+            Brought::Playing => Err(SyncError::Other("The game started meanwhile. Nothing was changed.".into())),
+        };
+        match local.filter(|_| !as_copy) {
+            Some(local) => {
+                let world = World { key, instance_id: &instance.id, instance_sync: &sync_id, folder: &local.folder, cloud_name: &local.cloud_name, dir: &local.dir, name: &local.name };
+                put(&mut run, &world)?;
+                run.upload(&world, &line, parents, Vec::new())?;
+            }
+            None => {
+                let folder = run.fresh_name(&saves, &sync_id, version.world.as_deref().unwrap_or(&version.name))?;
+                let dir = saves.join(&folder);
+                // (It's a new world from here on, with a key of its own.)
+                let own = worlds::world_key(&sync_id, &folder);
+                put(&mut run, &World { key: &own, instance_id: &instance.id, instance_sync: &sync_id, folder: &folder, cloud_name: &folder, dir: &dir, name: &version.name })?;
+            }
+        }
+        instance
+    };
+    let text = if as_copy { format!("Brought back an earlier {} as a world of its own.", version.name) } else { format!("Put {} back to an earlier version, everywhere.", version.name) };
+    run.events.push(Event { at: run.now, kind: EventKind::Restored, text, key: Some(key.to_string()) });
+    (ctx.activity)(None);
+    run.save()?;
+    store.note(std::mem::take(&mut run.events));
+    drop(run);
+    run_in_turn(ctx, &store, Scope::Instance(&instance.id), HashSet::new(), &turn)
+}
+
+/// Reads every file in the sync folder and checks it. Damaged and missing ones are written again
+/// if this computer has them, and asked of the others if not.
+pub fn check_folder(ctx: &Context) -> Result<Checked, SyncError> {
+    let store = Store::new(ctx.data);
+    let _turn = turn(&store)?;
+    let mut state = store.load()?;
+    let remote = open(&state)?;
+    let mut checked = Checked::default();
+    let mut wrong: BTreeSet<String> = BTreeSet::new();
+    let objects = remote.objects()?;
+    let total: u64 = objects.iter().map(|(_, bytes)| *bytes).sum();
+    let mut there: HashSet<String> = HashSet::new();
+    for (hash, bytes) in objects {
+        if (ctx.stop)() {
             (ctx.activity)(None);
-            run.record(key, &commit);
+            return Err(SyncError::Stopped);
         }
-        Resolution::Cloud { commit } => {
-            let commit = chosen(&commit)?;
-            if let ItemState::Waiting { .. } = run.bring(key, &world, &commit, true)? {
-                return Err(SyncError::Other("some of that copy is still on its way; try again in a moment".into()));
-            }
-            if tips.len() > 1 {
-                let refs: Vec<&Commit> = tips.iter().collect();
-                let who = run.who();
-                let joined = worlds::join(&run.remote, &refs, &commit, &who)?;
-                run.record(key, &joined);
+        (ctx.activity)(Some(Activity { key: String::new(), name: "the sync folder".into(), direction: Direction::Down, done: checked.bytes, total, step: Step::Checking }));
+        checked.files += 1;
+        checked.bytes += bytes;
+        match remote.check_object(&hash) {
+            Ok(true) => {}
+            // (One that's only in the cloud, and that's away, isn't damaged.)
+            Err(RemoteError::Missing) => {}
+            Ok(false) | Err(_) => {
+                checked.damaged += 1;
+                wrong.insert(hash.clone());
             }
         }
-        Resolution::Both { commit } => {
-            let commit = chosen(&commit)?;
-            // This computer's copy becomes its own world first, named after this computer.
-            if dir.join("level.dat").is_file() {
-                crate::worlds::import_folder(&dir, &game_dir, &format!("{name} ({})", ctx.device.name))?;
-            }
-            if let ItemState::Waiting { .. } = run.bring(key, &world, &commit, false)? {
-                return Err(SyncError::Other("some of that copy is still on its way; try again in a moment".into()));
-            }
-            if tips.len() > 1 {
-                let refs: Vec<&Commit> = tips.iter().collect();
-                let who = run.who();
-                let joined = worlds::join(&run.remote, &refs, &commit, &who)?;
-                run.record(key, &joined);
+        there.insert(hash);
+    }
+    (ctx.activity)(None);
+    for key in remote.items()? {
+        for commit in remote.history(&key)?.commits.iter().filter(|commit| !commit.removed) {
+            let needed = needed_by(&remote, commit).unwrap_or_default();
+            for hash in needed.into_iter().chain([commit.manifest.clone()]) {
+                if !there.contains(&hash) && !remote.has(&hash) && wrong.insert(hash) {
+                    checked.missing += 1;
+                }
             }
         }
     }
-    let _ = run.store.save(&run.state);
-    run_after(ctx, &instance.id, busy)
+    let mut here: HashMap<String, std::path::PathBuf> = HashMap::new();
+    if !wrong.is_empty() {
+        let mut cache = store.hash_cache();
+        for instance in instances_here(ctx.instances) {
+            let Some(dir) = ctx.instances.dir_of(&instance.id) else { continue };
+            if let Ok(looked) = instances::look(&instance, &dir, ctx.prefs, &mut cache, &mut state.known_files, &super::Offline) {
+                here.extend(looked.sources(&dir.join(GAME_DIR)).into_iter().map(|(hash, path)| (hash.to_string(), path)));
+            }
+        }
+    }
+    let manifests: HashMap<String, String> = state.items.iter().filter_map(|(key, synced)| Some((synced.commit.as_ref()?.manifest.clone(), key.clone()))).collect();
+    for hash in wrong {
+        let done = if let Some(bytes) = manifests.get(&hash).and_then(|key| store.sent(key)) {
+            remote.replace_bytes(&hash, &bytes)
+        } else if ctx.snapshots.has_object(&hash) {
+            remote.put_compressed(&hash, &ctx.snapshots.object_file(&hash))
+        } else if let Some(path) = here.get(&hash) {
+            remote.put_file(&hash, path)
+        } else {
+            Ok(false)
+        };
+        if done.map_err(SyncError::folder)? {
+            checked.repaired += 1;
+        } else {
+            state.wanted.insert(hash);
+        }
+    }
+    remote.settle().map_err(SyncError::folder)?;
+    store.save(&state)?;
+    let _ = write_record(ctx, &remote, &state, None);
+    if checked.repaired > 0 {
+        let text = format!("Checked the sync folder and put right {} of its files.", checked.repaired);
+        store.note(vec![Event { at: (ctx.now)(), kind: EventKind::Repaired, text, key: None }]);
+    }
+    Ok(checked)
 }
 
-fn run_after(ctx: &Context, instance_id: &str, busy: &HashSet<String>) -> Result<Overview, SyncError> {
-    run(ctx, Scope::Instance(instance_id), busy, &HashSet::new())
+/// What turning sync on with `path` would do. Nothing is written.
+pub fn plan_ahead(ctx: &Context, path: &Path) -> Result<SyncPlan, SyncError> {
+    let store = Store::new(ctx.data);
+    let state = store.load()?;
+    let (kind, label) = described(path);
+    let mut plan = SyncPlan { label, kind, worlds: 0, instances: 0, send_bytes: 0, cloud_worlds: 0, cloud_instances: 0, bring_bytes: 0, free_here: crate::device::free_space(ctx.data), problem: None };
+    for instance in instances_here(ctx.instances) {
+        plan.instances += u32::from(ctx.prefs.instances);
+        let Some(game_dir) = ctx.instances.game_dir(&instance.id) else { continue };
+        if ctx.prefs.worlds {
+            for world in crate::worlds::list(&game_dir) {
+                plan.worlds += 1;
+                plan.send_bytes += crate::storage::dir_size(&game_dir.join(crate::worlds::SAVES).join(&world.folder));
+            }
+        }
+        // (Mods Modrinth has aren't sent, so configs are most of the rest.)
+        if ctx.prefs.instances {
+            plan.send_bytes += crate::storage::dir_size(&game_dir.join("config"));
+        }
+    }
+    let remote = Remote::new(path, &state.device_id);
+    if remote.needs_newer_wisp()? {
+        plan.problem = Some("A newer Wisp uses this folder. Update Wisp on this computer first.".into());
+        return Ok(plan);
+    }
+    if remote.is_set_up() {
+        for key in remote.items().unwrap_or_default() {
+            let line = Line { commits: remote.history(&key).map(|history| history.commits).unwrap_or_default(), ..Line::default() };
+            let Some(head) = line.live().first().map(|commit| (*commit).clone()) else { continue };
+            if head.kind == ItemKind::World { plan.cloud_worlds += 1 } else { plan.cloud_instances += 1 };
+            if head.device != state.device_id {
+                plan.bring_bytes += head.bytes;
+            }
+        }
+    }
+    // The nearest folder that's there: is it one Wisp can write in, with room in it?
+    let nearest = path.ancestors().find(|folder| folder.exists());
+    plan.problem = match nearest {
+        None => Some("That folder isn't there.".into()),
+        Some(folder) if !folder.is_dir() => Some("There's a file where the folder should be.".into()),
+        Some(folder) if std::fs::metadata(folder).is_ok_and(|meta| meta.permissions().readonly()) => Some(format!("Wisp isn't allowed to write in {}.", folder.display())),
+        Some(folder) if folder.starts_with(ctx.data) => Some("That's inside Wisp's own folder. Pick one your cloud app looks after.".into()),
+        Some(_) => plan.free_here.filter(|free| plan.bring_bytes > *free).map(|free| format!("What's in the cloud needs {}, and this computer has {} free.", size(plan.bring_bytes), size(free))),
+    };
+    Ok(plan)
 }
 
 /// The world sync state for a world's badge, by instance id and folder.
@@ -976,6 +1184,8 @@ pub fn world_states(overview: &Overview) -> HashMap<(String, String), ItemState>
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+    use std::path::PathBuf;
     use std::sync::atomic::{AtomicI64, Ordering};
 
     use super::*;
@@ -1007,6 +1217,7 @@ mod tests {
         snapshots: Snapshots,
         prefs: SyncPrefs,
         device: DeviceInfo,
+        playing: Cell<bool>,
     }
 
     impl Computer {
@@ -1020,17 +1231,40 @@ mod tests {
                 // These computers ask about conflicts unless a test turns settling on.
                 prefs: SyncPrefs { settle_conflicts: false, ..SyncPrefs::default() },
                 device: DeviceInfo { name: name.into(), os: "macOS".into() },
+                playing: Cell::new(false),
             }
         }
 
         fn with<T>(&self, act: impl FnOnce(&Context) -> T) -> T {
-            let quiet = |_: Option<Activity>| {};
-            let ctx = Context { data: &self.data, instances: &self.instances, snapshots: &self.snapshots, prefs: &self.prefs, device: &self.device, fetch: &NoMods, activity: &quiet, now: tick };
-            act(&ctx)
+            self.with_mods(&NoMods, act)
+        }
+
+        fn with_mods<T>(&self, fetch: &dyn Fetch, act: impl FnOnce(&Context) -> T) -> T {
+            let playing = |_: &str| self.playing.get();
+            let hold = |_: &str, work: &mut dyn FnMut()| {
+                if !self.playing.get() {
+                    work();
+                }
+                !self.playing.get()
+            };
+            act(&Context {
+                data: &self.data,
+                instances: &self.instances,
+                snapshots: &self.snapshots,
+                prefs: &self.prefs,
+                device: &self.device,
+                fetch,
+                activity: &|_| {},
+                playing: &playing,
+                hold: &hold,
+                stop: &|| false,
+                keep_restore_points: 10,
+                now: tick,
+            })
         }
 
         fn sync(&self) -> Overview {
-            self.with(|ctx| run(ctx, Scope::Everything, &HashSet::new(), &HashSet::new()).unwrap())
+            self.with(|ctx| run(ctx, Scope::Everything).unwrap())
         }
 
         fn only(&self) -> Instance {
@@ -1172,7 +1406,7 @@ mod tests {
         let options = std::fs::read_to_string(desk_game.join("options.txt")).unwrap();
         std::fs::write(desk_game.join("options.txt"), format!("{options}guiScale:2\nkey_key.sneak:key.keyboard.left.shift\n")).unwrap();
         let instance_id = desktop.only().id;
-        desktop.with(|ctx| run(ctx, Scope::Instance(&instance_id), &HashSet::new(), &HashSet::new()).unwrap());
+        desktop.with(|ctx| run(ctx, Scope::Instance(&instance_id)).unwrap());
 
         // The laptop brings it all in, and keeps its own GUI scale.
         let back = laptop.sync();
@@ -1196,7 +1430,7 @@ mod tests {
         let key = clash.items.iter().find(|item| item.name == "Cherry Hills").unwrap().key.clone();
 
         // Keep both: the laptop's copy becomes its own world; the desktop's takes the old name.
-        let settled = laptop.with(|ctx| resolve(ctx, &key, Resolution::Both { commit: choices[0].commit.clone() }, &HashSet::new()).unwrap());
+        let settled = laptop.with(|ctx| resolve(ctx, &key, Resolution::Both { commit: choices[0].commit.clone() }).unwrap());
         assert!(synced(state_of(&settled, "Cherry Hills")), "{settled:#?}");
         assert_eq!(std::fs::read(world.join("region/r.0.0.mca")).unwrap(), vec![5u8; 41_000]);
         let copy = laptop.world("Cherry Hills (Laptop)");
@@ -1210,7 +1444,7 @@ mod tests {
         // Both send the same change at the same moment: the branches are tied, not a conflict.
         std::fs::write(world.join("region/r.2.0.mca"), b"same on both").unwrap();
         std::fs::write(desktop.world("Cherry Hills").join("region/r.2.0.mca"), b"same on both").unwrap();
-        laptop.with(|ctx| run(ctx, Scope::Instance(&laptop.only().id), &HashSet::new(), &HashSet::new()).unwrap());
+        laptop.with(|ctx| run(ctx, Scope::Instance(&laptop.only().id)).unwrap());
         // (The desktop hadn't seen the laptop's commit yet: it was offline, so to speak.)
         let desk = desktop.sync();
         assert!(synced(state_of(&desk, "Cherry Hills")), "{desk:#?}");
@@ -1234,15 +1468,19 @@ mod tests {
 
         // While the desktop plays the instance, the laptop leaves its worlds alone.
         let desk_id = desktop.only().id;
-        desktop.with(|ctx| check_in(ctx, std::slice::from_ref(&desk_id)).unwrap());
+        desktop.playing.set(true);
+        desktop.with(|ctx| check_in(ctx).unwrap());
+        desktop.playing.set(false);
         std::fs::write(desktop.world("Cherry Hills").join("region/r.4.0.mca"), b"mid-session").unwrap();
-        desktop.with(|ctx| run(ctx, Scope::Instance(&desk_id), &HashSet::new(), &HashSet::new()).unwrap());
-        desktop.with(|ctx| check_in(ctx, std::slice::from_ref(&desk_id)).unwrap());
+        desktop.with(|ctx| run(ctx, Scope::Instance(&desk_id)).unwrap());
+        desktop.playing.set(true);
+        desktop.with(|ctx| check_in(ctx).unwrap());
+        desktop.playing.set(false);
         let meanwhile = laptop.sync();
         assert!(matches!(state_of(&meanwhile, "Cherry Hills"), ItemState::InUse { device } if device == "Desktop"), "{meanwhile:#?}");
-        let check = laptop.with(|ctx| before_launch(ctx, &laptop.only().id, &HashSet::new()).unwrap());
+        let check = laptop.with(|ctx| before_launch(ctx, &laptop.only().id).unwrap());
         assert_eq!(check.in_use.as_deref(), Some("Desktop"));
-        desktop.with(|ctx| check_in(ctx, &[]).unwrap());
+        desktop.with(|ctx| check_in(ctx).unwrap());
         assert!(synced(state_of(&laptop.sync(), "Cherry Hills")));
 
         // Taken out of the cloud: both keep their copies and stop syncing it.
@@ -1277,11 +1515,7 @@ mod tests {
         let cloud = root.join("Dropbox/Wisp");
         let laptop = Computer::new(&root, "Laptop");
         let desktop = Computer::new(&root, "Desktop");
-        let quiet = |_: Option<Activity>| {};
-        let with = |computer: &Computer, act: &dyn Fn(&Context) -> Overview| {
-            let ctx = Context { data: &computer.data, instances: &computer.instances, snapshots: &computer.snapshots, prefs: &computer.prefs, device: &computer.device, fetch: &TakenDown, activity: &quiet, now: tick };
-            act(&ctx)
-        };
+        let with = |computer: &Computer, act: &dyn Fn(&Context) -> Overview| computer.with_mods(&TakenDown, act);
         laptop
             .instances
             .create(NewInstance { name: "Modded".into(), game_version: "1.21.1".into(), loader: Loader::Fabric, loader_version: None, icon: None }, None, tick())
@@ -1295,11 +1529,12 @@ mod tests {
         // The desktop can't download it: it waits, and asks for it.
         let first = with(&desktop, &|ctx| connect(ctx, &cloud).unwrap());
         assert!(matches!(state_of(&first, "Modded"), ItemState::Waiting { .. }), "{first:#?}");
-        assert!(!desktop.game().join("mods/vanished.jar").exists());
+        // It isn't among the instances until all of it is here.
+        assert!(desktop.instances.list().is_empty());
         // The laptop sees the request and copies its jar in; then the desktop has it.
-        with(&laptop, &|ctx| run(ctx, Scope::Everything, &HashSet::new(), &HashSet::new()).unwrap());
+        with(&laptop, &|ctx| run(ctx, Scope::Everything).unwrap());
         assert!(crate::storage::dir_size(&cloud.join("objects")) > objects_before);
-        let second = with(&desktop, &|ctx| run(ctx, Scope::Everything, &HashSet::new(), &HashSet::new()).unwrap());
+        let second = with(&desktop, &|ctx| run(ctx, Scope::Everything).unwrap());
         assert!(synced(state_of(&second, "Modded")), "{second:#?}");
         assert_eq!(std::fs::read(desktop.game().join("mods/vanished.jar")).unwrap(), b"PK a mod Modrinth dropped");
         std::fs::remove_dir_all(root).unwrap();

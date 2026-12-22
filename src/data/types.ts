@@ -1059,7 +1059,8 @@ export type SyncStatus =
 /** Which app keeps the sync folder in step with the cloud. */
 export type FolderKind = "icloud" | "onedrive" | "google-drive" | "dropbox" | "box" | "nextcloud" | "syncthing" | "pcloud" | "folder";
 
-export type SyncPhase = "off" | "idle" | "working" | "waiting" | "unreachable" | "failed";
+/** "needs-update": a newer Wisp wrote the folder, so this one leaves it alone. */
+export type SyncPhase = "off" | "idle" | "working" | "waiting" | "unreachable" | "failed" | "needs-update";
 
 /** What's already synced in a cloud folder from other computers. */
 export interface RemoteSummary {
@@ -1103,14 +1104,17 @@ export interface SyncChoice {
 
 export type SyncItemState =
   | { kind: "synced"; at: number; device: string }
-  | { kind: "pending" }
+  | { kind: "pending"; why?: string | null }
   | { kind: "cloud-newer"; at: number; device: string }
   | { kind: "conflict"; choices: SyncChoice[]; hereAt: number | null }
   | { kind: "in-use"; device: string }
-  | { kind: "waiting"; files: number }
+  /** `since` is when the wait began; `stuck` once it's been over an hour (the other computer has been asked to send again). */
+  | { kind: "waiting"; files: number; since?: number | null; stuck?: boolean }
   | { kind: "cloud-only"; at: number; device: string; bytes: number; needsInstance: boolean }
   | { kind: "removed"; device: string }
-  | { kind: "failed"; message: string };
+  | { kind: "failed"; message: string; advice?: string | null }
+  /** Synced by a newer Wisp than this one. */
+  | { kind: "needs-update" };
 
 export interface SyncItem {
   key: string;
@@ -1121,6 +1125,27 @@ export interface SyncItem {
   /** A world's folder. */
   world: string | null;
   state: SyncItemState;
+  bytes?: number | null;
+  /** How many versions the cloud holds. */
+  versions?: number;
+  /** The instance it belongs to, also when that one isn't on this computer. */
+  instanceName?: string | null;
+}
+
+/** The one thing wrong with sync as a whole, with what to do about it. */
+export interface SyncTrouble {
+  kind: "unreachable" | "needs-update" | "disk-full" | "folder-full" | "not-allowed" | "clock" | "other";
+  title: string;
+  advice: string;
+  action: "retry" | "open-folder" | "check-updates" | "pick-folder" | null;
+}
+
+/** Something sync did. */
+export interface SyncEvent {
+  at: number;
+  kind: "sent" | "brought" | "settled" | "kept-both" | "repaired" | "finished" | "restored" | "removed" | "problem";
+  text: string;
+  key: string | null;
 }
 
 export interface SyncOverview {
@@ -1133,6 +1158,55 @@ export interface SyncOverview {
   usage: number | null;
   /** What sync settled by itself in this run, a sentence each. */
   settled?: string[];
+  trouble?: SyncTrouble | null;
+  /** What sync did lately, newest first. */
+  log?: SyncEvent[];
+}
+
+/** What turning sync on with a folder would do (nothing is written to find out). */
+export interface SyncPlan {
+  label: string;
+  kind: FolderKind;
+  worlds: number;
+  instances: number;
+  /** At most this much goes up. */
+  sendBytes: number;
+  cloudWorlds: number;
+  cloudInstances: number;
+  bringBytes: number;
+  freeHere: number | null;
+  /** Turning on would fail, and why. */
+  problem: string | null;
+}
+
+/** One version of a world or instance the cloud holds. */
+export interface SyncVersion {
+  commit: string;
+  at: number;
+  device: string;
+  thisDevice: boolean;
+  files: number;
+  bytes: number;
+  /** Exactly what's on this computer now. */
+  current: boolean;
+  newest: boolean;
+  /** Files of it that aren't in the folder (yet); it can't come back until they are. */
+  missing: number;
+}
+
+/** What reading every file in the sync folder found. */
+export interface SyncCheck {
+  files: number;
+  bytes: number;
+  damaged: number;
+  missing: number;
+  repaired: number;
+}
+
+/** A cloud this build can sign in to without its app. */
+export interface SyncSignIn {
+  kind: "onedrive" | "google-drive";
+  label: string;
 }
 
 /** Something moving through sync right now. */
@@ -1142,6 +1216,8 @@ export interface SyncActivity {
   direction: "up" | "down";
   done: number;
   total: number;
+  /** "placing": its files are here and are being put in place. */
+  step?: "checking" | "sending" | "bringing" | "placing";
 }
 
 export type SyncResolution = { keep: "here" } | { keep: "cloud"; commit: string } | { keep: "both"; commit: string };
@@ -1153,6 +1229,10 @@ export interface LaunchCheck {
   inUse: string | null;
   /** Files still on their way from the cloud. */
   waiting: number;
+  /** Their last update was cut off and isn't finished yet; playing isn't safe until it is. */
+  unfinished?: SyncItem[];
+  /** Their newest copy couldn't be brought here (each one's state says why). */
+  failed?: SyncItem[];
 }
 
 export interface HomeSnapshot {

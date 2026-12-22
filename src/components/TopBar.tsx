@@ -1,11 +1,14 @@
-import { CloudAlert, CloudCheck, CloudOff, Hourglass, Search, TriangleAlert, X, type LucideIcon } from "lucide-react";
+import { Cloud, CloudAlert, CloudCheck, CloudUpload, Hourglass, Search, TriangleAlert, X, type LucideIcon } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
 import { useEffect, useRef, useState } from "react";
 import type { SyncStatus } from "../data/types";
+import { cn } from "../lib/cn";
 import { modKey } from "../lib/platform";
 import { useApp } from "../state/AppContext";
+import { useSyncLive } from "../state/sync";
 import { BellIcon, NotificationCenter } from "./notifications/NotificationCenter";
 import { useNotifications } from "./notifications/useNotifications";
+import { describeChip, type ChipView } from "./sync/describe";
 import { Popover } from "./ui/Popover";
 
 interface TopBarProps {
@@ -126,41 +129,47 @@ export function TopBar({ sync, onOpenSync, revealed, query, onQueryChange }: Top
   );
 }
 
+/** Only turning sync on or off swaps the chip; everything else changes in place. */
 export function chipKey(sync: SyncStatus): string {
-  return sync.state === "off" ? "off" : sync.conflicts > 0 ? "choose" : sync.phase;
+  return sync.state;
 }
 
-/** Where sync stands, in a word, and the way to its page. */
+const CHIP: Record<ChipView["icon"], { icon: LucideIcon; tone: string }> = {
+  cloud: { icon: Cloud, tone: "text-cream-300" },
+  check: { icon: CloudCheck, tone: "text-moss" },
+  moving: { icon: CloudUpload, tone: "text-amber" },
+  wait: { icon: Hourglass, tone: "text-amber" },
+  choose: { icon: TriangleAlert, tone: "text-coral" },
+  trouble: { icon: CloudAlert, tone: "text-coral" },
+};
+
+/**
+ * Where sync stands, in a word, and the way to its page. Wide enough for its everyday words, so
+ * going from "Synced" to "Syncing" and back moves nothing beside it.
+ */
 export function SyncChip({ sync, onOpen, className }: { sync: SyncStatus; onOpen: () => void; className?: string }) {
-  let Icon: LucideIcon = CloudOff;
-  let label = "Sync off";
-  let tone = "text-cream-400";
-  if (sync.state === "on") {
-    if (sync.conflicts > 0) {
-      [Icon, label, tone] = [TriangleAlert, sync.conflicts === 1 ? "1 world to choose" : `${sync.conflicts} worlds to choose`, "text-coral"];
-    } else if (sync.phase === "unreachable" || sync.phase === "failed") {
-      [Icon, label, tone] = [CloudAlert, `Can't reach ${sync.label}`, "text-coral"];
-    } else if (sync.phase === "waiting") {
-      [Icon, label, tone] = [Hourglass, "Arriving…", "text-amber"];
-    } else {
-      [Icon, label, tone] = [CloudCheck, "Synced", "text-moss"];
-    }
-  }
+  const overview = useSyncLive((live) => live.overview);
+  const busy = useSyncLive((live) => live.activity !== null);
+  const starting = useSyncLive((live) => live.starting !== null);
+  const view = describeChip(sync, { overview, busy, starting });
+  const { icon: Icon, tone } = CHIP[view.icon];
   return (
     <m.button
       type="button"
       onClick={onOpen}
+      aria-label={sync.state === "off" && !starting ? view.label : `Cloud sync: ${view.label}`}
       initial={{ opacity: 0, y: 6 }}
       animate={{ opacity: 1, y: 0 }}
       exit={{ opacity: 0, y: -6 }}
-      title={sync.state === "on" ? (sync.message ?? `Syncing with ${sync.label}`) : "Cloud sync is off"}
-      className={
+      title={sync.state === "on" ? (overview?.trouble?.advice ?? sync.message ?? `Syncing with ${sync.label}`) : "Keep your worlds on every computer"}
+      className={cn(
         className ??
-        "flex h-9 items-center gap-2 rounded-full border border-cream/10 px-3.5 text-[13px] font-semibold text-cream-400 transition-colors hover:border-cream/25 hover:text-cream"
-      }
+          "flex h-9 items-center gap-2 rounded-full border border-cream/10 px-3.5 text-[13px] font-semibold text-cream-400 transition-colors hover:border-cream/25 hover:text-cream",
+        "min-w-[106px] max-w-[230px]",
+      )}
     >
-      <Icon size={14} className={tone} aria-hidden="true" />
-      {label}
+      <Icon size={14} className={cn("shrink-0", tone)} aria-hidden="true" />
+      <span className="truncate">{view.label}</span>
     </m.button>
   );
 }

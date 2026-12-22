@@ -54,6 +54,11 @@ playit-api-client = { git = "https://github.com/playit-cloud/playit-agent", tag 
 uuid = { version = "1", optional = true }
 tokio-util = { version = "0.7", optional = true }
 
+# Flushing files properly and seeing whether Minecraft has a world open (disk.rs, worlds.rs) need
+# calls the standard library doesn't offer. Already in the build through tokio.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [features]
 playit = ["dep:playit-agent-core", "dep:playit-api-client", "dep:tokio-util", "dep:uuid"]
 

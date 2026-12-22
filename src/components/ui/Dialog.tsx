@@ -50,6 +50,19 @@ export function Dialog({ open, onClose, title, description, children, footer, wi
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [open, onClose]);
 
+  // The keyboard goes with the dialog: in when it opens, and back to where it was when it closes.
+  // A field that already took it (autoFocus) keeps it.
+  useEffect(() => {
+    if (!open) return;
+    const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const inside = () => panel.current?.contains(document.activeElement) ?? false;
+    const took = inside();
+    if (!took) panel.current?.focus({ preventScroll: true });
+    return () => {
+      if (!took && before?.isConnected && (inside() || document.activeElement === document.body)) before.focus({ preventScroll: true });
+    };
+  }, [open]);
+
   const width = wide ? "max-w-[780px]" : "max-w-[580px]";
   const body = (
     <>
@@ -87,6 +100,7 @@ export function Dialog({ open, onClose, title, description, children, footer, wi
           <m.div
             ref={panel}
             role="dialog"
+            tabIndex={-1}
             aria-modal="true"
             aria-labelledby={titleId}
             initial={modern ? { opacity: 0, y: -8 } : { opacity: 0, y: 18, scale: 0.97 }}
@@ -96,8 +110,8 @@ export function Dialog({ open, onClose, title, description, children, footer, wi
             className={
               modern
                 ? // The frame: rods and cloth together, its shadow following the cloth as it unrolls.
-                  `relative mt-10 w-full ${width} [filter:drop-shadow(0_40px_60px_rgba(0,0,0,0.7))]`
-                : `ui-dialog tail relative flex max-h-[calc(100dvh-3rem)] w-full ${width} flex-col rounded-[26px] bg-ink-800 shadow-[inset_0_1px_0_rgba(244,238,228,0.06)] [--tail:46px] [filter:drop-shadow(0_40px_70px_rgba(0,0,0,0.75))]`
+                  `relative mt-10 w-full outline-none ${width} [filter:drop-shadow(0_40px_60px_rgba(0,0,0,0.7))]`
+                : `ui-dialog tail relative flex max-h-[calc(100dvh-3rem)] w-full ${width} flex-col rounded-[26px] outline-none bg-ink-800 shadow-[inset_0_1px_0_rgba(244,238,228,0.06)] [--tail:46px] [filter:drop-shadow(0_40px_70px_rgba(0,0,0,0.75))]`
             }
           >
             {modern ? (

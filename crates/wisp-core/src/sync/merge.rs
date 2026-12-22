@@ -128,18 +128,23 @@ pub fn merge_servers(base: &[ListedServer], ours: &[ListedServer], theirs: &[Lis
     if theirs == base || ours == theirs {
         return ours.to_vec();
     }
-    let keyed = |list: &[ListedServer]| -> BTreeMap<String, ListedServer> { list.iter().filter_map(|server| Some((address_key(&server.ip)?, server.clone()))).collect() };
-    let merged = merge_maps(&keyed(base), &keyed(ours), &keyed(theirs), prefer_ours);
-    let mut result = Vec::new();
-    for server in ours.iter().chain(theirs) {
-        if let Some(key) = address_key(&server.ip)
-            && let Some(kept) = merged.get(&key)
-            && !result.iter().any(|existing: &ListedServer| address_key(&existing.ip).as_deref() == Some(key.as_str()))
-        {
-            result.push(kept.clone());
-        }
-    }
-    result
+    // By address, and which of several with that address it is: two entries for one server are
+    // both the player's.
+    let keys = |list: &[ListedServer]| -> Vec<(String, u32)> {
+        let mut times: BTreeMap<String, u32> = BTreeMap::new();
+        list.iter()
+            .map(|server| {
+                let key = address_key(&server.ip).unwrap_or_else(|| server.ip.clone());
+                let time = times.entry(key.clone()).or_default();
+                *time += 1;
+                (key, *time)
+            })
+            .collect()
+    };
+    let keyed = |list: &[ListedServer]| -> BTreeMap<String, ListedServer> { keys(list).into_iter().map(|(key, time)| format!("{key}\0{time}")).zip(list.iter().cloned()).collect() };
+    let mut merged = merge_maps(&keyed(base), &keyed(ours), &keyed(theirs), prefer_ours);
+    let order = keys(ours).into_iter().chain(keys(theirs));
+    order.filter_map(|(key, time)| merged.remove(&format!("{key}\0{time}"))).collect()
 }
 
 #[cfg(test)]
@@ -187,6 +192,10 @@ mod tests {
         let theirs = vec![server("Hub!", "hub.example.net"), server("Theirs", "theirs.example.net")];
         let merged = merge_servers(&base, &ours, &theirs, true);
         assert_eq!(merged.iter().map(|server| server.name.as_str()).collect::<Vec<_>>(), vec!["Hub!", "Mine", "Theirs"]);
+        // The same address twice, or one Wisp can't make sense of, is still the player's entry.
+        let odd = vec![server("Hub", "hub.example.net"), server("Hub again", "hub.example.net"), server("Odd", "not an address")];
+        let merged = merge_servers(&base, &odd, &theirs, true);
+        assert_eq!(merged.iter().map(|server| server.name.as_str()).collect::<Vec<_>>(), vec!["Hub!", "Hub again", "Odd", "Theirs"]);
         // Only one side changed: its list (and order) as it is.
         assert_eq!(merge_servers(&base, &base, &theirs, true), theirs);
     }

@@ -530,6 +530,8 @@ async fn launch_instance(
         if active.contains_key(&id) {
             return Err(format!("{} is already running.", instance.name));
         }
+        // However this was started, and whether or not sync is on: never into half an update.
+        wisp_core::sync::finish_before_playing(&paths.data, &instances, &id, now_ms())?;
         active.insert(
             id.clone(),
             LaunchSlot {
@@ -1829,6 +1831,7 @@ fn main() {
             });
             app_icon::show(app.handle());
             playit::manage(app);
+            wisp_core::sync::finish_cut_off_servers(&app.state::<Paths>().data.join("servers"));
             hosting::start_with_wisp(app.handle());
             social::start_if_enabled(app.handle());
             server_chat::start(app.handle());
@@ -2061,6 +2064,12 @@ fn main() {
             sync::bring_sync_item,
             sync::remove_sync_item,
             sync::check_launch,
+            sync::plan_sync,
+            sync::get_sync_history,
+            sync::restore_sync_version,
+            sync::check_sync,
+            sync::get_sync_sign_ins,
+            sync::sign_in_sync,
             sync::open_sync_folder,
             tester_updates::install_tester_update,
             tester_updates::get_tester_code,

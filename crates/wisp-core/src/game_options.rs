@@ -86,7 +86,7 @@ pub fn seed(
         return Ok(false);
     }
     std::fs::create_dir_all(game_dir)?;
-    std::fs::write(target, lines.join("\n") + "\n")?;
+    crate::disk::write(&target, (lines.join("\n") + "\n").as_bytes())?;
     Ok(true)
 }
 
@@ -182,10 +182,7 @@ fn save(data: &Path, store: &Store) -> std::io::Result<()> {
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let mut partial = path.as_os_str().to_owned();
-    partial.push(".part");
-    std::fs::write(&partial, bytes)?;
-    std::fs::rename(&partial, path)
+    crate::disk::write(path, bytes)
 }
 
 fn read_note(instance_dir: &Path, era: Era) -> Option<BTreeMap<String, String>> {
