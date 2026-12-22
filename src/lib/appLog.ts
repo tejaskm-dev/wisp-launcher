@@ -66,6 +66,8 @@ export function installUiErrorLogging() {
   installed = true;
 
   window.addEventListener("error", (event) => {
+    // The browser's note that a layout took another frame. Nothing is wrong.
+    if (event.message?.startsWith("ResizeObserver loop")) return;
     const loc = event.filename ? `${event.filename}:${event.lineno}:${event.colno}` : "unknown location";
     logUiError("ui::window", event.message || "Uncaught window error", event.error ?? loc);
   });

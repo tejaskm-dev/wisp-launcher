@@ -1118,6 +1118,13 @@ let previewLogs: AppLogEntry[] = [
   { id: "p-14", at: dayAgo(0, 12), level: "info", tier: "default", category: "friends", source: "social::heartbeat", noise: true, summary: "Sent presence heartbeat to friends" },
 ];
 
+// A long game's worth of output, to page through ("Everything").
+previewLogs = [
+  ...previewLogs,
+  { id: "p-15", at: dayAgo(0, 11), level: "error" as const, tier: "quiet" as const, category: "launch" as const, source: "launch", instanceId: "skyblock", instanceName: "Skyblock+", noise: false, summary: "Launch failed: Java stopped before Minecraft's window opened", detail: "Exit code 1\nCould not find or load main class net.fabricmc.loader.impl.launch.knot.KnotClient" },
+  ...Array.from({ length: 1100 }, (_, n): AppLogEntry => ({ id: `q-${String(n).padStart(4, "0")}`, at: dayAgo(0, 10) + n * 400, level: n % 90 === 0 ? "warn" : "trace", tier: n % 90 === 0 ? "default" : "extreme", category: "minecraft", source: "minecraft::output", instanceId: "fabric", instanceName: "Fabric 26.3", noise: false, summary: `[12:0${Math.floor(n / 150)}:${String(Math.floor((n % 150) * 0.4)).padStart(2, "0")}] [Render thread/${n % 90 === 0 ? "WARN" : "INFO"}]: ${n % 90 === 0 ? "Can't keep up! Is the server overloaded? Running 2140ms or 42 ticks behind" : `Loaded chunk section ${n} of the overworld`}` })),
+];
+
 const localDateOf = (ms: number, utcOffsetMinutes: number) => {
   const shifted = new Date(ms + utcOffsetMinutes * 60_000);
   return shifted.toISOString().slice(0, 10);
@@ -1147,7 +1154,6 @@ export const queryAppLogs = (query: AppLogQuery): Promise<AppLogPage> => {
     if (query.endMs != null && entry.at >= query.endMs) return false;
     if (entry.instanceId && entry.instanceName) instances.set(entry.instanceId, entry.instanceName);
     if (TIER_ORDER[entry.tier] > TIER_ORDER[query.verbosity]) return false;
-    if (query.levels?.length && !query.levels.includes(entry.level)) return false;
     if (query.categories?.length && !query.categories.includes(entry.category)) return false;
     if (query.instanceId && entry.instanceId !== query.instanceId) return false;
     if (needle) {
@@ -1159,7 +1165,8 @@ export const queryAppLogs = (query: AppLogQuery): Promise<AppLogPage> => {
       return false;
     }
     counts[entry.level] += 1;
-    return true;
+    if (query.levels?.length && !query.levels.includes(entry.level)) return false;
+    return !query.beforeId || entry.id < query.beforeId;
   });
   const limit = query.limit ?? 400;
   const slice = matched.slice(-limit);
@@ -1169,8 +1176,6 @@ export const queryAppLogs = (query: AppLogQuery): Promise<AppLogPage> => {
     hiddenNoise,
     counts,
     instances: [...instances.entries()].map(([id, name]) => ({ id, name })),
-    oldestAt: slice[0]?.at ?? null,
-    oldestId: slice[0]?.id ?? null,
   });
 };
 

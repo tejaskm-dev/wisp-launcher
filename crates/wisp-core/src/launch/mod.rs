@@ -1518,6 +1518,7 @@ mod tests {
             quick_play: None,
             on_connect: ConnectHook::default(),
             on_line: LineHook::default(),
+            on_stream_line: StreamLineHook::default(),
         };
         let (_keep_running, stop) = oneshot::channel();
         let exit = run(prepared, &|_| {}, stop, || 0).await.unwrap();

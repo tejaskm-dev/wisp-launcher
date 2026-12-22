@@ -812,5 +812,10 @@ export const recordUiLog = (entries: UiLogInput[]) =>
 export function onAppLog(handler: (entries: AppLogEntry[]) => void): () => void {
   if (!isDesktop) return () => {};
   const stop = listen<AppLogEntry[]>("app-log", (event) => handler(event.payload));
-  return () => void stop.then((unlisten) => unlisten());
+  // Entries are only sent while someone's looking.
+  void invoke("watch_app_logs", { on: true });
+  return () => {
+    void invoke("watch_app_logs", { on: false });
+    void stop.then((unlisten) => unlisten());
+  };
 }

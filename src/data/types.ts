@@ -1898,7 +1898,7 @@ export interface AppLogQuery {
   instanceId?: string | null;
   hideNoise: boolean;
   search?: string | null;
-  beforeAt?: number | null;
+  /** Only entries recorded before this one: ids go up in the order entries are recorded. */
   beforeId?: string | null;
   limit?: number;
 }
@@ -1909,8 +1909,6 @@ export interface AppLogPage {
   hiddenNoise: number;
   counts: AppLogLevelCounts;
   instances: AppLogInstanceRef[];
-  oldestAt: number | null;
-  oldestId: string | null;
 }
 
 export interface UiLogInput {

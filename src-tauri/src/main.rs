@@ -780,6 +780,7 @@ async fn play(
     // When the game window came up (0 until it does), for the journal.
     let started_at = AtomicI64::new(0);
     let download_logged = std::sync::atomic::AtomicBool::new(false);
+    let downloaded_logged = std::sync::atomic::AtomicBool::new(false);
     let report = |update: LaunchUpdate| {
         match &update {
             LaunchUpdate::Checking => {
@@ -788,7 +789,7 @@ async fn play(
             LaunchUpdate::Downloading { done_bytes, total_bytes, done_files, total_files } => {
                 if !download_logged.swap(true, Ordering::Relaxed) {
                     logs::info_instance(wisp_core::applog::Category::Launch, "launch", &id, Some(&instance_name), &format!("Downloading {total_files} game files ({total_bytes} bytes)"));
-                } else if done_files == total_files && *total_files > 0 {
+                } else if done_files == total_files && *total_files > 0 && !downloaded_logged.swap(true, Ordering::Relaxed) {
                     logs::info_instance(wisp_core::applog::Category::Launch, "launch", &id, Some(&instance_name), &format!("Downloaded {done_files}/{total_files} game files ({done_bytes} bytes)"));
                 }
             }
@@ -2254,6 +2255,7 @@ fn main() {
             self_update::install_update,
             tester_updates::get_tester_code,
             tester_updates::join_tester_builds,
+            logs::watch_app_logs,
             logs::get_app_log_days,
             logs::query_app_logs,
             logs::export_app_log,

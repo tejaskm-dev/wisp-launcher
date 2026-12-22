@@ -20,6 +20,8 @@ pub struct Tracker {
     window_logged: bool,
     pending_mods: Option<PendingMods>,
     in_crash_report: bool,
+    /// The last line was chat, so a line that starts without a time goes on with it.
+    in_chat: bool,
 }
 
 #[derive(Debug)]
@@ -48,6 +50,14 @@ impl Tracker {
             return out;
         }
 
+        // Chat is between the players: that something was said is noted, never what.
+        let chat = without_chat(&clean);
+        if chat.is_some() || (self.in_chat && parse_line(&clean).is_none()) {
+            self.in_chat = true;
+            return chat.map(|line| self.raw_entry(at, stream, LogLevel::Trace, Verbosity::Extreme, &line, None)).into_iter().collect();
+        }
+        self.in_chat = false;
+
         // Collect Fabric/Quilt indented mod list lines immediately after `Loading N mods:`.
         if let Some(pending) = self.pending_mods.as_mut() {
             if let Some(mod_line) = clean.strip_prefix("\t- ").or_else(|| clean.trim_start().strip_prefix("- "))
@@ -74,7 +84,10 @@ impl Tracker {
             || message.contains("#@!@# Game crashed!")
             || message.contains("#@?@# Game crashed!")
         {
-            self.in_crash_report = true;
+            // The report and the line about where it was saved are one crash.
+            if std::mem::replace(&mut self.in_crash_report, true) {
+                return vec![self.raw_entry(at, stream, LogLevel::Trace, Verbosity::Extreme, &clean, thread)];
+            }
             out.push(self.milestone(at, LogLevel::Fatal, Verbosity::Quiet, "Minecraft crashed", &clean, thread, raw_level));
             return out;
         }
@@ -208,7 +221,8 @@ impl Tracker {
             Some("WARN") => out.push(self.raw_entry(at, stream, LogLevel::Warn, Verbosity::Default, &clean, thread)),
             Some("DEBUG") => out.push(self.raw_entry(at, stream, LogLevel::Debug, Verbosity::Extreme, &clean, thread)),
             Some("TRACE") => out.push(self.raw_entry(at, stream, LogLevel::Trace, Verbosity::Extreme, &clean, thread)),
-            _ if stream == "stderr" && !self.in_crash_report => {
+            // Where an error came from goes on for dozens of lines: those are for Extreme.
+            _ if stream == "stderr" && !self.in_crash_report && !is_trace_line(&clean) => {
                 out.push(self.raw_entry(at, stream, LogLevel::Warn, Verbosity::Detailed, &clean, thread));
             }
             _ => {
@@ -247,10 +261,13 @@ impl Tracker {
         thread: Option<&str>,
         raw_level: Option<&str>,
     ) -> LogEntry {
-        let category = if summary.contains("mod") || summary.contains("Mod ") || summary.starts_with("ModLauncher") {
-            Category::Mods
-        } else if summary.contains("world") || summary.contains("World") {
+        // By how it starts: worlds and servers can have any word in their names.
+        const WORLDS: [&str; 9] = ["Loading world", "Opening world", "Opening singleplayer", "World ", "Saving ", "Saved ", "Closing world", "Closing singleplayer", "Preparing start region"];
+        const ELSEWHERE: [&str; 6] = ["Connecting to", "Disconnected", "Failed to connect", "Lost connection", "Minecraft ", "Reloading "];
+        let category = if WORLDS.iter().any(|start| summary.starts_with(start)) {
             Category::Worlds
+        } else if !ELSEWHERE.iter().any(|start| summary.starts_with(start)) && summary.to_lowercase().contains("mod") {
+            Category::Mods
         } else {
             Category::Minecraft
         };
@@ -285,6 +302,26 @@ impl Tracker {
             .detail(line)
             .data(serde_json::Value::Object(data))
     }
+}
+
+/// A chat line without what was said, or None when it isn't chat: what the game's chat shows
+/// (`[CHAT] ...`), and what a singleplayer or LAN world hears (`<Name> ...`).
+fn without_chat(line: &str) -> Option<String> {
+    if let Some((before, _)) = line.split_once("[CHAT]") {
+        return Some(format!("{before}[CHAT] (chat isn't kept)"));
+    }
+    let message = parse_line(line)?.message;
+    let said = message.strip_prefix("[Not Secure] ").unwrap_or(message);
+    if said.strip_prefix('<')?.split_once("> ")?.0.chars().count() > 64 {
+        return None;
+    }
+    Some(format!("{}(chat isn't kept)", &line[..line.len() - said.len()]))
+}
+
+/// A line of a stack trace.
+fn is_trace_line(line: &str) -> bool {
+    let line = line.trim_start();
+    line.starts_with("at ") || line.starts_with("Caused by:") || line.starts_with("Suppressed:") || (line.starts_with("... ") && line.ends_with(" more"))
 }
 
 struct ParsedLine<'a> {
@@ -453,5 +490,40 @@ mod tests {
         let d = tracker.feed(2, "stdout", "[12:10:00] [Render thread/WARN]: Failed to connect to the server: Timed out");
         assert_eq!(d[0].level, LogLevel::Warn);
         assert!(d[0].summary.contains("play.example.net"));
+    }
+
+    #[test]
+    fn never_keeps_what_players_say() {
+        let mut tracker = Tracker::new("i1", "Fabric", None);
+        let lines = [
+            "[12:00:01] [Render thread/INFO]: [System] [CHAT] Alex joined, secret one",
+            "a second line of secret two",
+            "[12:00:02] [Render thread/INFO]: [CHAT] <Alex> java.lang.OutOfMemoryError secret three",
+            "[12:00:03] [Server thread/INFO]: [Not Secure] <Alex> secret four",
+            "[12:00:04] [Server thread/INFO]: <Alex> secret five",
+        ];
+        for line in lines {
+            for entry in tracker.feed(1, "stdout", line) {
+                assert_eq!(entry.level, LogLevel::Trace);
+                assert!(!serde_json::to_string(&entry).unwrap().contains("secret"), "{entry:?}");
+            }
+        }
+        // And the line after chat is itself again.
+        assert_eq!(tracker.feed(2, "stdout", "[12:00:05] [Render thread/INFO]: Stopping!")[0].summary, "Minecraft is closing");
+    }
+
+    #[test]
+    fn a_crash_is_one_problem_and_names_dont_pick_the_category() {
+        let mut tracker = Tracker::new("i1", "Fabric", None);
+        let world = tracker.feed(1, "stdout", "[12:00:01] [Server thread/INFO]: Preparing level \"My modded world\"");
+        assert_eq!(world[0].category, Category::Worlds);
+        let server = tracker.feed(1, "stdout", "[12:00:01] [Render thread/INFO]: Connecting to modded.example.net, 25565");
+        assert_eq!(server[0].category, Category::Minecraft);
+        let lines = ["java.lang.IllegalStateException: no", "\tat net.minecraft.Thing.run(Thing.java:1)", "\t... 12 more"];
+        let warnings = lines.iter().flat_map(|line| tracker.feed(2, "stderr", line)).filter(|entry| entry.level == LogLevel::Warn).count();
+        assert_eq!(warnings, 1);
+        let crash = ["---- Minecraft Crash Report ----", "#@!@# Game crashed! Crash report saved to: #@!@# x.txt"];
+        let fatal = crash.iter().flat_map(|line| tracker.feed(3, "stdout", line)).filter(|entry| entry.level == LogLevel::Fatal).count();
+        assert_eq!(fatal, 1);
     }
 }

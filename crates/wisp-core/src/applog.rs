@@ -210,7 +210,8 @@ impl LogEntry {
     pub fn detail(mut self, detail: impl Into<String>) -> Self {
         let text = detail.into();
         let trimmed = text.trim_end();
-        if !trimmed.is_empty() {
+        // What the summary already says in full isn't kept twice.
+        if !trimmed.is_empty() && trimmed.trim() != self.summary {
             self.detail = Some(truncate_utf8(trimmed, MAX_DETAIL_BYTES));
         }
         self
@@ -333,8 +334,7 @@ pub struct LogQuery {
     pub instance_id: Option<String>,
     pub hide_noise: bool,
     pub search: Option<String>,
-    /// Return entries strictly older than this `(at, id)` pair.
-    pub before_at: Option<i64>,
+    /// Only entries recorded before this one (ids go up in the order entries are recorded).
     pub before_id: Option<String>,
     pub limit: Option<usize>,
 }
@@ -348,6 +348,11 @@ impl LogQuery {
             .map(str::to_lowercase)
     }
 
+    fn matches_level(&self, entry: &LogEntry) -> bool {
+        self.levels.is_empty() || self.levels.contains(&entry.level)
+    }
+
+    /// Everything but the level and the noise, which are counted before they're left out.
     fn matches_scope(&self, entry: &LogEntry, needle: Option<&str>) -> bool {
         if self.start_ms.is_some_and(|start| entry.at < start) {
             return false;
@@ -356,9 +361,6 @@ impl LogQuery {
             return false;
         }
         if entry.tier > self.verbosity {
-            return false;
-        }
-        if !self.levels.is_empty() && !self.levels.contains(&entry.level) {
             return false;
         }
         if !self.categories.is_empty() && !self.categories.contains(&entry.category) {
@@ -386,7 +388,7 @@ impl LogQuery {
     /// True if an entry matches every filter including `hide_noise`.
     pub fn matches(&self, entry: &LogEntry) -> bool {
         let needle = self.needle();
-        (!self.hide_noise || !entry.noise) && self.matches_scope(entry, needle.as_deref())
+        (!self.hide_noise || !entry.noise) && self.matches_level(entry) && self.matches_scope(entry, needle.as_deref())
     }
 }
 
@@ -399,13 +401,13 @@ pub struct LogPage {
     pub hidden_noise: usize,
     pub counts: LevelCounts,
     pub instances: Vec<InstanceRef>,
-    pub oldest_at: Option<i64>,
-    pub oldest_id: Option<String>,
 }
 
 /// Always-on secret scrubber applied before any entry hits disk.
 pub struct Redactor {
     secrets: RwLock<Vec<String>>,
+    /// The player's home folder, which has their name in it.
+    home: RwLock<Option<Regex>>,
     patterns: Vec<(Regex, &'static str)>,
 }
 
@@ -420,13 +422,29 @@ impl Redactor {
         let patterns = vec![
             (Regex::new(r"(?i)(--accessToken[=\s]+)[^\s]+").expect("regex"), "$1[redacted]"),
             (Regex::new(r"(?i)(--authAccessToken[=\s]+)[^\s]+").expect("regex"), "$1[redacted]"),
+            // Who the player is to Microsoft and Xbox.
+            (Regex::new(r"(?i)(--(?:clientId|xuid)[=\s]+)[^\s]+").expect("regex"), "$1[redacted]"),
+            // Signed tokens, wherever they turn up.
+            (Regex::new(r"\beyJ[\w-]{10,}\.[\w-]+\.[\w-]*").expect("regex"), "[redacted]"),
             (Regex::new(r"(?i)\btoken:[^\s,'\x22}\]]+").expect("regex"), "token:[redacted]"),
             (Regex::new(r"(?i)(authorization[:=]\s*(?:bearer\s+)?)[^\s,\x22';}]+").expect("regex"), "$1[redacted]"),
             (Regex::new(r"(?i)(x-api-key[:=]\s*)[^\s,\x22';}]+").expect("regex"), "$1[redacted]"),
             (Regex::new(r"\bWISP-[A-Z0-9]{4}(?:-[A-Z0-9]{4}){2,}\b").expect("regex"), "WISP-[redacted]"),
             (Regex::new(r"\bnsec1[0-9a-z]{20,}\b").expect("regex"), "nsec1[redacted]"),
         ];
-        Self { secrets: RwLock::new(Vec::new()), patterns }
+        Self { secrets: RwLock::new(Vec::new()), home: RwLock::new(None), patterns }
+    }
+
+    /// Writes the home folder as `~` from now on, so a log sent to someone doesn't name its owner.
+    pub fn set_home(&self, home: &Path) {
+        let home = home.to_string_lossy();
+        let home = home.trim_end_matches(['/', '\\']);
+        if home.len() > 3
+            && let Ok(regex) = Regex::new(&format!(r#"(?i){}([/\\\s"':;,)\]]|$)"#, regex::escape(home)))
+            && let Ok(mut guard) = self.home.write()
+        {
+            *guard = Some(regex);
+        }
     }
 
     /// Replaces the list of exact secret strings (API keys, seeds, tokens). Strings shorter than
@@ -452,6 +470,12 @@ impl Redactor {
                     out = out.replace(secret.as_str(), "[redacted]");
                 }
             }
+        }
+        if let Ok(home) = self.home.read()
+            && let Some(regex) = home.as_ref()
+            && regex.is_match(&out)
+        {
+            out = regex.replace_all(&out, "~$1").into_owned();
         }
         for (regex, replacement) in &self.patterns {
             if regex.is_match(&out) {
@@ -489,6 +513,18 @@ struct WriterState {
     bytes: u64,
     writes_since_prune: u64,
     retention: RetentionConfig,
+    /// The segment being written, kept open: a game prints thousands of lines.
+    file: Option<File>,
+    /// When the last id was given out, and how many that millisecond had.
+    last_id: (i64, u32),
+}
+
+impl WriterState {
+    /// Ids go up in the order entries are written, so a page can carry on from one exactly.
+    fn next_id(&mut self, now: i64) -> String {
+        self.last_id = if now > self.last_id.0 { (now, 0) } else { (self.last_id.0, self.last_id.1 + 1) };
+        format!("{:011x}{:08x}", self.last_id.0.max(0), self.last_id.1)
+    }
 }
 
 #[derive(Default)]
@@ -543,31 +579,39 @@ impl AppLog {
     /// Redacts and appends one entry to the UTC day segment for `entry.at`. Returns the redacted
     /// entry so live UI subscribers never see unredacted text.
     pub fn record(&self, entry: LogEntry) -> std::io::Result<LogEntry> {
-        let entry = entry.redacted(&self.redactor);
-        let mut line = serde_json::to_string(&entry).map_err(std::io::Error::other)?;
-        line.push('\n');
-        let line_bytes = line.len() as u64;
+        let mut entry = entry.redacted(&self.redactor);
         let date = date_from_ms(entry.at);
 
         let mut should_prune = false;
         {
             let mut state = self.writer.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            fs::create_dir_all(&self.dir)?;
+            entry.id = state.next_id(now_ms());
+            let mut line = serde_json::to_string(&entry).map_err(std::io::Error::other)?;
+            line.push('\n');
+            let line_bytes = line.len() as u64;
             let max_part = state.retention.max_part_bytes;
             if state.date != date {
                 let (part, bytes) = latest_segment(&self.dir, &date);
                 state.date = date.clone();
+                state.file = None;
                 state.part = part;
                 state.bytes = bytes;
             }
             if state.bytes > 0 && state.bytes + line_bytes > max_part {
                 state.part += 1;
+                state.file = None;
                 state.bytes = 0;
                 should_prune = true;
             }
-            let path = self.dir.join(segment_name(&state.date, state.part));
-            let mut file = OpenOptions::new().create(true).append(true).open(&path)?;
-            file.write_all(line.as_bytes())?;
+            if state.file.is_none() {
+                fs::create_dir_all(&self.dir)?;
+                state.file = Some(OpenOptions::new().create(true).append(true).open(self.dir.join(segment_name(&state.date, state.part)))?);
+            }
+            let written = state.file.as_mut().map_or(Ok(()), |file| file.write_all(line.as_bytes()));
+            if written.is_err() {
+                state.file = None;
+            }
+            written?;
             state.bytes += line_bytes;
             state.writes_since_prune += 1;
             if state.writes_since_prune >= PRUNE_EVERY_WRITES {
@@ -583,7 +627,12 @@ impl AppLog {
 
     /// Enforces retention days, per-day cap, and total disk cap.
     pub fn prune_now(&self, now_ms: i64) -> std::io::Result<()> {
-        let retention = self.writer.lock().unwrap_or_else(|p| p.into_inner()).retention;
+        let retention = {
+            let mut state = self.writer.lock().unwrap_or_else(|p| p.into_inner());
+            // Opened again at the next entry, in case its file is one of those that go.
+            state.file = None;
+            state.retention
+        };
         let mut segments = list_segments(&self.dir);
         if segments.is_empty() {
             return Ok(());
@@ -709,11 +758,6 @@ impl AppLog {
         let limit = query.limit.unwrap_or(DEFAULT_QUERY_LIMIT).clamp(1, MAX_QUERY_LIMIT);
         let needle = query.needle();
         let segments = self.segments_for_range(query.start_ms, query.end_ms);
-        let cursor = match (query.before_at, query.before_id.as_deref()) {
-            (Some(at), Some(id)) => Some((at, id)),
-            _ => None,
-        };
-
         let mut collected: Vec<LogEntry> = Vec::with_capacity(limit.min(512));
         let mut has_more = false;
         let mut hidden_noise = 0usize;
@@ -749,11 +793,8 @@ impl AppLog {
                     continue;
                 }
                 counts.add(entry.level);
-                if let Some((before_at, before_id)) = cursor {
-                    let order = entry.at.cmp(&before_at).then_with(|| entry.id.as_str().cmp(before_id));
-                    if order != std::cmp::Ordering::Less {
-                        continue;
-                    }
+                if !query.matches_level(&entry) || query.before_id.as_ref().is_some_and(|before| entry.id >= *before) {
+                    continue;
                 }
                 if collected.len() < limit {
                     collected.push(entry);
@@ -763,10 +804,8 @@ impl AppLog {
             }
         }
         collected.reverse();
-        let oldest_at = collected.first().map(|entry| entry.at);
-        let oldest_id = collected.first().map(|entry| entry.id.clone());
         let instances = instances.into_iter().map(|(id, name)| InstanceRef { id, name }).collect();
-        LogPage { entries: collected, has_more, hidden_noise, counts, instances, oldest_at, oldest_id }
+        LogPage { entries: collected, has_more, hidden_noise, counts, instances }
     }
 
     /// Reads all entries matching `query` (chronological, oldest→newest) for exporting.
@@ -784,7 +823,7 @@ impl AppLog {
                 let Ok(entry) = serde_json::from_str::<LogEntry>(&line) else {
                     continue;
                 };
-                if (!query.hide_noise || !entry.noise) && query.matches_scope(&entry, needle.as_deref()) {
+                if (!query.hide_noise || !entry.noise) && query.matches_level(&entry) && query.matches_scope(&entry, needle.as_deref()) {
                     out.push(entry);
                 }
             }
@@ -844,6 +883,7 @@ impl AppLog {
     /// Deletes all logs, or only entries falling inside `[start_ms, end_ms)`.
     pub fn clear(&self, start_ms: Option<i64>, end_ms: Option<i64>) -> std::io::Result<u64> {
         let mut state = self.writer.lock().unwrap_or_else(|p| p.into_inner());
+        state.file = None;
         let mut freed = 0u64;
         if start_ms.is_none() && end_ms.is_none() {
             for seg in list_segments(&self.dir) {
@@ -1148,5 +1188,58 @@ mod tests {
         assert_eq!(parse_segment_name("2026-12-22.012.jsonl"), Some(("2026-12-22".into(), 12)));
         assert_eq!(parse_segment_name("connections.log"), None);
         assert_eq!(parse_segment_name("../2026-12-22.000.jsonl"), None);
+    }
+
+    #[test]
+    fn earlier_pages_carry_on_exactly_even_when_lines_share_a_moment() {
+        let dir = temp_dir("pages");
+        let log = AppLog::new(&dir, RetentionConfig::default());
+        let at = now_ms();
+        for n in 0..250 {
+            // A burst in one millisecond, with now and then one noted late, as the window's are.
+            let at = if n % 7 == 0 { at - 400 } else { at };
+            log.record(LogEntry::new(at, LogLevel::Info, Category::Minecraft, "test", &format!("line {n}"))).unwrap();
+        }
+        let mut query = LogQuery { limit: Some(40), ..Default::default() };
+        let mut seen = Vec::new();
+        loop {
+            let page = log.query(&query);
+            query.before_id = page.entries.first().map(|entry| entry.id.clone());
+            seen.splice(0..0, page.entries.into_iter().map(|entry| entry.summary));
+            if !page.has_more {
+                break;
+            }
+        }
+        assert_eq!(seen, (0..250).map(|n| format!("line {n}")).collect::<Vec<_>>());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn counts_every_level_whichever_are_shown() {
+        let dir = temp_dir("levels");
+        let log = AppLog::new(&dir, RetentionConfig::default());
+        for level in [LogLevel::Info, LogLevel::Info, LogLevel::Warn, LogLevel::Error] {
+            log.record(LogEntry::new(now_ms(), level, Category::System, "test", "something")).unwrap();
+        }
+        let page = log.query(&LogQuery { levels: vec![LogLevel::Error], ..Default::default() });
+        assert_eq!((page.entries.len(), page.counts.info, page.counts.warn, page.counts.error), (1, 2, 1, 1));
+        assert_eq!(log.export_entries(&LogQuery { levels: vec![LogLevel::Error], ..Default::default() }).len(), 1);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn keeps_writing_after_clearing_and_leaves_out_who_the_player_is() {
+        let dir = temp_dir("clear");
+        let log = AppLog::new(&dir, RetentionConfig::default());
+        log.redactor().set_home(Path::new("/Users/someone"));
+        let note = |text: &str| log.record(LogEntry::new(now_ms(), LogLevel::Info, Category::System, "test", text)).unwrap().summary;
+        assert_eq!(note("Java: /Users/someone/Library/java, not /Users/someone2/x"), "Java: ~/Library/java, not /Users/someone2/x");
+        assert_eq!(note("--clientId abc --xuid 2535 --width 854"), "--clientId [redacted] --xuid [redacted] --width 854");
+        assert_eq!(note("got eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln back"), "got [redacted] back");
+        log.clear(None, None).unwrap();
+        note("after");
+        let page = log.query(&LogQuery::default());
+        assert_eq!(page.entries.iter().map(|entry| entry.summary.as_str()).collect::<Vec<_>>(), ["after"]);
+        let _ = fs::remove_dir_all(dir);
     }
 }

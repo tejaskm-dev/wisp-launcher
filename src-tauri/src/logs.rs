@@ -2,14 +2,15 @@
 //! startup, settings, instances, mods, worlds, Minecraft stdout/stderr, sync, hosting, friends,
 //! updates, panics, and frontend UI events all land in `<data>/logs/app/`.
 //!
-//! Live entries go to the webview on `app-log` in small batches (every ~150 ms) so even Extreme
-//! Minecraft output never clogs the IPC bridge.
+//! Live entries go to the webview on `app-log` in small batches (every ~250 ms), and only while
+//! the Logs page is open: a game's output never wakes a window nobody reads it in.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as SyncMutex, OnceLock};
 use std::time::Duration;
 
 use serde::Deserialize;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 use wisp_core::applog::minecraft::Tracker as McTracker;
@@ -23,7 +24,7 @@ use crate::{Paths, now_ms};
 /// Sent with a batch (`Vec<LogEntry>`) of newly recorded entries for live log views.
 pub const APP_LOG_EVENT: &str = "app-log";
 
-const FLUSH_INTERVAL: Duration = Duration::from_millis(150);
+const FLUSH_INTERVAL: Duration = Duration::from_millis(250);
 const MAX_PENDING_EMIT: usize = 400;
 const MAX_UI_BATCH: usize = 200;
 
@@ -34,6 +35,11 @@ struct Logger {
     pending_emit: Arc<SyncMutex<Vec<LogEntry>>>,
 }
 
+/// Whether the Logs page is open and following along.
+static WATCHED: AtomicBool = AtomicBool::new(false);
+/// Wakes the sender when it opens. Until then it sleeps.
+static OPENED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
 /// Initializes the global logger and starts its batched live-event emitter. Safe to call once;
 /// later calls are ignored.
 pub fn init(app: &AppHandle, data_dir: &std::path::Path, prefs: &LogPrefs, secrets: Vec<String>) {
@@ -42,14 +48,29 @@ pub fn init(app: &AppHandle, data_dir: &std::path::Path, prefs: &LogPrefs, secre
         RetentionConfig::from_prefs(prefs.retention_days, prefs.max_total_mb),
     ));
     store.set_secrets(secrets);
+    if let Ok(home) = app.path().home_dir() {
+        store.redactor().set_home(&home);
+    }
     let pending_emit = Arc::new(SyncMutex::new(Vec::new()));
     let _ = GLOBAL.set(Logger { store, pending_emit: pending_emit.clone() });
 
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let mut tick = tokio::time::interval(FLUSH_INTERVAL);
+        // After a sleep it carries on from now, rather than catching up on every tick it missed.
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tick.tick().await;
+            if !WATCHED.load(Ordering::Relaxed) {
+                OPENED.notified().await;
+                continue;
+            }
+            // The window closed with the page open, as it can for a game.
+            if app.get_webview_window(crate::away::MAIN).is_none() {
+                WATCHED.store(false, Ordering::Relaxed);
+                pending_emit.lock().unwrap_or_else(|p| p.into_inner()).clear();
+                continue;
+            }
             let batch = {
                 let mut queue = pending_emit.lock().unwrap_or_else(|p| p.into_inner());
                 if queue.is_empty() {
@@ -84,6 +105,9 @@ pub fn record(entry: LogEntry) {
     let Ok(redacted) = logger.store.record(entry) else {
         return;
     };
+    if !WATCHED.load(Ordering::Relaxed) {
+        return;
+    }
     if let Ok(mut queue) = logger.pending_emit.lock() {
         if queue.len() >= MAX_PENDING_EMIT {
             let drop_count = queue.len() + 1 - MAX_PENDING_EMIT;
@@ -104,10 +128,6 @@ pub fn info(category: Category, source: &str, summary: &str) {
 
 pub fn warn(category: Category, source: &str, summary: &str) {
     note(LogLevel::Warn, category, source, summary);
-}
-
-pub fn error(category: Category, source: &str, summary: &str) {
-    note(LogLevel::Error, category, source, summary);
 }
 
 pub fn detail(category: Category, source: &str, summary: &str) {
@@ -247,6 +267,18 @@ fn store() -> Result<Arc<AppLog>, String> {
 }
 
 // ── Tauri commands ──
+
+/// The Logs page opened or closed (or paused): live entries are sent only in between.
+#[tauri::command]
+pub fn watch_app_logs(on: bool) {
+    WATCHED.store(on, Ordering::Relaxed);
+    if on {
+        OPENED.notify_one();
+    }
+    if let Some(logger) = GLOBAL.get() {
+        logger.pending_emit.lock().unwrap_or_else(|p| p.into_inner()).clear();
+    }
+}
 
 #[tauri::command]
 pub async fn get_app_log_days(utc_offset_minutes: i32) -> Result<Vec<LogDay>, String> {
