@@ -106,7 +106,7 @@ export function UpdatePanel() {
           <div className="flex w-full flex-col gap-2">
             <ProgressBar pixel value={update.phase === "restarting" ? 1 : progress} label={`Updating to ${testerBuild ? next : `Wisp ${next}`}`} />
             <p className="text-xs text-mute">
-              {update.phase === "restarting" ? "Installed. Restarting…" : update.total ? `${formatBytes(update.done)} of ${formatBytes(update.total)}` : `${formatBytes(update.done)} so far`}
+              {update.phase === "restarting" ? "Installed. Restarting…" : update.connecting ? (update.done > 0 ? `${formatBytes(update.done)} in. Switching to a faster connection…` : "Connecting…") : update.total ? `${formatBytes(update.done)} of ${formatBytes(update.total)}` : `${formatBytes(update.done)} so far`}
             </p>
           </div>
         ) : (
