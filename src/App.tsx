@@ -52,6 +52,7 @@ import {
 import { DEFAULT_SETTINGS, EMPTY_HOME } from "./data/defaults";
 import type { HomeSnapshot, InstallEvent, LaunchUpdate, PageId, Settings, StartPage, SyncItem, SyncResolution } from "./data/types";
 import { useIdleWhenUnfocused, useLatest, useNow } from "./lib/hooks";
+import { logUiAction } from "./lib/appLog";
 import { loadSkinsPage, sidebarPageCode } from "./lib/preload";
 import { HomePage } from "./pages/HomePage";
 import { ModernHomePage } from "./pages/ModernHomePage";
@@ -243,7 +244,11 @@ export default function App() {
   const [arrival, setArrival] = useState<PageArrival>("enter");
   const navigate = useCallback(
     (next: PageId) => {
-      const tab = isTabSwitch(pageNow.current, next);
+      const from = pageNow.current;
+      const tab = isTabSwitch(from, next);
+      if (from !== next) {
+        logUiAction("ui::nav", `Opened ${next}`, { category: "ui", tier: "detailed" });
+      }
       setArrival(tab ? "tab" : "enter");
       if (tab) startTransition(() => setPage(next));
       else setPage(next);
@@ -657,6 +662,9 @@ export default function App() {
 
   const play = useCallback(
     (instanceId: string, world: string | null = null, server: string | null = null) => {
+      const name = homeNow.current?.instances.find((item) => item.id === instanceId)?.name;
+      const target = world ? ` (world "${world}")` : server ? ` (server ${server})` : "";
+      logUiAction("ui::play", `Clicked Play for "${name ?? instanceId}"${target}`, { instanceId, instanceName: name });
       if (!homeNow.current?.account) {
         playAfterAccount.current = { instanceId, world, server };
         addAccount();
@@ -669,6 +677,8 @@ export default function App() {
 
   const stop = useCallback(
     (instanceId: string) => {
+      const name = homeNow.current?.instances.find((item) => item.id === instanceId)?.name;
+      logUiAction("ui::stop", `Clicked Stop for "${name ?? instanceId}"`, { instanceId, instanceName: name });
       // Still syncing (waiting for files): nothing has started yet, so cancelling is just letting go.
       if (launchesNow.current[instanceId]?.phase === "syncing") {
         setLaunches((current) => without(current, instanceId));
@@ -676,7 +686,7 @@ export default function App() {
       }
       stopInstance(instanceId).catch((failure: unknown) => notify({ tone: "info", title: "Couldn't stop the game", body: message(failure) }));
     },
-    [notify, launchesNow],
+    [notify, launchesNow, homeNow],
   );
 
   const dismissLaunch = useCallback((instanceId: string) => setLaunches((current) => without(current, instanceId)), []);

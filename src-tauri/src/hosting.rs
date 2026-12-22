@@ -539,6 +539,17 @@ pub async fn set_server_content_enabled(id: String, file: String, enabled: bool,
     let server = store.get(&id).ok_or(GONE)?;
     let dir = store.dir_of(&id).ok_or(GONE)?;
     content::set_enabled(&server, &dir, &file, enabled).map_err(|error| error.to_string())?;
+    let action = if enabled { "Enabled" } else { "Disabled" };
+    crate::logs::record(
+        wisp_core::applog::LogEntry::new(
+            now_ms(),
+            wisp_core::applog::LogLevel::Info,
+            wisp_core::applog::Category::Mods,
+            "hosting::content",
+            &format!("{action} server mod/plugin {file} on \"{}\"", server.name),
+        )
+        .server(Some(&id)),
+    );
     emit(&app, &id, Change::Changed);
     Ok(content_view(&app, &server))
 }
@@ -551,6 +562,16 @@ pub async fn remove_server_content(id: String, file: String, app: AppHandle) -> 
     let path = content::path_of(&server, &dir, &file).ok_or("That's not there anymore.")?;
     blocking(move || crate::library::move_to_trash(&path)).await?;
     content::forget(&dir, &file);
+    crate::logs::record(
+        wisp_core::applog::LogEntry::new(
+            now_ms(),
+            wisp_core::applog::LogLevel::Info,
+            wisp_core::applog::Category::Mods,
+            "hosting::content",
+            &format!("Removed server mod/plugin {file} from \"{}\"", server.name),
+        )
+        .server(Some(&id)),
+    );
     emit(&app, &id, Change::Changed);
     Ok(content_view(&app, &server))
 }

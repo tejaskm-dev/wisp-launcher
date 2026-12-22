@@ -253,6 +253,8 @@ pub struct Prepared {
     on_connect: ConnectHook,
     /// Told every line the game prints.
     on_line: LineHook,
+    /// Told every line the game prints, tagged with `"stdout"` or `"stderr"`.
+    on_stream_line: StreamLineHook,
 }
 
 /// Called with a server's address (`host` or `host:port`) as the game connects to it, from its
@@ -281,10 +283,38 @@ impl std::fmt::Debug for LineHook {
     }
 }
 
+/// Called with each line the game prints and its stream (`"stdout"` or `"stderr"`).
+pub type OnStreamLine = Arc<dyn Fn(&str, &str) + Send + Sync>;
+
+#[derive(Clone, Default)]
+struct StreamLineHook(Option<OnStreamLine>);
+
+impl std::fmt::Debug for StreamLineHook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.0.is_some() { "StreamLineHook(set)" } else { "StreamLineHook(none)" })
+    }
+}
+
 impl Prepared {
     /// Where the game will go as soon as it opens, if anywhere.
     pub fn quick_play(&self) -> Option<&QuickPlay> {
         self.quick_play.as_ref()
+    }
+
+    pub fn java(&self) -> &Path {
+        &self.java
+    }
+
+    pub fn main_class(&self) -> &str {
+        &self.main_class
+    }
+
+    pub fn jvm_args(&self) -> &[String] {
+        &self.jvm_args
+    }
+
+    pub fn game_args(&self) -> &[String] {
+        &self.game_args
     }
 
     /// Tells `hook` each time the game connects to a server.
@@ -295,6 +325,11 @@ impl Prepared {
     /// Tells `hook` each line the game prints.
     pub fn on_line(&mut self, hook: OnLine) {
         self.on_line = LineHook(Some(hook));
+    }
+
+    /// Tells `hook` each line the game prints, tagged with `"stdout"` or `"stderr"`.
+    pub fn on_stream_line(&mut self, hook: OnStreamLine) {
+        self.on_stream_line = StreamLineHook(Some(hook));
     }
 }
 
@@ -622,6 +657,7 @@ pub async fn prepare(
         quick_play,
         on_connect: ConnectHook::default(),
         on_line: LineHook::default(),
+        on_stream_line: StreamLineHook::default(),
     })
 }
 
@@ -1010,19 +1046,23 @@ pub async fn run(
     if let Some(stdout) = child.stdout.take() {
         readers.push(tokio::spawn(collect_lines(
             stdout,
+            "stdout",
             tail.clone(),
             window_tx.clone(),
             prepared.on_connect.0.clone(),
             prepared.on_line.0.clone(),
+            prepared.on_stream_line.0.clone(),
         )));
     }
     if let Some(stderr) = child.stderr.take() {
         readers.push(tokio::spawn(collect_lines(
             stderr,
+            "stderr",
             tail.clone(),
             window_tx.clone(),
             prepared.on_connect.0.clone(),
             prepared.on_line.0.clone(),
+            prepared.on_stream_line.0.clone(),
         )));
     }
     drop(window_tx);
@@ -1127,10 +1167,12 @@ fn stopped_cleanly<'a>(lines: impl DoubleEndedIterator<Item = &'a str>) -> Optio
 /// if nobody reads the pipe, the game blocks once it's full.
 async fn collect_lines(
     stream: impl AsyncRead + Unpin,
+    stream_name: &'static str,
     tail: Arc<Mutex<VecDeque<String>>>,
     window: Arc<Mutex<Option<oneshot::Sender<()>>>>,
     on_connect: Option<OnConnect>,
     on_line: Option<OnLine>,
+    on_stream_line: Option<OnStreamLine>,
 ) {
     let mut reader = BufReader::new(stream);
     let mut buffer = Vec::new();
@@ -1148,6 +1190,9 @@ async fn collect_lines(
         }
         if let Some(hook) = &on_line {
             hook(&line);
+        }
+        if let Some(hook) = &on_stream_line {
+            hook(stream_name, &line);
         }
         if WINDOW_UP_MARKERS.iter().any(|marker| line.contains(marker))
             && let Some(sender) = window.lock().ok().and_then(|mut slot| slot.take())

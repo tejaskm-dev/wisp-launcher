@@ -1,6 +1,7 @@
 //! Wisp's launcher logic. It has no UI code, so the Tauri app (and later a CLI) can share it.
 
 pub mod accounts;
+pub mod applog;
 pub mod codes;
 pub mod content;
 pub mod curseforge;

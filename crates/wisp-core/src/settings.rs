@@ -220,6 +220,32 @@ impl Default for JournalPrefs {
 
 pub const KEEP_RESTORE_POINTS_RANGE: (u32, u32) = (1, 100);
 
+/// How Wisp's unified log viewer displays and retains entries. Everything up to `extreme` is
+/// always recorded to disk (with secrets redacted) so verbosity can be raised retroactively.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LogPrefs {
+    /// Default verbosity tier shown in Settings → Logs.
+    pub verbosity: crate::applog::Verbosity,
+    /// Hide routine background polls and heartbeats by default.
+    pub hide_noise: bool,
+    /// How many days of daily logs to keep before auto-pruning.
+    pub retention_days: u32,
+    /// Total disk cap in megabytes before oldest log segments are pruned.
+    pub max_total_mb: u32,
+}
+
+impl Default for LogPrefs {
+    fn default() -> Self {
+        Self {
+            verbosity: crate::applog::Verbosity::Default,
+            hide_noise: true,
+            retention_days: crate::applog::DEFAULT_RETENTION_DAYS,
+            max_total_mb: crate::applog::DEFAULT_MAX_TOTAL_MB,
+        }
+    }
+}
+
 /// Wisp's own preferences, saved as JSON in the app's config folder.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -255,6 +281,7 @@ pub struct Settings {
     pub sync: SyncPrefs,
     pub journal: JournalPrefs,
     pub notifications: crate::notifications::NotificationPrefs,
+    pub logs: LogPrefs,
 }
 
 impl Default for Settings {
@@ -282,6 +309,7 @@ impl Default for Settings {
             sync: SyncPrefs::default(),
             journal: JournalPrefs::default(),
             notifications: crate::notifications::NotificationPrefs::default(),
+            logs: LogPrefs::default(),
         }
     }
 }
@@ -335,6 +363,14 @@ impl Settings {
             .journal
             .keep_restore_points
             .clamp(KEEP_RESTORE_POINTS_RANGE.0, KEEP_RESTORE_POINTS_RANGE.1);
+        self.logs.retention_days = self
+            .logs
+            .retention_days
+            .clamp(crate::applog::RETENTION_DAYS_RANGE.0, crate::applog::RETENTION_DAYS_RANGE.1);
+        self.logs.max_total_mb = self
+            .logs
+            .max_total_mb
+            .clamp(crate::applog::MAX_TOTAL_MB_RANGE.0, crate::applog::MAX_TOTAL_MB_RANGE.1);
         self.jvm_args = self.jvm_args.trim().to_string();
         self.curseforge_api_key = self.curseforge_api_key.trim().to_string();
         for hook in [

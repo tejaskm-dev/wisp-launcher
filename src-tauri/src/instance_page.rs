@@ -79,8 +79,17 @@ pub async fn get_instance_updates(id: String, paths: State<'_, Paths>, network: 
 #[tauri::command]
 pub async fn set_item_enabled(id: String, file: String, enabled: bool, paths: State<'_, Paths>, launches: State<'_, Launches>) -> Result<String, String> {
     not_running(&launches, &id)?;
-    let (_, dir) = instance_and_dir(&paths, &id)?;
-    blocking(move || inventory::set_enabled(&dir, &file, enabled).map_err(|error| error.to_string())).await
+    let (instance, dir) = instance_and_dir(&paths, &id)?;
+    let moved_to = blocking(move || inventory::set_enabled(&dir, &file, enabled).map_err(|error| error.to_string())).await?;
+    let action = if enabled { "Enabled" } else { "Disabled" };
+    crate::logs::info_instance(
+        wisp_core::applog::Category::Mods,
+        "instance_page::set_item_enabled",
+        &id,
+        Some(&instance.name),
+        &format!("{action} {moved_to}"),
+    );
+    Ok(moved_to)
 }
 
 /// Takes a mod or pack out of an instance (it can be put back).
@@ -105,8 +114,16 @@ pub async fn remove_item(id: String, file: String, name: String, app: AppHandle,
 #[tauri::command]
 pub async fn put_back_item(id: String, removed_id: String, paths: State<'_, Paths>, launches: State<'_, Launches>) -> Result<String, String> {
     not_running(&launches, &id)?;
-    let (_, dir) = instance_and_dir(&paths, &id)?;
-    blocking(move || inventory::put_back(&dir, &removed_id).map_err(|error| error.to_string())).await
+    let (instance, dir) = instance_and_dir(&paths, &id)?;
+    let restored = blocking(move || inventory::put_back(&dir, &removed_id).map_err(|error| error.to_string())).await?;
+    crate::logs::info_instance(
+        wisp_core::applog::Category::Mods,
+        "instance_page::put_back_item",
+        &id,
+        Some(&instance.name),
+        &format!("Put back {restored}"),
+    );
+    Ok(restored)
 }
 
 fn note_added(app: &AppHandle, id: &str, installed: &[InstalledContent], project_id: Option<&str>) {
@@ -225,7 +242,10 @@ pub async fn get_local_settings(id: String, paths: State<'_, Paths>) -> Result<L
 
 #[tauri::command]
 pub async fn set_local_settings(id: String, settings: LocalSettings, paths: State<'_, Paths>) -> Result<(), String> {
-    paths.instances().set_local_settings(&id, &settings).map_err(|error| error.to_string())
+    let name = paths.instances().get(&id).ok_or(GONE)?.name;
+    paths.instances().set_local_settings(&id, &settings).map_err(|error| error.to_string())?;
+    crate::logs::info_instance(wisp_core::applog::Category::Settings, "instance_page", &id, Some(&name), "Updated instance local settings");
+    Ok(())
 }
 
 /// What an instance's game gets for memory, and where that comes from.
@@ -266,13 +286,19 @@ pub async fn get_instance_memory(id: String, paths: State<'_, Paths>, settings: 
 #[tauri::command]
 pub async fn set_instance_memory(id: String, memory_mb: Option<u32>, paths: State<'_, Paths>) -> Result<Instance, String> {
     let memory_mb = memory_mb.map(|mb| mb.clamp(512, 65536));
-    paths.instances().update(&id, |instance| instance.memory_mb = memory_mb).map_err(|error| error.to_string())
+    let updated = paths.instances().update(&id, |instance| instance.memory_mb = memory_mb).map_err(|error| error.to_string())?;
+    let label = memory_mb.map_or_else(|| "automatic".into(), |mb| format!("{mb} MB"));
+    crate::logs::info_instance(wisp_core::applog::Category::Settings, "instance_page", &id, Some(&updated.name), &format!("Set instance memory to {label}"));
+    Ok(updated)
 }
 
 /// The Java an instance runs with, by major version (None: the one Minecraft asks for).
 #[tauri::command]
 pub async fn set_instance_java(id: String, java_major: Option<u32>, paths: State<'_, Paths>) -> Result<Instance, String> {
-    paths.instances().update(&id, |instance| instance.java_major = java_major).map_err(|error| error.to_string())
+    let updated = paths.instances().update(&id, |instance| instance.java_major = java_major).map_err(|error| error.to_string())?;
+    let label = java_major.map_or_else(|| "default".into(), |m| format!("Java {m}"));
+    crate::logs::info_instance(wisp_core::applog::Category::Settings, "instance_page", &id, Some(&updated.name), &format!("Set instance Java to {label}"));
+    Ok(updated)
 }
 
 /// What moving an instance to another Minecraft version or loader would do to its mods.
