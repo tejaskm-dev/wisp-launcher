@@ -39,6 +39,7 @@ impl StartPlan {
     /// player set it (Wisp takes players there and passes them on). Every loader passes the game's
     /// own `--port` through.
     pub fn listen_on(&mut self, port: u16) {
+        super::properties::Properties::behind(&self.dir, port);
         let at = self.args.iter().rposition(|arg| arg == "nogui").unwrap_or(self.args.len());
         self.args.splice(at..at, ["--port".to_string(), port.to_string()]);
     }
@@ -67,6 +68,9 @@ pub async fn prepare(
     let _files = crate::cleanup::hold_files().await;
     let runtime = launch::server_runtime(client, files, &server.game_version, server.loader, options.java_major, options.java_paths, options.concurrency, report).await?;
     std::fs::create_dir_all(dir)?;
+    if server.software.is_none() {
+        super::world::out_of_paper(&dir.join(super::world::WORLD))?;
+    }
     let start = match (server.software, server.loader) {
         (Some(software), _) => {
             let jar = software.jar(client, files, &server.game_version, &runtime.java, report).await?;

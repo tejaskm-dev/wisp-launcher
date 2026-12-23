@@ -135,6 +135,8 @@ fn world_open(dir: &Path) -> bool {
 }
 
 type Events = Arc<dyn Fn(ServerEvent) + Send + Sync>;
+/// Told each line the server prints; true when it was the answer to something of its own.
+pub type Ear = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
 pub struct ServerProcess {
     stdin: tokio::sync::Mutex<Option<tokio::process::ChildStdin>>,
@@ -153,6 +155,8 @@ pub struct ServerProcess {
     lines: mpsc::UnboundedSender<ConsoleLine>,
     events: Events,
     now: fn() -> i64,
+    /// Hears each line first, and keeps what it asked for itself out of the console.
+    ear: Mutex<Option<Ear>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -196,6 +200,7 @@ pub fn start(plan: &StartPlan, now: fn() -> i64, events: Events) -> std::io::Res
         lines: lines_tx,
         events: events.clone(),
         now,
+        ear: Mutex::new(None),
     });
     (events)(ServerEvent::State { state: RunState::Starting });
 
@@ -241,7 +246,8 @@ pub fn start(plan: &StartPlan, now: fn() -> i64, events: Events) -> std::io::Res
             let code = status.ok().and_then(|status| status.code());
             let asked = process.stop_asked.load(Ordering::SeqCst);
             let reason = *lock(&process.reason);
-            let crashed = !asked && (code != Some(0) || reason.is_some());
+            // One that gives up while it loads may still leave politely (Fabric does).
+            let crashed = !asked && (code != Some(0) || reason.is_some() || process.ready_at().is_none());
             *lock(&process.exit) = Some(Exit { code, crashed, reason });
             lock(&process.players).clear();
             *process.stdin.lock().await = None;
@@ -268,6 +274,10 @@ async fn read_output(stream: impl AsyncRead + Unpin, process: Arc<ServerProcess>
             continue;
         }
         *lock(&process.last_said) = Instant::now();
+        let ear = lock(&process.ear).clone();
+        if ear.is_some_and(|ear| ear(&text)) {
+            continue;
+        }
         process.heard(&text);
         process.log(ConsoleLine { at: (process.now)(), level: level_of(&text), text });
     }
@@ -398,6 +408,17 @@ impl ServerProcess {
         self.type_in(command).await?;
         self.log(ConsoleLine { at: (self.now)(), text: format!("> {command}"), level: "input" });
         Ok(())
+    }
+
+    /// Lets somebody hear the server's lines before the console does (none: nobody anymore).
+    pub fn listen(&self, ear: Option<Ear>) {
+        *lock(&self.ear) = ear;
+    }
+
+    /// Asks the server something of Wisp's own that the console shows nothing of: whoever
+    /// listens takes the answer.
+    pub async fn ask(&self, commands: &[&str]) -> std::io::Result<()> {
+        self.type_in(&commands.join("\n")).await
     }
 
     /// Types a command of Wisp's own, which the console shows as `note` rather than as typed.
@@ -614,6 +635,8 @@ time.sleep(60)"#;
         let quiet: Events = Arc::new(|_| {});
         let crashed = start(&run("echo boom; exit 1"), || 0, quiet.clone()).unwrap().wait().await;
         assert_eq!(crashed, Exit { code: Some(1), crashed: true, reason: None });
+        let gave_up = start(&run("echo \"can't proceed with server load\"; exit 0"), || 0, quiet.clone()).unwrap().wait().await;
+        assert_eq!(gave_up, Exit { code: Some(0), crashed: true, reason: None });
         let eula = start(&run("echo '[12:00:00] [ServerMain/INFO]: You need to agree to the EULA in order to run the server.'; exit 0"), || 0, quiet).unwrap().wait().await;
         assert_eq!(eula.reason, Some("eula"));
         assert!(eula.crashed);

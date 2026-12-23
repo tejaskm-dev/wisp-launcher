@@ -694,6 +694,21 @@ pub struct ServerRuntime {
     pub java_major: Option<u32>,
 }
 
+/// The game's own file for a version (its blocks and their textures are in it), downloaded from
+/// Mojang when this computer hasn't got it.
+pub async fn game_jar(client: &HttpClient, files: &GameFiles, game_version: &str) -> Result<PathBuf, LaunchError> {
+    let path = files.versions().join(game_version).join(format!("{game_version}.jar"));
+    if path.is_file() {
+        return Ok(path);
+    }
+    let _files = crate::cleanup::hold_files().await;
+    let vanilla = vanilla_version(client, files, game_version).await?;
+    let artifact = vanilla.downloads.as_ref().map(|downloads| downloads.client.clone()).ok_or_else(|| LaunchError::BadVersion(format!("Mojang has no game file for Minecraft {game_version}")))?;
+    let download = Download { url: artifact.url, path: path.clone(), sha1: artifact.sha1, size: artifact.size, executable: false };
+    download_with_progress(client, download::missing([download]), 1, &|_| {}).await?;
+    Ok(path)
+}
+
 /// Java and Mojang's server jar for a version, downloaded when missing, for hosting a server.
 /// A server has no natives, so on Apple Silicon it runs on Apple's own Java, except Forge before
 /// 1.17, which needs Java 8 (Intel only, so Rosetta).
@@ -742,7 +757,6 @@ pub async fn server_runtime(
             component = macos::apple_silicon_java(&component).to_string();
         }
     }
-    let platforms = java_platforms(needs_intel)?;
     let major = java::major_version(&component).or_else(|| vanilla.java_version.as_ref().map(|java| java.major_version));
     // The Java picked in Settings for this major version wins, as it does for the game.
     let custom = major
@@ -751,7 +765,8 @@ pub async fn server_runtime(
         .cloned();
     let (java, plan) = match custom {
         Some(java) => (java, None),
-        None => plan_java(client, files, &component, &platforms).await?,
+        // Only now: a phone has no Java of Mojang's, and always brings its own.
+        None => plan_java(client, files, &component, &java_platforms(needs_intel)?).await?,
     };
     let server_jar = files.versions().join(game_version).join(format!("{game_version}-server.jar"));
     let mut downloads = vec![Download {

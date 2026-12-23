@@ -1,6 +1,7 @@
 import {
   ArrowLeft,
   Cpu,
+  Eye,
   FolderOpen,
   Gamepad2,
   Globe2,
@@ -23,6 +24,7 @@ import {
 import { AnimatePresence, m } from "motion/react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AddressPanel } from "../components/hosting/AddressPanel";
+import { Spectate } from "../components/hosting/Spectate";
 import { ConnectionsTab } from "../components/hosting/ConnectionsTab";
 import { ServerContentTab } from "../components/hosting/ServerContentTab";
 import { ServerLookTab } from "../components/hosting/ServerLookTab";
@@ -103,6 +105,7 @@ export function HostedServerPage({ serverId, backTo, onBack }: { serverId: strin
   );
   const [tab, setTab] = useState<Tab>("home");
   const [busy, setBusy] = useState<string | null>(null);
+  const [spectating, setSpectating] = useState(false);
   // Files dropped anywhere on the page go into this server: plugins, mods, data packs, or a picture
   // for its icon.
   const [dropping, setDropping] = useState<"files" | "picture" | null>(null);
@@ -238,6 +241,7 @@ export function HostedServerPage({ serverId, backTo, onBack }: { serverId: strin
           {live && server.state === "running" && (
             <Action icon={<RotateCcw size={15} aria-hidden="true" />} label="Restart" disabled={busy !== null} onClick={() => void run("restart", async () => setServer(await restartHostedServer(server.id)), "Couldn't restart it")} />
           )}
+          {server.worldExists && <Action icon={<Eye size={15} aria-hidden="true" />} label="Spectate" onClick={() => setSpectating(true)} />}
           <Action icon={<FolderOpen size={15} aria-hidden="true" />} label="Open folder" onClick={() => void openServerFolder(server.id).catch((failure: unknown) => notify({ tone: "info", title: "Couldn't open the folder", body: message(failure) }))} />
             </div>
           </div>
@@ -311,6 +315,7 @@ export function HostedServerPage({ serverId, backTo, onBack }: { serverId: strin
           </m.div>
         </AnimatePresence>
       </m.div>
+      <AnimatePresence>{spectating && <Spectate server={server} onClose={() => setSpectating(false)} />}</AnimatePresence>
       {dropping && (
         <div className="pointer-events-none fixed inset-4 z-50 grid place-items-center rounded-[28px] border-2 border-dashed border-cream/40 bg-ink-900/80 text-center backdrop-blur-sm">
           <div>

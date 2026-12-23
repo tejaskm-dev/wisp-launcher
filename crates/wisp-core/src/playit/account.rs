@@ -113,6 +113,8 @@ pub fn agent_name(agent: &str) -> String {
         "Mac"
     } else if cfg!(windows) {
         "Windows"
+    } else if cfg!(target_os = "android") {
+        "phone"
     } else {
         "Linux"
     };

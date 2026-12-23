@@ -14,7 +14,7 @@ use wisp_core::companion::{Desk, LinkCode, Seat};
 
 use crate::hosting::{self, moderation, phones, roles, voice};
 use crate::social::{self, Social};
-use crate::{Paths, connections, fence, notifications, playit, server_chat};
+use crate::{Paths, connections, fence, notifications, playit, server_chat, spectate};
 
 /// Phones came, went, or linked.
 pub const COMPANION_EVENT: &str = "companion";
@@ -218,6 +218,11 @@ async fn answer(app: &AppHandle, method: &str, params: Value) -> Result<Value, S
         "set_fence" => run!(fence::set_fence, "whose", "id", "on"),
         "get_system_memory" => give(crate::get_system_memory().await),
         "get_versions" => give(crate::get_versions(app.state()).await),
+        // Watching a server's world.
+        "spectate_open" => run!(spectate::spectate_open, "id", "dimension"),
+        "spectate_chunks" => run!(spectate::chunks_for_phone, "id", "dimension", "chunks"),
+        "spectate_now" => run!(spectate::spectate_now, "id"),
+        "spectate_skin" => run!(spectate::spectate_skin, "name"),
         // Friends' servers we help run.
         "get_moderated_servers" => run!(moderation::get_moderated_servers),
         "moderate_server" => run!(moderation::moderate_server, "host", "serverId", "action"),

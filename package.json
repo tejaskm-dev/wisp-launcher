@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
+    "phone:spectate": "node scripts/phone-spectate.mjs",
     "tauri": "tauri",
     "tauri:tester": "tauri dev --features playit"
   },

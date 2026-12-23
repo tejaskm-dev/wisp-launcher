@@ -172,6 +172,12 @@ pub(crate) fn store(paths: &Paths) -> ServerStore {
     ServerStore::new(paths.data.join("servers"))
 }
 
+/// A server and its folder.
+pub(crate) fn record_of(app: &AppHandle, id: &str) -> Result<(HostedServer, PathBuf), String> {
+    let store = store(&app.state::<Paths>());
+    store.get(id).zip(store.dir_of(id)).ok_or_else(|| GONE.to_string())
+}
+
 /// Restore points of servers' worlds, kept apart from the instances' ones.
 fn restore_points(paths: &Paths) -> Snapshots {
     Snapshots::new(paths.data.join("servers").join(".restore-points"))
@@ -2287,7 +2293,7 @@ async fn fix_after_crash(app: &AppHandle, id: &str, running: &ServerProcess) -> 
     AfterCrash::Explained(problems.iter().map(|problem| problem.describe(loader)).collect::<Vec<_>>().join(" "))
 }
 
-fn process_of(app: &AppHandle, id: &str) -> Option<Arc<ServerProcess>> {
+pub(crate) fn process_of(app: &AppHandle, id: &str) -> Option<Arc<ServerProcess>> {
     lock(&app.state::<Hosting>().live).get(id).and_then(|live| live.process.clone())
 }
 

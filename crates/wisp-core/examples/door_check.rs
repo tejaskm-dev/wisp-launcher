@@ -2,9 +2,9 @@
 //! address (does the answer carry Wisp's mark?) and knocks on its door (does the host's Wisp answer
 //! through it?). For addresses that go through a tunnel, such as playit's, which a game can pass
 //! while Wisp's own connection might not. The knock asks as a made-up player, so a server with a
-//! whitelist turns it away, which still shows the door answered.
+//! whitelist turns it away, which still shows the door answered; or as a player you name.
 //!
-//!   cargo run -p wisp-core --example door_check -- <address>
+//!   cargo run -p wisp-core --example door_check -- <address> [player]
 
 use std::time::Instant;
 
@@ -26,7 +26,10 @@ async fn main() {
     println!("ping:  up, {} ms, {}", status.ping_ms.unwrap_or(0), if status.wisp { "with Wisp's mark" } else { "WITHOUT Wisp's mark" });
 
     let keys = Keys::new().expect("keys");
-    let ask = Ask { name: "Wisp_Check".into(), uuid: "0".repeat(31) + "1" };
+    let ask = match std::env::args().nth(2) {
+        Some(name) => Ask { uuid: wisp_core::accounts::offline_uuid(&name), name },
+        None => Ask { name: "Wisp_Check".into(), uuid: "0".repeat(31) + "1" },
+    };
     let started = Instant::now();
     let knocked = tunnel::ask_door(&address, &keys, &ask).await;
     let took = started.elapsed().as_millis();

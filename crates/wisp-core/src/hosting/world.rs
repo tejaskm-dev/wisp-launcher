@@ -36,6 +36,28 @@ pub fn import(source: &Path, server_dir: &Path, host_uuid: Option<&str>) -> std:
     Ok(kept)
 }
 
+/// What 26.x keeps for a whole world, and Paper moves into each dimension's own folder.
+const WHOLE_WORLD: [&str; 5] = ["world_gen_settings.dat", "game_rules.dat", "scheduled_events.dat", "wandering_trader.dat", "weather.dat"];
+
+/// Puts a world Paper (or a kin of it) has run back the way plain Minecraft and the mod loaders
+/// read it: without its settings where they look, they refuse to start ("Overworld settings
+/// missing"). Paper moves them out again when it runs next.
+pub fn out_of_paper(world_dir: &Path) -> std::io::Result<()> {
+    let (whole, overworld) = (world_dir.join("data/minecraft"), world_dir.join("dimensions/minecraft/overworld/data/minecraft"));
+    if whole.join(WHOLE_WORLD[0]).exists() || !overworld.join(WHOLE_WORLD[0]).exists() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(&whole)?;
+    // The one the game can't do without goes last, so a move cut short is taken up again.
+    for file in WHOLE_WORLD.iter().rev() {
+        let (from, to) = (overworld.join(file), whole.join(file));
+        if from.exists() && !to.exists() {
+            std::fs::rename(from, to)?;
+        }
+    }
+    Ok(())
+}
+
 fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(to)?;
     for entry in std::fs::read_dir(from)? {
@@ -84,6 +106,26 @@ mod tests {
 
     fn compound(entries: Vec<(&str, Tag)>) -> Tag {
         Tag::Compound(entries.into_iter().map(|(key, value)| (key.to_string(), value)).collect::<HashMap<_, _>>())
+    }
+
+    #[test]
+    fn takes_a_world_back_from_paper() {
+        let world = std::env::temp_dir().join(format!("wisp-out-of-paper-{}", std::process::id()));
+        let (whole, overworld) = (world.join("data/minecraft"), world.join("dimensions/minecraft/overworld/data/minecraft"));
+        for (dir, file, text) in [(&whole, "world_clocks.dat", "both"), (&overworld, "world_clocks.dat", "own"), (&overworld, "world_gen_settings.dat", "seed"), (&overworld, "game_rules.dat", "rules"), (&overworld, "raids.dat", "raids")] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join(file), text).unwrap();
+        }
+        let read = |dir: &Path, file: &str| std::fs::read_to_string(dir.join(file)).ok();
+        out_of_paper(&world).unwrap();
+        assert_eq!((read(&whole, "world_gen_settings.dat").as_deref(), read(&whole, "game_rules.dat").as_deref(), read(&whole, "world_clocks.dat").as_deref()), (Some("seed"), Some("rules"), Some("both")));
+        assert_eq!((read(&overworld, "world_gen_settings.dat"), read(&overworld, "raids.dat").as_deref()), (None, Some("raids")));
+        // One plain Minecraft runs is left alone, whatever Paper left in it.
+        std::fs::write(overworld.join("game_rules.dat"), "old").unwrap();
+        std::fs::remove_file(whole.join("game_rules.dat")).unwrap();
+        out_of_paper(&world).unwrap();
+        assert_eq!(read(&whole, "game_rules.dat"), None);
+        std::fs::remove_dir_all(world).unwrap();
     }
 
     #[test]

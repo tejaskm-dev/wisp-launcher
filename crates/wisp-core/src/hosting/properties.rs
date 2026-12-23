@@ -4,6 +4,11 @@
 use std::path::Path;
 
 pub const FILE: &str = "server.properties";
+/// The port players use and the one the server was told to listen on behind Wisp's door. Paper and
+/// its kin write the second into their settings while they run; read back as it is, a server would
+/// move to another port with every start.
+const PORTS: &str = ".wisp-port";
+const PORT: &str = "server-port";
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Properties {
@@ -37,8 +42,27 @@ impl Properties {
     /// The server's settings file in `dir`, or nothing when there isn't one yet.
     pub fn read(dir: &Path) -> Self {
         std::fs::read(dir.join(FILE))
-            .map(|bytes| Self::parse(&String::from_utf8_lossy(&bytes)))
+            .map(|bytes| {
+                let mut read = Self::parse(&String::from_utf8_lossy(&bytes));
+                if let Some((players, behind)) = ports(dir)
+                    && read.get(PORT).is_some_and(|port| port.trim() == behind)
+                {
+                    read.set(PORT, &players);
+                }
+                read
+            })
             .unwrap_or_default()
+    }
+
+    /// Notes that the server in `dir` is about to listen on `port`, behind the one players use.
+    pub(super) fn behind(dir: &Path, port: u16) {
+        let settings = Self::read(dir);
+        let players = settings.get(PORT).map_or_else(|| super::DEFAULT_PORT.to_string(), |port| port.trim().to_string());
+        // What the last run left in the file goes first: only this note says it isn't the players'.
+        if ports(dir).is_some_and(|(_, behind)| behind != port.to_string()) && settings.write(dir).is_err() {
+            return;
+        }
+        let _ = std::fs::write(dir.join(PORTS), format!("{players} {port}"));
     }
 
     pub fn get(&self, key: &str) -> Option<&str> {
@@ -91,10 +115,22 @@ impl Properties {
     /// Saves the file in `dir`, replacing it in one step.
     pub fn write(&self, dir: &Path) -> std::io::Result<()> {
         std::fs::create_dir_all(dir)?;
+        // A port changed while the server runs is the one to go back to.
+        if let (Some(port), Some((players, behind))) = (self.get(PORT).map(str::trim), ports(dir))
+            && port != players
+            && port != behind
+        {
+            std::fs::write(dir.join(PORTS), format!("{port} {behind}"))?;
+        }
         let temp = dir.join(format!("{FILE}.tmp"));
         std::fs::write(&temp, self.to_text())?;
         std::fs::rename(temp, dir.join(FILE))
     }
+}
+
+fn ports(dir: &Path) -> Option<(String, String)> {
+    let noted = std::fs::read_to_string(dir.join(PORTS)).ok()?;
+    noted.trim().split_once(' ').map(|(players, behind)| (players.to_string(), behind.to_string()))
 }
 
 /// Splits "key=value", "key: value" or "key value" at the first unescaped separator.
@@ -200,6 +236,38 @@ fn escape(text: &str, key: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Paper writes the port it was told to listen on into its settings, and may be ended before
+    /// anybody can put the old one back.
+    #[test]
+    fn keeps_the_port_players_use() {
+        let dir = std::env::temp_dir().join(format!("wisp-ports-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let on_disk = |text: &str| std::fs::write(dir.join(FILE), text).unwrap();
+        let port = || Properties::read(&dir).get(PORT).map(str::to_string);
+        on_disk("motd=Hi\nserver-port=25570\n");
+        Properties::behind(&dir, 60408);
+        assert_eq!(port().as_deref(), Some("25570"));
+        on_disk("motd=Hi\nserver-port=60408\n");
+        assert_eq!(port().as_deref(), Some("25570"));
+        // Started again before it was ever put back.
+        Properties::behind(&dir, 60999);
+        on_disk("motd=Hi\nserver-port=60999\n");
+        assert_eq!(port().as_deref(), Some("25570"));
+        // Then run by one that never writes the port (Fabric), twice.
+        for behind in [61001, 61002] {
+            Properties::behind(&dir, behind);
+            assert_eq!(port().as_deref(), Some("25570"));
+            assert!(std::fs::read_to_string(dir.join(FILE)).unwrap().contains("server-port=25570"));
+        }
+        // Changed while it runs, then written over by the server.
+        let mut changed = Properties::read(&dir);
+        changed.set(PORT, "25580");
+        changed.write(&dir).unwrap();
+        on_disk("motd=Hi\nserver-port=61002\n");
+        assert_eq!(port().as_deref(), Some("25580"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn reads_and_writes_like_java_keeping_comments() {

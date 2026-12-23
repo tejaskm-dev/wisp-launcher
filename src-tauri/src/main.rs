@@ -24,6 +24,7 @@ mod setups;
 mod shared_options;
 mod skins;
 mod social;
+mod spectate;
 mod sync;
 mod tester_updates;
 
@@ -2136,6 +2137,7 @@ fn main() {
         .manage(multiplayer::StatusCache::default())
         .manage(sync::SyncHub::default())
         .manage(hosting::Hosting::default())
+        .manage(spectate::Spectate::default())
         .setup(move |app| {
             let setup_start = Instant::now();
             let data = app.path().app_data_dir()?;
@@ -2356,6 +2358,10 @@ fn main() {
             server_chat::forget_server_chat,
             server_chat::set_server_chat_shared,
             server_chat::set_server_chat_silenced,
+            spectate::spectate_open,
+            spectate::spectate_chunks,
+            spectate::spectate_now,
+            spectate::spectate_skin,
             notifications::get_notifications,
             notifications::mark_notification_read,
             notifications::mark_all_notifications_read,

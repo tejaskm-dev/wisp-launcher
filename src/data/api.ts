@@ -1,4 +1,5 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
+import type { Now, Opened, Want } from "../spectate/view";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -481,6 +482,12 @@ export function onJoinProgress(handler: (progress: JoinProgress) => void): () =>
 
 const hostingNeedsDesktop = () => Promise.reject(new Error("Hosting a server needs the desktop app."));
 export const getHostedServers = () => call<HostedView[]>("get_hosted_servers", undefined, (p) => p.hostedServers());
+// Watching a server's world (see src/spectate/view.ts).
+export const spectateOpen = (id: string, dimension: string) => call<Opened>("spectate_open", { id, dimension }, (p) => p.spectate("open", { dimension }).then((answer) => answer.json()));
+export const spectateChunks = (id: string, dimension: string, chunks: Want[]) => call<ArrayBuffer>("spectate_chunks", { id, dimension, chunks }, (p) => p.spectate("chunks", { dimension, chunks }).then((answer) => answer.arrayBuffer()));
+export const spectateNow = (id: string) => call<Now>("spectate_now", { id }, (p) => p.spectate("now", {}).then((answer) => answer.json()));
+/** A player's skin, if one is known: a PNG in base64. */
+export const spectateSkin = (name: string) => call<{ png: string; model: SkinModel } | null>("spectate_skin", { name }, () => Promise.resolve(null));
 export const getHostedServer = (id: string) => call<HostedView>("get_hosted_server", { id }, (p) => p.hostedServer(id));
 export const createHostedServer = (request: NewHostedServer) => call<HostedView>("create_hosted_server", { request }, hostingNeedsDesktop);
 export const updateHostedServer = (id: string, changes: ServerChanges) => call<HostedView>("update_hosted_server", { id, changes }, hostingNeedsDesktop);

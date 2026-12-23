@@ -1,0 +1,207 @@
+//! A server's world as somebody floating over it would see it, without joining it: the chunks
+//! the server has saved, drawn by Wisp with the blocks of the player's own game.
+//!
+//! `World` reads and turns chunks into faces; where players are is asked from the server itself
+//! (`live`).
+
+mod chunk;
+pub mod live;
+mod mesh;
+mod models;
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+pub use mesh::CORNER;
+use mesh::Under;
+
+use chunk::Chunk;
+use models::Models;
+
+/// How many read chunks are kept, for their neighbours' edges and the next look.
+const KEPT: usize = 2048;
+
+/// One world being looked at.
+pub struct World {
+    folder: PathBuf,
+    models: Models,
+    chunks: HashMap<(String, i32, i32), (u32, Option<Arc<Chunk>>)>,
+}
+
+/// A chunk to draw.
+pub struct Drawn {
+    pub x: i32,
+    pub z: i32,
+    /// When the server saved it (0: it hasn't), to ask again only for what's newer.
+    pub stamp: u32,
+    /// None: as it was at the stamp asked with.
+    pub mesh: Option<(Vec<u8>, Vec<u8>)>,
+}
+
+/// A chunk that's asked for: what the asker has already, and between which heights somebody is
+/// under the ground there.
+#[derive(Clone, Copy, Debug)]
+pub struct Wanted {
+    pub x: i32,
+    pub z: i32,
+    pub stamp: u32,
+    pub under: Option<(i32, i32)>,
+}
+
+impl World {
+    /// `game` is the player's own Minecraft of the server's version; `mods` the server's.
+    pub fn open(folder: &Path, game: &Path, mods: &[PathBuf]) -> std::io::Result<World> {
+        Ok(World { folder: folder.to_path_buf(), models: Models::open(game, mods)?, chunks: HashMap::new() })
+    }
+
+    /// The texture sheet, as a PNG.
+    pub fn sheet(&self) -> std::io::Result<Vec<u8>> {
+        let mut png = std::io::Cursor::new(Vec::new());
+        self.models.sheet.write_to(&mut png, image::ImageFormat::Png).map_err(std::io::Error::other)?;
+        Ok(png.into_inner())
+    }
+
+    pub fn sheet_size(&self) -> (u32, u32) {
+        self.models.sheet.dimensions()
+    }
+
+    /// The faces of these chunks, or that nothing changed. What changed beside one counts for
+    /// its edge the next time it's saved itself.
+    pub fn draw(&mut self, dimension: &str, wanted: &[Wanted]) -> Vec<Drawn> {
+        let Some(regions) = chunk::region_dir(&self.folder, dimension) else { return Vec::new() };
+        if self.chunks.len() > KEPT {
+            self.chunks.clear();
+        }
+        let mut stamps: HashMap<(i32, i32), Vec<u32>> = HashMap::new();
+        let mut stamp_of = |x: i32, z: i32| stamps.entry((x >> 5, z >> 5)).or_insert_with(|| chunk::stamps(&regions, x >> 5, z >> 5).unwrap_or_default()).get((x & 31) as usize + (z & 31) as usize * 32).copied().unwrap_or(0);
+        let everything = dimension != "minecraft:overworld";
+        let mut drawn = Vec::new();
+        for want in wanted {
+            let stamp = stamp_of(want.x, want.z);
+            if stamp == want.stamp {
+                drawn.push(Drawn { x: want.x, z: want.z, stamp, mesh: None });
+                continue;
+            }
+            let mut around: [[Option<Arc<Chunk>>; 3]; 3] = Default::default();
+            for (dz, row) in around.iter_mut().enumerate() {
+                for (dx, place) in row.iter_mut().enumerate() {
+                    let (x, z) = (want.x + dx as i32 - 1, want.z + dz as i32 - 1);
+                    let now = stamp_of(x, z);
+                    let key = (dimension.to_string(), x, z);
+                    *place = match self.chunks.get(&key) {
+                        Some((kept, chunk)) if *kept == now => chunk.clone(),
+                        _ => {
+                            let read = (now != 0).then(|| chunk::read(&regions, x, z, &mut self.models)).flatten().map(Arc::new);
+                            self.chunks.insert(key, (now, read.clone()));
+                            read
+                        }
+                    };
+                }
+            }
+            let under = if everything { Under::Everything } else { want.under.map_or(Under::Nothing, |(from, to)| Under::Between(from, to)) };
+            let mesh = mesh::mesh(std::array::from_fn(|z| std::array::from_fn(|x| around[z][x].as_deref())), &self.models, under);
+            drawn.push(Drawn { x: want.x, z: want.z, stamp, mesh: Some((mesh.solid, mesh.clear)) });
+        }
+        drawn
+    }
+
+    /// How high the ground is somewhere, if that's been saved.
+    pub fn ground(&mut self, dimension: &str, x: i32, z: i32) -> Option<i32> {
+        let known = self.chunks.get(&(dimension.to_string(), x >> 4, z >> 4)).and_then(|(_, chunk)| chunk.clone());
+        let chunk = match known {
+            Some(chunk) => chunk,
+            None => {
+                let regions = chunk::region_dir(&self.folder, dimension)?;
+                Arc::new(chunk::read(&regions, x >> 4, z >> 4, &mut self.models)?)
+            }
+        };
+        let top = chunk.top[(x & 15) as usize + (z & 15) as usize * 16];
+        (top != i16::MIN).then_some(top.into())
+    }
+
+    /// Which of the game's places this world has saved anything of.
+    pub fn dimensions(&self) -> Vec<String> {
+        let mut found: Vec<String> = ["minecraft:overworld", "minecraft:the_nether", "minecraft:the_end"].into_iter().filter(|name| chunk::region_dir(&self.folder, name).is_some_and(|dir| std::fs::read_dir(dir).is_ok_and(|mut files| files.next().is_some()))).map(str::to_string).collect();
+        // Mods' own.
+        for space in std::fs::read_dir(self.folder.join("dimensions")).into_iter().flatten().flatten() {
+            for place in std::fs::read_dir(space.path()).into_iter().flatten().flatten() {
+                let name = format!("{}:{}", space.file_name().to_string_lossy(), place.file_name().to_string_lossy());
+                if !found.contains(&name) && place.path().join("region").is_dir() && !name.starts_with("minecraft:") {
+                    found.push(name);
+                }
+            }
+        }
+        found
+    }
+
+    /// Where the world begins for new players, and what time it is there.
+    pub fn start(&self) -> ([i32; 3], i64) {
+        let level = crate::nbt::read_file(&self.folder.join("level.dat")).ok();
+        let data = level.as_ref().and_then(|level| level.get("Data"));
+        let number = |path: &[&str]| data.and_then(|data| data.at(path)).and_then(crate::nbt::Tag::as_i64);
+        let spawn = match data.and_then(|data| data.at(&["spawn", "pos"])) {
+            Some(crate::nbt::Tag::IntArray(at)) if at.len() == 3 => [at[0], at[1], at[2]],
+            _ => ["SpawnX", "SpawnY", "SpawnZ"].map(|key| number(&[key]).unwrap_or(0) as i32),
+        };
+        (spawn, number(&["DayTime"]).unwrap_or(6000).rem_euclid(24000))
+    }
+}
+
+/// Squeezes what `pack` made, for the way to a phone (zlib). The corners go byte by byte, all
+/// first bytes, then all second ones, and so on: a quarter of the size, as neighbours are alike.
+pub fn squeeze(packed: &[u8]) -> std::io::Result<Vec<u8>> {
+    use std::io::Write as _;
+    let count = packed.first_chunk::<4>().map_or(0, |count| u32::from_le_bytes(*count) as usize);
+    let (head, corners) = packed.split_at((4 + count * 20).min(packed.len()));
+    let mut sorted = Vec::with_capacity(packed.len());
+    sorted.extend_from_slice(head);
+    for byte in 0..CORNER {
+        sorted.extend(corners.iter().skip(byte).step_by(CORNER));
+    }
+    let mut squeezed = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::new(5));
+    squeezed.write_all(&sorted)?;
+    squeezed.finish()
+}
+
+/// Packs drawn chunks to send: how many, then for each where it is, its stamp and the lengths of
+/// its two kinds of faces (4294967295: it hasn't changed), then the faces themselves, each chunk
+/// after the other.
+pub fn pack(drawn: &[Drawn]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend((drawn.len() as u32).to_le_bytes());
+    for chunk in drawn {
+        out.extend(chunk.x.to_le_bytes());
+        out.extend(chunk.z.to_le_bytes());
+        out.extend(chunk.stamp.to_le_bytes());
+        let (solid, clear) = chunk.mesh.as_ref().map_or((u32::MAX, 0), |(solid, clear)| (solid.len() as u32, clear.len() as u32));
+        out.extend(solid.to_le_bytes());
+        out.extend(clear.to_le_bytes());
+    }
+    for (solid, clear) in drawn.iter().filter_map(|chunk| chunk.mesh.as_ref()) {
+        out.extend_from_slice(solid);
+        out.extend_from_slice(clear);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_goes_to_a_phone_can_be_put_back() {
+        let faces: Vec<u8> = (0..CORNER as u32 * 8).map(|value| (value % 251) as u8).collect();
+        let packed = pack(&[Drawn { x: -3, z: 7, stamp: 9, mesh: Some((faces.clone(), faces[..CORNER * 4].to_vec())) }, Drawn { x: 1, z: 1, stamp: 4, mesh: None }]);
+        let mut sorted = Vec::new();
+        std::io::Read::read_to_end(&mut flate2::read::ZlibDecoder::new(&squeeze(&packed).unwrap()[..]), &mut sorted).unwrap();
+        // As src/spectate/phone.ts puts it back.
+        let head = 4 + 2 * 20;
+        let corners = (sorted.len() - head) / CORNER;
+        let mut back = sorted[..head].to_vec();
+        for corner in 0..corners {
+            back.extend((0..CORNER).map(|byte| sorted[head + byte * corners + corner]));
+        }
+        assert_eq!(back, packed);
+    }
+}

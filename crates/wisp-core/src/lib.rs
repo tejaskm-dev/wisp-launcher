@@ -45,6 +45,7 @@ pub mod skin_server;
 pub mod steady;
 pub mod skins;
 pub mod social;
+pub mod spectate;
 pub mod snapshots;
 pub mod storage;
 pub mod sync;

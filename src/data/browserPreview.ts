@@ -1431,3 +1431,10 @@ export async function bringSetup(instanceId: string): Promise<SetupsView> {
   previewSetups = { ...view, following: view.following.map((one) => (one.instanceId === instanceId ? { ...one, changes: 0, behind: false } : one)) };
   return previewSetups;
 }
+
+/** Spectate, from a world served on this computer: see crates/wisp-core/examples/spectate_serve.rs. */
+export async function spectate(what: "open" | "chunks" | "now", body: object): Promise<Response> {
+  const port = new URLSearchParams(location.search).get("spectate");
+  if (!port) throw new Error("Spectating needs the desktop app.");
+  return fetch(`http://127.0.0.1:${port}/${what}`, { method: "POST", body: JSON.stringify(body) });
+}

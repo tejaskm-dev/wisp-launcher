@@ -89,7 +89,7 @@ fn ask_total_memory_mb() -> Option<u64> {
         "macos" => output("/usr/sbin/sysctl", &["-n", "hw.memsize"])?
             .parse()
             .ok()?,
-        "linux" => {
+        "linux" | "android" => {
             let info = std::fs::read_to_string("/proc/meminfo").ok()?;
             let kilobytes: u64 = info
                 .lines()
