@@ -46,6 +46,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.pick.outputs.matrix }}
+      release: ${{ steps.release.outputs.id }}
     steps:
       - name: Pick the builds
         id: pick
@@ -67,6 +68,26 @@ jobs:
             exit 1
           fi
           echo "matrix={\"include\":$picked}" >> "$GITHUB_OUTPUT"
+
+      # One draft for every build to add its files to. Left to the builds, two that start together
+      # each make one, and half the files miss the release (0.3.3).
+      - uses: actions/checkout@v4
+        if: github.ref_type == 'tag'
+
+      - name: Make the draft release
+        id: release
+        if: github.ref_type == 'tag'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          drafts=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq ".[] | select(.tag_name == \"$GITHUB_REF_NAME\") | .id")
+          id=$(head -n 1 <<< "$drafts")
+          if [ -z "$id" ]; then
+            id=$(gh api --method POST "repos/$GITHUB_REPOSITORY/releases" -f tag_name="$GITHUB_REF_NAME" \
+              -f name="Wisp $GITHUB_REF_NAME" -F draft=true -F prerelease=true -F body=@.github/release-notes.md --jq .id)
+          fi
+          echo "id=$id" >> "$GITHUB_OUTPUT"
 
   build:
     name: Build (${{ matrix.name }})
@@ -170,10 +191,8 @@ jobs:
           # install); public builds don't until playit agrees in writing (their terms 3.4).
           args: ${{ matrix.args }}${{ inputs.tester && ' --features playit' || '' }}${{ vars.WISP_UPDATER_PUBKEY != '' && vars.WISP_UPDATES_URL != '' && ' --config src-tauri/tauri.updates.conf.json' || '' }}
           tagName: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
-          releaseName: ${{ github.ref_type == 'tag' && format('Wisp {0}', github.ref_name) || '' }}
+          releaseId: ${{ needs.plan.outputs.release }}
           releaseBody: ${{ steps.notes.outputs.body }}
-          releaseDraft: true
-          prerelease: true
           includeUpdaterJson: ${{ vars.WISP_UPDATER_PUBKEY != '' && vars.WISP_UPDATES_URL != '' && !inputs.tester }}
 
       - name: Keep the installers
@@ -252,14 +271,36 @@ jobs:
 
   publish:
     name: Publish the release
-    needs: build
+    needs: [plan, build]
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
+    env:
+      RELEASE: ${{ needs.plan.outputs.release }}
     steps:
+      # Nothing goes out unless every system has its update, with the file it names in this release.
+      - name: Check that the release is whole
+        if: vars.WISP_UPDATER_PUBKEY != '' && vars.WISP_UPDATES_URL != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE" > release.json
+          feed=$(jq '.assets[] | select(.name == "latest.json") | .id' release.json)
+          mkdir -p updater
+          gh api -H "Accept: application/octet-stream" "repos/$GITHUB_REPOSITORY/releases/assets/$feed" > updater/latest.json
+          missing=$(jq -r --slurpfile release release.json '
+            ([$release[0].assets[].name]) as $files | .platforms as $has
+            | (("darwin", "linux", "windows") + "-" + ("aarch64", "x86_64") | select($has[.] == null)),
+              ($has[].url | split("/") | last | select(. as $file | $files | index($file) == null))' updater/latest.json)
+          if [ -n "$missing" ]; then
+            echo "The release isn't whole. Missing:" >&2
+            echo "$missing" >&2
+            exit 1
+          fi
+
       - name: Publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false
+        run: gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE" -F draft=false --jq .html_url
 
       # Installed copies of Wisp look for new versions in one fixed place (WISP_UPDATES_URL):
       # releases/download/updater/latest.json. Each release copies its latest.json there, pre-
@@ -269,7 +310,6 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --pattern latest.json --dir updater
           if ! gh release view updater --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
             gh release create updater --repo "$GITHUB_REPOSITORY" --prerelease --title "Wisp updates" \
               --notes "Where installed copies of Wisp look for new versions. Nothing to download here: get Wisp from the newest release."
