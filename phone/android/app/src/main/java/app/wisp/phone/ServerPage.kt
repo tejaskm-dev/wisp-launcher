@@ -81,7 +81,9 @@ fun ServerPage(id: ServerID) {
                         MainButton(id, Modifier.weight(1f))
                         Press("Invite", Kind.Wood) { inviting = true }
                     }
+                    if (server["worldExists"].on && here && id.computer != Here.ID) Press("Spectate", Kind.Wood, Modifier.padding(top = 10.dp).fillMaxWidth()) { Wisp.open(Route.Spectate(id)) }
                     server["failure"].some?.let { if (!doing.awake) Small(it, color = Ink.emberSoft) }
+                    if (id.computer == Here.ID) ToDoHere(server)
                     if (doing.on && here) Playing(id, server, doing) { player = it }
                     Heading("Everything on it")
                     Doors(id, server, doing)
@@ -103,7 +105,7 @@ private fun how(id: ServerID, server: JSON, doing: Doing, here: Boolean): String
     val computer = Wisp.computer(id.computer)
     if (!here) return ComputerWay.words(computer)
     val since = server["readyAt"].date
-    return (if (doing.on && since != null) "On since ${clock(since)}" else doing.words(Wisp.progress[id.id])) + ", on ${computer?.name.orEmpty()}"
+    return (if (doing.on && since != null) "On since ${clock(since)}" else doing.words(Wisp.progress[id.id])) + ", on ${computer?.said.orEmpty()}"
 }
 
 @Composable
@@ -130,7 +132,7 @@ private fun ColumnScope.Playing(id: ServerID, server: JSON, doing: Doing, pick: 
 @Composable
 private fun Doors(id: ServerID, server: JSON, doing: Doing) = Frame {
     val count = server["modCount"].int
-    Door("i-friends", "Players and roles", if (server["whitelist"].on) "Only people on the list get in" else "Anyone with the address gets in", Route.Players(id))
+    Door("i-friends", if (id.computer == Here.ID) "Players" else "Players and roles", if (server["whitelist"].on) "Only people on the list get in" else "Anyone with the address gets in", Route.Players(id))
     Door("i-mods", if (doing.plain) "Mods and plugins" else if (doing.plugins) "Plugins" else "Mods", if (doing.plain) "It's plain Minecraft: change what it runs" else if (count == 0) "None yet" else "$count on it", Route.Mods(id))
     Door("i-globe", "World and backups", if (server["backups"].on) "Backed up when it stops" else "Backups are off", Route.World(id))
     Door("i-camera", "How it looks", "Its message and icon in the game's list", Route.Look(id))
@@ -156,6 +158,10 @@ private fun ColumnScope.Invite(id: ServerID) {
     SheetTitle("Invite to ${server["name"].text}")
     server["address"].some?.let { Copy("Address, for anyone", it) }
     server["code"].some?.let { Copy("Wisp code, for people with Wisp", it) }
+    if (id.computer == Here.ID) {
+        server["lanAddress"].some?.let { Copy("On your Wi-Fi", it) }
+        return Small(if (server["address"].some == null) "Only people on your Wi-Fi can join until it has an address. Ways in has what's needed." else "Send it to anyone with Minecraft on a computer. Put them on the list first, under Players.")
+    }
     if (friends.isEmpty()) Small("Friends you add show here, to ask over with one press.")
     friends.forEach { friend ->
         val code = friend["code"].text
@@ -194,7 +200,7 @@ fun ColumnScope.PlayerSheet(id: ServerID, name: String, close: () -> Unit) {
         Face(name, size = 58.dp)
         Text(name, style = pix(25))
     }
-    Frame {
+    if (id.computer == Here.ID) Operator(id, name, close) else Frame {
         roles["roles"].all.forEach { role ->
             val has = member?.get("role") == role["id"]
             Line(if (has) "Take away ${role["name"].text}" else "Make ${role["name"].text}", Powers.words(role["powers"].texts), Modifier.row { close(); go { Wisp.setMember(id, name, if (has) null else role["id"].text) } })
@@ -203,6 +209,19 @@ fun ColumnScope.PlayerSheet(id: ServerID, name: String, close: () -> Unit) {
     Row(Modifier.padding(top = 16.dp), Arrangement.spacedBy(10.dp)) {
         Press("Kick", Kind.Danger, Modifier.weight(1f)) { close(); go { if (Wisp.attempt { Wisp.ask(id, "send_server_command", json("command" to "kick $name")) }) Wisp.say("$name was sent out") } }
         Press("Ban", Kind.Danger, Modifier.weight(1f)) { close(); go { if (Wisp.attempt { Wisp.ask(id, "set_server_player", json("list" to "banned", "name" to name, "add" to true)) }) Wisp.say("$name is banned") } }
+    }
+}
+
+/** On this phone there are no roles, only the game's own operators. */
+@Composable
+private fun Operator(id: ServerID, name: String, close: () -> Unit) {
+    var has by remember { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(name) { has = Wisp.quiet { Wisp.ask(id, "get_server_players")["ops"].all.any { it["name"].text.equals(name, true) } } }
+    Frame {
+        Line(if (has == true) "Take away operator" else "Make operator", "Operators may do everything in the game.", Modifier.row(has != null) {
+            close()
+            go { if (Wisp.attempt { Wisp.ask(id, "set_server_player", json("list" to "ops", "name" to name, "add" to (has != true))) }) Wisp.say(if (has == true) "$name is a player again" else "$name is an operator") }
+        })
     }
 }
 
@@ -226,22 +245,27 @@ fun Players(id: ServerID) {
     val roles = server["roles"]
     LaunchedEffect(doing.players) { Wisp.attempt { lists = Wisp.ask(id, "get_server_players") } }
     fun set(list: String, name: String, add: Boolean) = go { Wisp.attempt { lists = Wisp.ask(id, "set_server_player", json("list" to list, "name" to name, "add" to add)) } }
-    Page("Players and roles", server["name"].text) {
+    Page(if (id.computer == Here.ID) "Players" else "Players and roles", server["name"].text) {
         if (doing.on && doing.players.isNotEmpty()) {
             Heading("Playing now")
             Frame { doing.players.forEach { one -> Line(one.removePrefix("."), null, Modifier.row { player = one }, lead = { Face(one) }) { Pic("i-more", Modifier.size(22.dp)) } } }
         }
         Heading("Who gets in")
         Frame {
-            Switch("Only people on the list", "Friends who join through Wisp are added by themselves.", server["whitelist"].on) { on ->
+            Switch("Only people on the list", if (id.computer == Here.ID) "Add a friend's Minecraft name here before they join." else "Friends who join through Wisp are added by themselves.", server["whitelist"].on) { on ->
                 go { if (Wisp.attempt { Wisp.ask(id, "set_server_properties", json("values" to listOf(listOf("white-list", "$on")))) }) Wisp.readServers(id.computer) }
             }
         }
         AddLine("Minecraft name") { set("whitelist", it, true) }
         if (!lists.exists) return@Page Waiting()
         if (lists["whitelist"].all.isNotEmpty()) Frame { gradually(lists["whitelist"].all, 12).forEach { one -> one["name"].text.let { name -> Offer(name, null, "Take off", lead = { Face(name, size = 34.dp) }) { set("whitelist", name, false) } } } }
-        Heading("Roles")
-        Frame {
+        if (id.computer == Here.ID) {
+            Heading("Operators")
+            Small("They may do everything in the game: commands, game modes, sending people out.", Modifier.padding(bottom = 10.dp))
+            AddLine("Minecraft name") { set("ops", it, true) }
+            if (lists["ops"].all.isNotEmpty()) Frame { lists["ops"].all.forEach { one -> one["name"].text.let { name -> Offer(name, null, "Take away", lead = { Face(name, size = 34.dp) }) { set("ops", name, false) } } } }
+        } else Heading("Roles")
+        if (id.computer != Here.ID) Frame {
             roles["roles"].all.forEach { role ->
                 val who = roles["members"].all.filter { it["role"] == role["id"] }.joinToString(", ") { it["name"].text }.ifEmpty { "Nobody" }
                 Door("i-lantern", role["name"].text, "$who. ${Powers.words(role["powers"].texts)}", Route.Role(id, role["id"].text))

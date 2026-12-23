@@ -117,7 +117,8 @@ object Updates {
     }
 
     fun left() {
-        if (stage == Stage.Ready && !needsTap) context.getSystemService(JobScheduler::class.java).schedule(JobInfo.Builder(UpdateJob.SOON, ComponentName(context, UpdateJob::class.java)).setMinimumLatency(45_000).setOverrideDeadline(5 * 60_000).build())
+        // Not under a server that's running here: it goes in once that's off.
+        if (stage == Stage.Ready && !needsTap && Here.awake == null) context.getSystemService(JobScheduler::class.java).schedule(JobInfo.Builder(UpdateJob.SOON, ComponentName(context, UpdateJob::class.java)).setMinimumLatency(45_000).setOverrideDeadline(5 * 60_000).build())
     }
 
     /** Looks for a newer Wisp, and brings it down unless that would cost mobile data. */
@@ -166,6 +167,8 @@ object Updates {
         waits = false
         problem = null
         try {
+            // Wisp closes for this, so a server on this phone saves its world first.
+            if (Here.awake != null) Engine.call("stop_hosting")
             withContext(Dispatchers.IO) {
                 val installer = context.packageManager.packageInstaller
                 installer.mySessions.forEach { runCatching { installer.abandonSession(it.sessionId) } }
@@ -241,7 +244,7 @@ class UpdateJob : JobService() {
         job = Wisp.scope.launch {
             withTimeoutOrNull(8 * 60_000) {
                 Updates.look()
-                val idle = !Wisp.shown && Wisp.everyServer.none { Doing(it.second).busy && Wisp.here(it.first) }
+                val idle = !Wisp.shown && Here.awake == null && Wisp.everyServer.none { Doing(it.second).busy && Wisp.here(it.first) }
                 if (idle && !Updates.needsTap && Updates.stage == Updates.Stage.Ready) {
                     Updates.goIn(false)
                     // It ends here when it goes in; this is for when it doesn't.
@@ -281,6 +284,7 @@ fun UpdateCard() {
                 Text(when {
                     !waits -> "It's ${megabytes(Updates.size)}. It comes by itself on Wi-Fi."
                     !Updates.allowed -> "Android asks if Wisp may install it. Allow that once, and the next ones go in by themselves."
+                    Here.awake != null -> "Your server on this phone stops for it, and Wisp closes. Open it again after."
                     else -> "Android asks you to confirm. Wisp closes when it's in, so open it again after."
                 }, style = fig(14.5, color = Ink.soft))
             }

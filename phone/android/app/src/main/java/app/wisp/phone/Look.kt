@@ -120,7 +120,7 @@ enum class Kind { Paper, Wood, Danger }
 
 /** The main thing to press is paper, the rest is wood. */
 @Composable
-fun Press(text: String, kind: Kind = Kind.Paper, modifier: Modifier = Modifier, small: Boolean = false, enabled: Boolean = true, icon: String? = null, press: () -> Unit) {
+fun Press(text: String, kind: Kind = Kind.Paper, modifier: Modifier = Modifier, small: Boolean = false, enabled: Boolean = true, icon: String? = null, lead: (@Composable () -> Unit)? = null, press: () -> Unit) {
     val touch = remember { MutableInteractionSource() }
     val down by touch.collectIsPressedAsState()
     val give = animateFloatAsState(if (down) 1f else 0f, bouncy(900f), label = "press")
@@ -141,6 +141,7 @@ fun Press(text: String, kind: Kind = Kind.Paper, modifier: Modifier = Modifier, 
         Arrangement.spacedBy(9.dp, Alignment.CenterHorizontally), Alignment.CenterVertically,
     ) {
         if (icon != null) Pic(icon, Modifier.size(if (small) 16.dp else 18.dp))
+        lead?.invoke()
         Text(text, style = fig(if (small) 15 else 17, Bold, color), maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
@@ -389,13 +390,17 @@ fun <T : Any> ClothSheet(item: T?, close: () -> Unit, content: @Composable Colum
     ModalBottomSheet(close, sheetState = state, shape = RectangleShape, containerColor = Color.Transparent, contentColor = Ink.cream, tonalElevation = 0.dp, scrimColor = Color.Black.copy(alpha = 0.6f), dragHandle = null, contentWindowInsets = { WindowInsets(0) }) {
         val rod = Art.image("rod-bottom")
         val cloth = Art.image("cloth")
-        Column(
-            Modifier.fillMaxWidth().clipToBounds().drawBehind {
-                val out = 12.dp.toPx()
-                slice(cloth, 22, 22, 14.dp.toPx(), tiled = true, at = Offset(-out, 8.dp.toPx()), area = Size(size.width + out * 2, size.height + 40.dp.toPx()))
-                slice(rod, 18, 11, 10.dp.toPx(), area = Size(size.width, 21.dp.toPx()))
-            }.imePadding().navigationBarsPadding().verticalScroll(rememberScrollState()).padding(22.dp, 38.dp, 22.dp, 18.dp),
-        ) { content(shown) }
+        Box {
+            Column(
+                Modifier.fillMaxWidth().clipToBounds().drawBehind {
+                    val out = 12.dp.toPx()
+                    slice(cloth, 22, 22, 14.dp.toPx(), tiled = true, at = Offset(-out, 8.dp.toPx()), area = Size(size.width + out * 2, size.height + 40.dp.toPx()))
+                    slice(rod, 18, 11, 10.dp.toPx(), area = Size(size.width, 21.dp.toPx()))
+                }.imePadding().navigationBarsPadding().verticalScroll(rememberScrollState()).padding(22.dp, 38.dp, 22.dp, 18.dp),
+            ) { content(shown) }
+            // The app's own sign is behind the sheet.
+            Notice(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 14.dp), onlyBad = true)
+        }
     }
 }
 

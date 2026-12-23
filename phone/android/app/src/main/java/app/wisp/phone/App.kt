@@ -142,7 +142,7 @@ fun Root() {
     MaterialTheme(colours) {
         CompositionLocalProvider(LocalCalm provides calm, LocalDensity provides Density(density.density, minOf(density.fontScale, 1.5f))) {
             Box(Modifier.fillMaxSize().inked()) {
-                Crossfade(Wisp.computers.isEmpty() && Wisp.ready, animationSpec = tween(400), label = "linked") { alone ->
+                Crossfade(Wisp.computers.isEmpty() && !Here.alone && Wisp.ready, animationSpec = tween(400), label = "linked") { alone ->
                     if (alone) Welcome() else Box(Modifier.fillMaxSize()) {
                         BackHandler(Wisp.tab != Tab.Home && Wisp.path.isEmpty()) { Feel.play(Cue.Tap); Wisp.tab = Tab.Home }
                         Tab.entries.forEach { Kept(it) }
@@ -150,7 +150,7 @@ fun Root() {
                         Dock(bottom, Modifier.align(Alignment.BottomCenter).zIndex(2f).offset { IntOffset(0, away.roundToPx()) })
                     }
                 }
-                Notice(Modifier.align(Alignment.BottomCenter).imePadding().padding(bottom = bottom + if (Wisp.hidesDock || Wisp.computers.isEmpty()) 74.dp else 112.dp))
+                Notice(Modifier.align(Alignment.BottomCenter).imePadding().padding(bottom = bottom + if (Wisp.hidesDock || (Wisp.computers.isEmpty() && !Here.alone)) 74.dp else 112.dp))
                 Linking()
             }
             Asking()
@@ -303,6 +303,7 @@ private fun Screen(route: Route) = when (route) {
     is Route.Settings -> ServerSettings(route.id)
     is Route.AllSettings -> AllSettings(route.id)
     is Route.Console -> Console(route.id)
+    is Route.Spectate -> Spectate(route.id)
     is Route.NewServer -> NewServer(route.computer)
     is Route.Moderate -> Moderate(route.computer, route.server)
     is Route.Chat -> Chat(route.conversation)
@@ -327,8 +328,8 @@ fun Pull(refresh: suspend () -> Unit, content: @Composable BoxScope.() -> Unit) 
 
 /** What just happened, on a wooden sign that comes up behind the dock. Flick it down to put it away. */
 @Composable
-private fun Notice(modifier: Modifier) {
-    val now = Wisp.toast
+fun Notice(modifier: Modifier, onlyBad: Boolean = false) {
+    val now = Wisp.toast?.takeIf { it.bad || !onlyBad }
     var kept by remember { mutableStateOf(now) }
     if (now != null) kept = now
     var pull by remember { mutableFloatStateOf(0f) }

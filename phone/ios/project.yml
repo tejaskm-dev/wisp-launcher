@@ -24,6 +24,7 @@ targets:
       - { path: Art, type: folder, buildPhase: resources }
       - { path: Fonts, type: folder, buildPhase: resources }
       - { path: Sounds, type: folder, buildPhase: resources }
+      - { path: ../spectate/spectate.html, buildPhase: resources }
     dependencies:
       - target: WispWidgets
     entitlements:

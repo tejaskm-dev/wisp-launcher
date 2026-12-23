@@ -6,6 +6,7 @@
 #[cfg(target_os = "android")]
 mod android;
 mod friends;
+pub mod host;
 mod update;
 
 use std::ffi::{CStr, CString, c_char};
@@ -17,6 +18,7 @@ use serde_json::{Value, json};
 use wisp_core::companion::{Happened, Phone, Way};
 
 use friends::Friends;
+use host::{Host, PHONE};
 
 type Told = extern "C" fn(*const c_char);
 type Done = extern "C" fn(u64, bool, *const c_char);
@@ -34,6 +36,8 @@ pub struct Engine {
     phone: Phone,
     friends: Friends,
     updates: update::Updates,
+    /// The servers on this phone, where it can run any.
+    host: Option<Host>,
     tell: Tell,
 }
 
@@ -42,6 +46,9 @@ struct Config {
     dir: String,
     name: String,
     model: String,
+    /// Given where the phone can run servers itself.
+    #[serde(default)]
+    host: Option<host::Place>,
 }
 
 fn c_text(value: &str) -> CString {
@@ -71,7 +78,7 @@ fn begin(config: &str, tell: Tell) -> bool {
     };
     let engine = {
         let _inside = runtime.enter();
-        Engine::new(&config.dir, &config.name, &config.model, tell)
+        Engine::new(&config.dir, &config.name, &config.model, config.host, tell)
     };
     let Ok(engine) = engine else {
         return false;
@@ -126,7 +133,7 @@ fn value<T: DeserializeOwned>(params: &Value, name: &str) -> Result<T, String> {
 }
 
 impl Engine {
-    pub fn new(dir: &str, name: &str, model: &str, tell: Tell) -> Result<Self, String> {
+    pub fn new(dir: &str, name: &str, model: &str, place: Option<host::Place>, tell: Tell) -> Result<Self, String> {
         let friends = Friends::new(dir, tell.clone());
         let hearing = friends.clone();
         let telling = tell.clone();
@@ -136,11 +143,17 @@ impl Engine {
         })
         .map_err(|error| error.to_string())?;
         friends.know(phone.clone());
-        Ok(Self { phone, friends, updates: update::Updates::new(dir), tell })
+        let host = place.map(|place| Host::new(dir, place, tell.clone())).transpose()?;
+        Ok(Self { phone, friends, updates: update::Updates::new(dir), host, tell })
     }
 
+    /// The player's computers, and last the phone itself once it has a server.
     fn computers(&self) -> Value {
-        self.phone.computers().iter().map(|computer| json!({ "id": computer.id, "name": computer.name, "linkedAt": computer.linked_at, "way": self.phone.way(&computer.id) })).collect()
+        let mut all: Vec<Value> = self.phone.computers().iter().map(|computer| json!({ "id": computer.id, "name": computer.name, "linkedAt": computer.linked_at, "way": self.phone.way(&computer.id) })).collect();
+        if self.host.as_ref().is_some_and(Host::used) {
+            all.push(json!({ "id": PHONE, "name": "This phone", "linkedAt": 0, "way": Way::Direct }));
+        }
+        all.into()
     }
 
     pub async fn call(self, method: String, params: Value) -> Result<Value, String> {
@@ -173,7 +186,18 @@ impl Engine {
             // Anything the computer does, by its own names.
             "ask" => {
                 let (computer, method): (String, String) = (value(&params, "computer")?, value(&params, "method")?);
-                self.phone.call(&computer, &method, params.get("params").cloned().unwrap_or(json!({}))).await.map_err(|error| error.to_string())
+                let params = params.get("params").cloned().unwrap_or(json!({}));
+                if computer == PHONE {
+                    return self.host.as_ref().ok_or("This phone can't run servers.")?.call(&method, params).await;
+                }
+                self.phone.call(&computer, &method, params).await.map_err(|error| error.to_string())
+            }
+            // Android wants the app gone: servers here save and stop first.
+            "stop_hosting" => {
+                if let Some(host) = &self.host {
+                    host.stop_all().await;
+                }
+                Ok(Value::Null)
             }
             "friends" => self.friends.view().await,
             "chat" => self.friends.chat(&value::<String>(&params, "conversation")?).await,

@@ -9,7 +9,7 @@ async fn main() {
     let mut args = std::env::args().skip(1);
     let dir = args.next().expect("a folder");
     std::fs::create_dir_all(&dir).unwrap();
-    let engine = wisp_phone::Engine::new(&dir, "Test phone", "ask", Arc::new(|_| {})).unwrap();
+    let engine = wisp_phone::Engine::new(&dir, "Test phone", "ask", None, Arc::new(|_| {})).unwrap();
     if let Some(code) = args.next() {
         engine.clone().call("link".into(), json!({ "code": code })).await.expect("linking");
     }

@@ -101,7 +101,7 @@ object Engine {
         val model = if (Build.MODEL.startsWith(maker, ignoreCase = true)) Build.MODEL else "$maker ${Build.MODEL}"
         return runCatching {
             System.loadLibrary("wisp_phone")
-            begin(context.applicationContext, json("dir" to context.filesDir.path, "name" to name, "model" to model).sent)
+            begin(context.applicationContext, json("dir" to context.filesDir.path, "name" to name, "model" to model, "host" to Here.place(context.applicationContext)).sent)
         }.getOrDefault(false)
     }
 

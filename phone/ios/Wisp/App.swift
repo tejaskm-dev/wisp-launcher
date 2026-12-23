@@ -235,12 +235,13 @@ struct BackButton: View {
 }
 
 /// What just happened, on a wooden sign that drops from the top. Flick it up to put it away.
-private struct Notice: View {
+struct Notice: View {
+    var onlyBad = false
     @State private var wisp = Wisp.shared
     @State private var pull: CGFloat = 0
     var body: some View {
         ZStack {
-            if let toast = wisp.toast {
+            if let toast = wisp.toast, toast.bad || !onlyBad {
                 HStack(spacing: 10) {
                     Lantern(lit: !toast.bad, width: 15)
                     Text(toast.text).font(.fig(15, .semibold)).foregroundStyle(toast.bad ? Color.emberSoft : .cream).lineLimit(toast.bad ? 6 : 2).fixedSize(horizontal: false, vertical: true)

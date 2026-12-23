@@ -60,7 +60,7 @@ fun ServerSettings(id: ServerID) {
             flag("pvp", "Players can hurt each other")
             flag("hardcore", "Hardcore")
             flag("allow-flight", "Allow flying", "Some mods need it.")
-            number("view-distance", "View distance", "In chunks. Less is easier on the computer.")
+            number("view-distance", "View distance", if (id.computer == Here.ID) "In chunks. Less is easier on this phone." else "In chunks. Less is easier on the computer.")
             number("simulation-distance", "Simulation distance", "In chunks.")
             number("spawn-protection", "Spawn protection", "In blocks around the start.")
             number("server-port", "Port")
@@ -77,21 +77,22 @@ fun ServerSettings(id: ServerID) {
                     colors = SliderDefaults.colors(Ink.amber, Ink.amber, inactiveTrackColor = Ink.line),
                 )
             }
-            Switch("Start with Wisp", "Comes on when Wisp opens on the computer.", server["startWithWisp"].on) { change("startWithWisp", it) }
+            if (id.computer != Here.ID) Switch("Start with Wisp", "Comes on when Wisp opens on the computer.", server["startWithWisp"].on) { change("startWithWisp", it) }
             Pick("Restart by itself", listOf("0" to "Never", "6" to "Every 6 h", "12" to "Every 12 h", "24" to "Every day"), "${server["restartEveryHours"].int}", "Players are warned first.") { change("restartEveryHours", it.toInt()) }
             if (fence["works"].on) Switch("Mods can't read your files", "Keeps the server inside its own folder.", fence["on"].on) { on -> go { Wisp.attempt { fence = Wisp.ask(id, "set_fence", json("whose" to "server", "on" to on)) } } }
-            Pick("Java", listOf("0" to "By itself", "8" to "8", "17" to "17", "21" to "21", "25" to "25"), "${server["javaMajor"].int}") { change("javaMajor", it.toInt()) }
+            if (id.computer != Here.ID) Pick("Java", listOf("0" to "By itself", "8" to "8", "17" to "17", "21" to "21", "25" to "25"), "${server["javaMajor"].int}") { change("javaMajor", it.toInt()) }
             Switch("Smoother memory use", "Aikar's flags, for servers with many players.", server["aikarFlags"].on) { change("aikarFlags", it) }
             Fill("Extra Java options", server["jvmArgs"].text, "Only if you know what they do.") { change("jvmArgs", it) }
         }
         Press("Delete this server", Kind.Danger, Modifier.padding(top = 28.dp).fillMaxWidth(), enabled = !doing.awake && Wisp.here(id)) {
             val name = server["name"].text
-            Wisp.question = Question("Delete $name?", "Its world and settings go to the Trash on ${Wisp.computer(id.computer)?.name ?: "the computer"}.", "Delete it", "Keep it") {
+            Wisp.question = Question("Delete $name?", if (id.computer == Here.ID) "Its world, settings and backups are deleted from this phone for good." else "Its world and settings go to the Trash on ${Wisp.computer(id.computer)?.name ?: "the computer"}.", "Delete it", "Keep it") {
                 go {
                     if (Wisp.attempt { Wisp.ask(id, "delete_hosted_server") }) {
-                        Wisp.say("$name is in the Trash")
+                        Wisp.say(if (id.computer == Here.ID) "$name is gone" else "$name is in the Trash")
                         Wisp.paths = Wisp.paths + (Wisp.tab to emptyList())
                         Wisp.readServers(id.computer)
+                        if (id.computer == Here.ID) Wisp.quiet { Wisp.take(Engine.call("computers")) }
                     }
                 }
             }
@@ -124,6 +125,8 @@ fun AllSettings(id: ServerID) {
     }
 }
 
+private val minecraftName = Regex("[A-Za-z0-9_]{3,16}")
+
 private class Kindly(val id: String, val name: String, val about: String, val icon: String)
 
 private val kinds = listOf(
@@ -131,7 +134,10 @@ private val kinds = listOf(
     Kindly("neoforge", "NeoForge", "Mods, for the big packs.", "i-crate"), Kindly("purpur", "Purpur", "Paper, with more to set.", "i-server"), Kindly("folia", "Folia", "Plugins, for many players at once.", "i-server"), Kindly("spigot", "Spigot", "Plugins, the classic.", "i-server"), Kindly("forge", "Forge", "Mods, for older packs.", "i-crate"), Kindly("quilt", "Quilt", "Mods, close to Fabric.", "i-mods"),
 )
 
-/** A new server on one of the computers. */
+/** What this phone runs: the kinds tried on one. */
+val hereKinds = setOf("vanilla", "paper", "purpur", "fabric")
+
+/** A new server on one of the computers, or on this phone. */
 @Composable
 fun NewServer(first: String) {
     var computer by remember { mutableStateOf(first) }
@@ -146,6 +152,10 @@ fun NewServer(first: String) {
     var agreed by remember { mutableStateOf(false) }
     var pickingWorld by remember { mutableStateOf(false) }
     var making by remember { mutableStateOf(false) }
+    val here = computer == Here.ID
+    val me = Wisp.friends["profile"]["name"].text
+    var owner by remember { mutableStateOf(if (minecraftName.matches(me)) me else "") }
+    val askToNotify = rememberNotifyAsk()
     val software = runs in listOf("paper", "purpur", "folia", "spigot")
     LaunchedEffect(computer, runs) {
         Wisp.attempt {
@@ -157,14 +167,16 @@ fun NewServer(first: String) {
     LaunchedEffect(computer) { setups = Wisp.quiet { Wisp.ask(computer, "get_home")["instances"].all }.orEmpty() }
     fun make() {
         making = true
+        if (here) askToNotify()
         val mine = setup
         val software = if (mine == null && software) runs else null
         go {
             Wisp.attempt {
                 val made = Wisp.ask(computer, "create_hosted_server", json("request" to json(
                     "name" to name.trim(), "gameVersion" to (mine?.get("gameVersion")?.text ?: version), "loader" to (mine?.get("loader")?.text ?: if (software != null) "vanilla" else runs), "loaderVersion" to mine?.get("loaderVersion"), "instanceId" to mine?.get("id"),
-                    "world" to world?.let { json("instanceId" to it["instanceId"], "folder" to it["folder"]) }, "properties" to emptyList<String>(), "eula" to agreed, "software" to software, "public" to everywhere, "listIcon" to null,
+                    "world" to world?.let { json("instanceId" to it["instanceId"], "folder" to it["folder"]) }, "properties" to emptyList<String>(), "eula" to agreed, "software" to software, "public" to everywhere, "listIcon" to null, "owner" to owner.trim().ifEmpty { null },
                 )))
+                if (here) Wisp.take(Engine.call("computers"))
                 Wisp.add(computer, made)
                 Wisp.readServers(computer)
                 Wisp.say("${made["name"].text} is made")
@@ -177,13 +189,21 @@ fun NewServer(first: String) {
     Page("New server") {
         Heading("Name")
         Field("What friends will call it", name, { name = it }, names = false)
-        val on = Wisp.computers.filter { it.reachable }
-        if (on.size > 1) {
+        val on = Wisp.computers.filter { it.reachable && !it.isHere }.map { it.id to it.name } + if (Here.can) listOf(Here.ID to "This phone") else emptyList()
+        if (on.size > 1 || here) {
             Heading("Where")
-            Frame { Pick("Runs on", on.map { it.id to it.name }, computer) { computer = it } }
+            Frame {
+                if (on.size > 1) Pick("Runs on", on, computer) { computer = it; world = null; setup = null; if (it == Here.ID && runs !in hereKinds) runs = "vanilla" }
+                if (here) Line("This phone is the server", "It has to stay on, and it gets warm and uses battery, so keep it plugged in. Good for a few friends. The first start downloads about 200 MB.", lines = 6, lead = { Pic("i-server", Modifier.size(34.dp)) })
+            }
+        }
+        if (here) {
+            Heading("You in the game")
+            Field("Your Minecraft name", owner, { owner = it })
+            Small("So you're on its list and may do everything on it.")
         }
         Heading("What it runs")
-        Frame { kinds.forEach { kind -> choice(kind.name, kind.about, setup == null && runs == kind.id, { Pic(kind.icon, Modifier.size(34.dp)) }) { runs = kind.id; setup = null } } }
+        Frame { kinds.filter { !here || it.id in hereKinds }.forEach { kind -> choice(kind.name, if (here && kind.id == "paper") "Plugins, and quick." else kind.about, setup == null && runs == kind.id, { Pic(kind.icon, Modifier.size(34.dp)) }) { runs = kind.id; setup = null } } }
         if (setups.isNotEmpty()) {
             Heading("Or one of your setups, with its mods")
             Frame { gradually(setups).forEach { one -> key(one["id"].text) { choice(one["name"].text, "${Doing.loader(one["loader"].text)} ${one["gameVersion"].text}", setup?.get("id") == one["id"], { Sent(one["icon"].some, "i-crate", 36.dp) }) { setup = one } } } }
@@ -191,12 +211,12 @@ fun NewServer(first: String) {
         Heading("The rest")
         Frame {
             if (setup == null) Pick("Minecraft", versions.map { it to it }, version) { version = it }
-            Line(world?.get("name")?.text ?: "A new world", if (world == null) "Or use one of yours" else "A copy of it goes on the server", Modifier.row { pickingWorld = true }) { Chevron() }
+            if (!here) Line(world?.get("name")?.text ?: "A new world", if (world == null) "Or use one of yours" else "A copy of it goes on the server", Modifier.row { pickingWorld = true }) { Chevron() }
             Switch("Friends can join from anywhere", "Wisp gets it a free address through playit.gg.", everywhere) { everywhere = it }
             Switch("I agree to Minecraft's EULA", "Mojang's rules for running a server.", agreed) { agreed = it }
         }
         WebLink("Read the EULA on minecraft.net", "https://www.minecraft.net/eula", Modifier.padding(top = 6.dp))
-        Press(if (making) "Making it" else "Make the server", modifier = Modifier.padding(top = 20.dp).fillMaxWidth(), enabled = !making && agreed && name.isNotBlank() && (setup != null || version.isNotEmpty())) { make() }
+        Press(if (making) "Making it" else "Make the server", modifier = Modifier.padding(top = 20.dp).fillMaxWidth(), enabled = !making && agreed && name.isNotBlank() && (!here || owner.isBlank() || minecraftName.matches(owner.trim())) && (setup != null || version.isNotEmpty())) { make() }
     }
     ClothSheet(pickingWorld, { pickingWorld = false }) {
         if (world != null) Press("Use a new world", Kind.Wood, Modifier.padding(bottom = 14.dp).fillMaxWidth()) { world = null; pickingWorld = false }

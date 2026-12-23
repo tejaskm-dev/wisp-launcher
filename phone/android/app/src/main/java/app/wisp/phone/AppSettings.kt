@@ -41,6 +41,10 @@ fun Welcome() {
             Text("On your computer, open Wisp, go to Settings, then Phone, and press Link a phone.", Modifier.padding(top = 6.dp), style = fig(15.5, color = Ink.soft))
             Mascot(true, 96.dp, Modifier.align(Alignment.End).padding(end = 18.dp).offset(y = 3.dp))
             Press("Scan the code", modifier = Modifier.fillMaxWidth()) { Wisp.linking = true }
+            if (Here.can) Press("No computer? Host on this phone", Kind.Wood, Modifier.padding(top = 10.dp).fillMaxWidth()) {
+                Here.goAlone()
+                Wisp.open(Route.NewServer(Here.ID), Tab.Servers)
+            }
             UpdateCard()
         }
     }

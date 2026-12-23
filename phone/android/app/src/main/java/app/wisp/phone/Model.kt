@@ -48,6 +48,7 @@ sealed interface Route {
     data class Settings(val id: ServerID) : Route
     data class AllSettings(val id: ServerID) : Route
     data class Console(val id: ServerID) : Route
+    data class Spectate(val id: ServerID) : Route
     data class NewServer(val computer: String) : Route
     data class Moderate(val computer: String, val server: JSON) : Route
     data class Chat(val conversation: String) : Route
@@ -55,12 +56,18 @@ sealed interface Route {
     data object App : Route
 
     /** Screens you write on have the bottom edge to themselves. */
-    val hidesDock get() = this is Chat || this is Console || this is AddMods || this is NewServer
+    val hidesDock get() = this is Chat || this is Console || this is Spectate || this is AddMods || this is NewServer
 }
 
 @Immutable
 data class Computer(val id: String, val name: String, val way: String) {
     val reachable get() = way == "direct" || way == "relayed"
+
+    /** This phone, with servers of its own. */
+    val isHere get() = id == Here.ID
+
+    /** Its name inside a sentence. */
+    val said get() = if (isHere) "this phone" else name
 }
 
 class Toast(val text: String, val bad: Boolean = false, val open: Route? = null)
@@ -194,7 +201,7 @@ object Wisp {
         val wanted = everyServer.firstOrNull { it.first.key == start }?.first
         waitFor(9_000) { if (wanted != null) computer(wanted.computer)?.reachable == true else computers.isNotEmpty() && computers.none { it.way == "looking" } }
         for (computer in computers) if (computer.reachable && (wanted == null || wanted.computer == computer.id)) {
-            quiet { put(computer.id, ask(computer.id, "get_hosted_servers").all) }
+            quiet { readNow(computer.id) }
         }
         if (wanted != null) {
             val server = server(wanted)
@@ -288,7 +295,10 @@ object Wisp {
             "hosting" -> {
                 val id = payload["serverId"].text
                 when (payload["kind"].text) {
-                    "progress" -> progress[id] = payload["update"]
+                    "progress" -> {
+                        progress[id] = payload["update"]
+                        if (computer == Here.ID) Here.follow()
+                    }
                     "players" -> change(ServerID(computer, id)) { it.with("players" to payload["players"]) }
                     "lines" -> console[id]?.let { console[id] = (it + payload["lines"].all).takeLast(1500) }
                     "failed", "fixed" -> {
@@ -347,8 +357,12 @@ object Wisp {
                 state == "crashed" -> Feel.play(Cue.Wrong)
             }
         }
+        if (now[Here.ID].orEmpty().isNotEmpty() || was[Here.ID].orEmpty().isNotEmpty()) Here.follow()
         noted()
     }
+
+    /** Where a new server goes unless another place is picked: a computer that's on, or this phone. */
+    val makesOn get() = computers.firstOrNull { it.reachable && !it.isHere }?.id ?: if (Here.can) Here.ID else null
 
     fun take(found: JSON) {
         computers = found.all.map { Computer(it["id"].text, it["name"].text, it["way"].text) }
@@ -366,6 +380,8 @@ object Wisp {
         }
     }
 
+    suspend fun readNow(computer: String) = put(computer, ask(computer, "get_hosted_servers").all)
+
     fun readServers(computer: String) {
         soon("servers $computer") {
             val found = quiet { ask(computer, "get_hosted_servers") } ?: return@soon
@@ -377,7 +393,7 @@ object Wisp {
         readNews(computer)
     }
 
-    private fun readNews(computer: String) = soon("news", 400) { quiet { news = ask(computer, "get_notifications")["items"].all } }
+    private fun readNews(computer: String) = if (computer == Here.ID) Unit else soon("news", 400) { quiet { news = ask(computer, "get_notifications")["items"].all } }
 
     fun readFriends() = soon("friends") {
         quiet { friends = Engine.call("friends") }

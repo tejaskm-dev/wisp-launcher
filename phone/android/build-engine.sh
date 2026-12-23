@@ -20,6 +20,11 @@ for KIND in ${1:-arm64-v8a}; do
   V=${T//-/_}
   export "CC_$V=$BIN/${C}26-clang" "CXX_$V=$BIN/${C}26-clang++" "AR_$V=$BIN/llvm-ar" "CFLAGS_$V=$MAP" "CXXFLAGS_$V=$MAP" CARGO_TARGET_$(tr a-z A-Z <<< "$V")_LINKER=$BIN/${C}26-clang
   # 16 KB pages: newer phones need it.
-  cargo rustc --locked -p wisp-phone --lib --release --crate-type cdylib --target $T -- -C link-arg=-Wl,-z,max-page-size=16384 -C strip=symbols
+  cargo rustc --locked -p wisp-phone --lib --release --features playit --crate-type cdylib --target $T -- -C link-arg=-Wl,-z,max-page-size=16384 -C strip=symbols
   mkdir -p $OUT/$KIND && cp target/$T/release/libwisp_phone.so $OUT/$KIND/
+  # What starts Java for servers on the phone. It's a program, but Android only keeps files named
+  # like libraries where it may be run from. Java itself is only made for this kind of phone.
+  if [ $KIND = arm64-v8a ]; then
+    "$BIN/${C}26-clang" -O2 -Wall -Werror -fPIE -pie -Wl,-z,max-page-size=16384 -s -o $OUT/$KIND/libwispjava.so phone/android/starter/java.c -ldl
+  fi
 done

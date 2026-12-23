@@ -138,6 +138,7 @@ fun Friends() {
     TabPage(Tab.Friends, "Friends", 62.dp) {
         Top("Friends", true) { if (friends["enabled"].on) Press("Add friend", Kind.Wood, small = true) { adding = true } }
         Column(Modifier.padding(horizontal = 18.dp)) {
+            if (Wisp.computers.none { !it.isHere }) return@Column Empty("g-pair", "Friends come with your computer", "Link it under You, and your friends and chats are here too.")
             if (!friends.exists) return@Column Waiting()
             if (!friends["enabled"].on) return@Column Empty("g-pair", "Friends is off", "Turn it on in Wisp on your computer, under Friends. It shows here by itself.")
             Waiters()
@@ -588,7 +589,7 @@ fun You() {
             }
             Heading("Your computers")
             Frame {
-                Wisp.computers.forEach { computer ->
+                Wisp.computers.filter { !it.isHere }.forEach { computer ->
                     key(computer.id) {
                         var open by remember { mutableStateOf(false) }
                         val way = when (computer.way) { "direct" -> "Linked straight to this phone"; "relayed" -> "On, reached the long way: a little slower"; "looking" -> "Looking for it"; else -> "Off, or Wisp is closed there" }
@@ -603,7 +604,7 @@ fun You() {
                         }
                     }
                 }
-                Line("Link another computer", null, Modifier.row { Wisp.linking = true }, lead = { Pic("i-plus", Modifier.padding(horizontal = 5.dp).size(28.dp)) }) { Chevron() }
+                Line(if (Wisp.computers.none { !it.isHere }) "Link a computer" else "Link another computer", null, Modifier.row { Wisp.linking = true }, lead = { Pic("i-plus", Modifier.padding(horizontal = 5.dp).size(28.dp)) }) { Chevron() }
             }
             Small("Your computer has to be on, with Wisp open, for its servers. Friends and groups work without it.")
         }

@@ -54,7 +54,7 @@ android {
 
     sourceSets["main"].apply {
         // The pictures and letters are the iPhone app's own.
-        assets.directories += listOf("../../ios/Art", "../../ios/WidgetArt", "../../ios/Fonts")
+        assets.directories += listOf("../../ios/Art", "../../ios/WidgetArt", "../../ios/Fonts", "../../spectate")
         jniLibs.directories += engineDir.path
     }
 
@@ -63,7 +63,12 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     buildFeatures { compose = true }
-    packaging { resources.excludes += setOf("META-INF/*.version", "META-INF/**/LICENSE*", "kotlin/**", "DebugProbesKt.bin") }
+    packaging {
+        // Laid out as files: the one that starts Java for servers has to be run from its own.
+        jniLibs.useLegacyPackaging = true
+        jniLibs.keepDebugSymbols += "**/libwispjava.so"
+        resources.excludes += setOf("META-INF/*.version", "META-INF/**/LICENSE*", "kotlin/**", "DebugProbesKt.bin")
+    }
     lint { checkReleaseBuilds = false }
 }
 

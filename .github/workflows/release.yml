@@ -274,6 +274,9 @@ jobs:
           URL=$(printf '%s' "$URL" | tr -d '[:space:]')
           CODE=$(node scripts/tester-updates.mjs code)
           echo "::add-mask::$CODE"
+          # A server on the phone signs skins with the key every tester build trusts.
+          SEED=$(node scripts/tester-updates.mjs skin-seed)
+          echo "::add-mask::$SEED"
           PASSWORD=$(openssl rand -hex 24)
           echo "::add-mask::$PASSWORD"
           umask 077
@@ -287,6 +290,8 @@ jobs:
           openssl pkcs12 -export -name wisp -inkey "$RUNNER_TEMP/android.pem" -in "$CERT" -passout "pass:$PASSWORD" -out "$RUNNER_TEMP/android.p12"
           rm "$RUNNER_TEMP/android.pem"
           {
+            echo "WISP_TESTER=1"
+            echo "WISP_SKIN_SEED=$SEED"
             echo "WISP_TESTER_CODE=$CODE"
             echo "WISP_TESTER_FEED=${URL%/*}/tester.json"
             echo "WISP_ANDROID_KEYS=$RUNNER_TEMP/android.p12"

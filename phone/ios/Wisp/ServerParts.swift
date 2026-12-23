@@ -51,7 +51,7 @@ struct Mods: View {
                 if doing.on { Small("Changes count once the server restarts.") }
             }
         }
-        .task(id: server.modCount) { await read() }
+        .task(id: "\(server.modCount.int) \(doing.runs)") { await read() }
         .fileImporter(isPresented: $picking, allowedContentTypes: [UTType(filenameExtension: "jar") ?? .data]) { result in
             guard case .success(let url) = result else { return }
             Task { await send(url) }
@@ -267,7 +267,7 @@ struct World: View {
                 Frame {
                     ForEach(backups.all, id: \.["id"]) { backup in
                         HStack {
-                            Line(backup.label.some ?? ago(backup.createdAt.date), sub: "\(why(backup.reason.text)), \(Int64(backup.totalBytes.double).formatted(.byteCount(style: .file)))")
+                            Line(backup.label.some ?? ago(backup.createdAt.date), sub: "\(backup.label.some == nil ? why(backup.reason.text) : ago(backup.createdAt.date)), \(Int64(backup.totalBytes.double).formatted(.byteCount(style: .file)))")
                             Button("Go back") {
                                 wisp.question = Question(title: "Go back to this backup?", text: "The world becomes what it was \(agoSaid(backup.createdAt.date)). How it is now is backed up first.", yes: "Go back", no: "Keep it as it is") {
                                     Task { if await wisp.attempt({ _ = try await wisp.ask(id, "restore_server_backup", ["backup": backup.id]) }) { wisp.say("The world is back as it was"); await read() } }

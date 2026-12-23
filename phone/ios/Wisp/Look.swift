@@ -339,6 +339,8 @@ struct ClothSheet<Content: View>: View {
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
         }
         .scrollBounceBehavior(.basedOnSize)
+        // The app's own sign is behind the sheet.
+        .overlay(alignment: .bottom) { Notice(onlyBad: true).padding(.bottom, 14) }
         .foregroundStyle(Color.cream)
         .font(.fig(16))
         .presentationDetents([.height(height)])

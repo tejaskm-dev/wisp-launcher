@@ -103,7 +103,7 @@ fun Mods(id: ServerID) {
         }
     }
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { file -> if (file != null) go { if (sendFile(context, id, file)) read() } }
-    LaunchedEffect(server["modCount"].int) { read() }
+    LaunchedEffect(server["modCount"].int, doing.runs) { read() }
     Page(if (doing.plugins) "Plugins" else "Mods", "${server["name"].text}, ${doing.runs}") {
         if (!content.exists) return@Page Waiting()
         if (content["kind"].some == null) {
@@ -190,7 +190,7 @@ private fun ColumnScope.Platforms(id: ServerID, close: () -> Unit) {
     val now = server["software"].some ?: server["loader"].text
     SheetTitle("What should it run?", "The world, players and settings stay. A backup is a good idea first.")
     if (busy) Waiting() else Frame {
-        platforms.forEach { (key, name, about) ->
+        platforms.filter { id.computer != Here.ID || it.first in hereKinds }.forEach { (key, name, about) ->
             Line(name, about, Modifier.row(key != now) {
                 busy = true
                 go { if (Wisp.act(id, "set_server_platform", json("platform" to key), "It runs $name now")) close(); busy = false }
@@ -326,9 +326,9 @@ fun World(id: ServerID) {
                     saving = false
                 }
             }
-            Press("Swap world", Kind.Wood, enabled = !doing.awake) { swapping = true }
+            if (id.computer != Here.ID) Press("Swap world", Kind.Wood, enabled = !doing.awake) { swapping = true }
         }
-        if (doing.awake) Small("Stop the server to swap its world or go back to a backup.")
+        if (doing.awake) Small(if (id.computer == Here.ID) "Stop the server to go back to a backup." else "Stop the server to swap its world or go back to a backup.")
         Heading("Backups")
         Frame(Modifier.padding(bottom = 12.dp)) { Switch("Back up by itself", "Before it starts and when it stops. Only what changed takes room.", server["backups"].on) { on -> go { Wisp.act(id, "update_hosted_server", json("changes" to json("backups" to on))) } } }
         if (!backups.exists) return@Page Waiting()
@@ -337,7 +337,7 @@ fun World(id: ServerID) {
             gradually(backups.all).forEach { backup ->
                 val at = backup["createdAt"].date
                 val why = when (backup["reason"].text) { "manual" -> "By hand"; "before-restore" -> "Before going back"; "sync" -> "From sync"; else -> "By itself" }
-                Offer(backup["label"].some ?: ago(at), "$why, ${Formatter.formatShortFileSize(context, backup["totalBytes"].long)}", "Go back", enabled = !doing.awake) {
+                Offer(backup["label"].some ?: ago(at), "${if (backup["label"].some == null) why else ago(at)}, ${Formatter.formatShortFileSize(context, backup["totalBytes"].long)}", "Go back", enabled = !doing.awake) {
                     Wisp.question = Question("Go back to this backup?", "The world becomes what it was ${agoSaid(at)}. How it is now is backed up first.", "Go back", "Leave it") {
                         go { if (Wisp.attempt { Wisp.ask(id, "restore_server_backup", json("backup" to backup["id"])) }) { Wisp.say("The world is back as it was"); read() } }
                     }
@@ -487,20 +487,25 @@ fun Connections(id: ServerID) {
     Page("Ways in", server["name"].text) {
         Heading("From anywhere")
         Frame {
+            if (id.computer == Here.ID && server["address"].some != null) Small("Keep Wi-Fi or mobile data on: this phone is the server.", Modifier.padding(start = 9.dp, bottom = 4.dp))
             server["address"].some?.let { Copy("Works in any launcher", it) } ?: Line("No address yet", "Only people on your Wi-Fi can join by address.")
             server["code"].some?.let { Copy("Wisp code", it) }
             server["lanAddress"].some?.let { Copy("On your Wi-Fi", it) }
         }
-        val trouble = playit["problem"].some
+        val phone = id.computer == Here.ID
+        val link = phone && playit["builtIn"].on && (!playit["linked"].on || playit["problem"].some != null)
+        if (link) LaunchedEffect(Wisp.connections) { Here.readPlayit() }
+        if (link) LinkPlayit()
+        val trouble = playit["problem"].some.takeIf { !phone }
         if (trouble != null) Small("$trouble Open Wisp on ${Wisp.computer(id.computer)?.name ?: "your computer"} to link it: playit asks you to sign in there.", color = Ink.amber)
         // While Wisp tries by itself, the countdown has the button.
-        if (server["address"].some == null && server["addressProblem"].some == null) Press(if (busy == "address") "Getting it" else "Get an address", modifier = Modifier.padding(top = 12.dp).fillMaxWidth(), enabled = busy.isEmpty()) { run("address") { Wisp.act(id, "set_up_server_address", done = "It has an address now") } }
+        if (server["address"].some == null && server["addressProblem"].some == null && !link) Press(if (busy == "address") "Getting it" else "Get an address", modifier = Modifier.padding(top = 12.dp).fillMaxWidth(), enabled = busy.isEmpty()) { run("address") { Wisp.act(id, "set_up_server_address", done = "It has an address now") } }
         else if (server["address"].some != null) Press(if (busy == "check") "Checking" else "Check it", Kind.Wood, Modifier.padding(top = 12.dp).fillMaxWidth(), enabled = busy.isEmpty()) { run("check") { Wisp.attempt { check = Wisp.ask(id, "check_server_address") } } }
-        if (playit["builtIn"].on && playit["linked"].on && trouble == null) Playit(id)
+        if (playit["builtIn"].on && playit["linked"].on && trouble == null && !link) Playit(id)
         if (check.exists) Small(if (check["reachable"].on) "It answers from the internet, as a game would see it." else check["hint"].text)
 
-        Heading("Phones and consoles")
-        Frame {
+        if (!phone) Heading("Phones and consoles")
+        if (!phone) Frame {
             val words = server["phonesCannot"].some ?: if (!phones.exists) "Minecraft on phones, tablets and consoles." else phones["problem"].some ?: when (phones["state"].text) { "ready" -> "Ready"; "starting" -> "Getting ready"; "restart" -> "Restart the server once"; "stopped" -> "Ready when the server is on"; else -> "" }
             Switch("Phones can join", words, phones.exists, enabled = server["phonesCannot"].some == null) { on -> go { Wisp.act(id, "set_phones", json("on" to on)) } }
             val outside = phones["host"].some
@@ -515,8 +520,8 @@ fun Connections(id: ServerID) {
                 }
             }
         }
-        Heading("How it's reached")
-        Frame {
+        if (!phone) Heading("How it's reached")
+        if (!phone) Frame {
             Switch("Friends join through Wisp", "They press Join, and Wisp brings them the mods.", server["friendsJoin"].on) { set("friendsJoin", it) }
             Switch("Open the router's port", "A direct way in, where the router allows it.", server["openPort"].on) { set("openPort", it) }
         }

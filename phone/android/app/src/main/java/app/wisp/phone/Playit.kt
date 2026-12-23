@@ -92,7 +92,7 @@ private fun Holds(id: ServerID, account: JSON, room: Boolean, load: suspend () -
     if (tunnels.isNotEmpty()) Frame {
         tunnels.forEach { tunnel ->
             val name = tunnel["name"].some ?: "A tunnel without a name"
-            val whose = tunnel["server"].some?.let { "Used by your server $it" } ?: if (tunnel["here"].on) "On your computer, but no server uses it" else tunnel["computer"].some?.let { "Another computer or an old link ($it)" } ?: "No computer uses it"
+            val whose = tunnel["server"].some?.let { "Used by your server $it" } ?: if (tunnel["here"].on) if (id.computer == Here.ID) "On this phone, but no server uses it" else "On your computer, but no server uses it" else tunnel["computer"].some?.let { "Another computer or an old link ($it)" } ?: "No computer uses it"
             Offer(name, whose, "Remove") {
                 Wisp.question = Question("Remove $name?", tunnel["address"].some?.let { "$it stops working for good." } ?: "It has no address yet.", "Remove it", "Keep it", true) {
                     go { Wisp.attempt { Wisp.ask(id.computer, "remove_playit_tunnel", json("id" to tunnel["id"].text)) }; load() }

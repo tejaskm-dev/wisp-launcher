@@ -6,6 +6,7 @@ struct ServerPage: View {
     @State private var wisp = Wisp.shared
     @State private var inviting = false
     @State private var player: Named?
+    @State private var watching = false
 
     var body: some View {
         let server = wisp.server(id), doing = Doing(server), here = wisp.computer(id.computer)?.reachable == true
@@ -33,6 +34,7 @@ struct ServerPage: View {
                         Button("Invite") { inviting = true }.buttonStyle(.wood)
                     }
                     .padding(.top, 18)
+                    if server.worldExists.on, here { Button("Spectate") { watching = true }.buttonStyle(.shrine(.wood, wide: true)).padding(.top, 10) }
                     if let failure = server.failure.some, !doing.awake { Small(failure, color: .emberSoft) }
                     if doing.on, here { on(server, doing) }
                     Heading("Everything on it")
@@ -55,6 +57,7 @@ struct ServerPage: View {
         .keepsName(server.name.text, after: 190)
         .overlay(alignment: .topLeading) { BackButton().padding(.leading, 10) }
         .clothSheet(isPresented: $inviting) { Invite(id: id) }
+        .fullScreenCover(isPresented: $watching) { Spectate(id: id) }
         .clothSheet(item: $player) { PlayerSheet(id: id, name: $0.name) }
         .onChange(of: server.exists) { if !server.exists { wisp.back() } }
     }
