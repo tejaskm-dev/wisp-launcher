@@ -2,7 +2,8 @@
 //!
 //!   cargo run --release -p wisp-core --example spectate_serve -- <world folder> <game .jar>
 //!
-//! then open the preview with `?spectate=4620`. Players walk in circles.
+//! then open the preview with `?spectate=4620`. Players walk in circles. With
+//! `WALK=minecraft:the_nether` they stand about in the Nether.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
@@ -16,6 +17,7 @@ fn main() {
     let begun = Instant::now();
     let mut world = World::open(Path::new(&given[0]), Path::new(&given[1]), &[]).expect("the world and the game");
     let (spawn, time) = world.start();
+    let mut stood = None;
     println!("opened in {:?}; begins at {spawn:?}, time {time}; places {:?}; sheet {:?}", begun.elapsed(), world.dimensions(), world.sheet_size());
     for mut stream in TcpListener::bind(format!("127.0.0.1:{}", given.get(2).map_or("4620", String::as_str))).expect("a free port").incoming().flatten() {
         let mut reader = BufReader::new(stream.try_clone().expect("the connection"));
@@ -36,9 +38,9 @@ fn main() {
         let dimension = asked["dimension"].as_str().unwrap_or("minecraft:overworld").to_string();
         let answer: Vec<u8> = if first.contains("/open") {
             use base64::Engine as _;
-            let ground = world.ground(&dimension, spawn[0], spawn[2]);
+            let begins = world.begin(&dimension);
             let sheet = base64::engine::general_purpose::STANDARD.encode(world.sheet().expect("the sheet"));
-            serde_json::json!({ "sheet": sheet, "size": world.sheet_size(), "places": world.dimensions(), "start": [spawn[0], ground.unwrap_or(spawn[1]), spawn[2]], "time": time }).to_string().into_bytes()
+            serde_json::json!({ "sheet": sheet, "size": world.sheet_size(), "places": world.dimensions(), "start": begins, "time": time }).to_string().into_bytes()
         } else if first.contains("/chunks") {
             let wanted: Vec<Wanted> = asked["chunks"].as_array().into_iter().flatten().map(|one| Wanted { x: one[0].as_i64().unwrap_or(0) as i32, z: one[1].as_i64().unwrap_or(0) as i32, stamp: one[2].as_u64().unwrap_or(0) as u32, under: one[3].as_i64().zip(one[4].as_i64()).map(|(from, to)| (from as i32, to as i32)) }).collect();
             let begun = Instant::now();
@@ -52,7 +54,15 @@ fn main() {
                 let y = world.ground("minecraft:overworld", x.floor() as i32, z.floor() as i32).unwrap_or(spawn[1]) + 1;
                 serde_json::json!({ "name": name, "at": [x, y, z], "turn": [(t + off).to_degrees() % 360.0, 8.0], "dimension": "minecraft:overworld" })
             };
-            let players = [walk("Alex", 0.0, 9.0, &mut world), walk("Steve", 2.0, 16.0, &mut world)];
+            let mut players = [walk("Alex", 0.0, 9.0, &mut world), walk("Steve", 2.0, 16.0, &mut world)];
+            if let Ok(place) = std::env::var("WALK") {
+                let [x, y, z] = *stood.get_or_insert_with(|| world.begin(&place));
+                for (index, player) in players.iter_mut().enumerate() {
+                    player["dimension"] = place.as_str().into();
+                    player["at"] = serde_json::json!([f64::from(x) + 0.5 + index as f64 * 2.0, y + 1, f64::from(z) + 0.5]);
+                    player["under"] = true.into();
+                }
+            }
             serde_json::json!({ "players": players, "time": time, "running": true }).to_string().into_bytes()
         };
         let _ = write!(stream, "HTTP/1.1 200 OK\r\naccess-control-allow-origin: *\r\naccess-control-allow-headers: *\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", answer.len());

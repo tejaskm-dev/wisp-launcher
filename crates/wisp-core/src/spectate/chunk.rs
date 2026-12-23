@@ -68,6 +68,20 @@ pub fn stamps(regions: &Path, rx: i32, rz: i32) -> Option<Vec<u32>> {
     Some((0..1024).map(|index| if number(index * 4) == 0 { 0 } else { number(4096 + index * 4).max(1) }).collect())
 }
 
+/// Where every chunk is that has been saved at all, finished or not.
+pub fn saved(regions: &Path) -> Vec<(i32, i32)> {
+    let named = |name: &str| {
+        let mut parts = name.strip_prefix("r.")?.strip_suffix(".mca")?.split('.').map(str::parse::<i32>);
+        Some((parts.next()?.ok()?, parts.next()?.ok()?))
+    };
+    let mut found = Vec::new();
+    for (rx, rz) in std::fs::read_dir(regions).into_iter().flatten().flatten().filter_map(|file| named(file.file_name().to_str()?)) {
+        let stamps = stamps(regions, rx, rz).unwrap_or_default();
+        found.extend(stamps.iter().enumerate().filter(|(_, stamp)| **stamp != 0).map(|(index, _)| (rx * 32 + (index & 31) as i32, rz * 32 + (index >> 5) as i32)));
+    }
+    found
+}
+
 /// A chunk as the server last saved it, if it's one players could see.
 pub fn read(regions: &Path, x: i32, z: i32, models: &mut Models) -> Option<Chunk> {
     decode(&nbt::parse(&bytes(regions, x, z)?).ok()?, models)

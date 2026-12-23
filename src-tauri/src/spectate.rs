@@ -105,11 +105,10 @@ pub async fn spectate_open(id: String, dimension: String, app: AppHandle) -> Res
     *lock(&watched.looked) = Instant::now();
     blocking(move || {
         let mut world = lock(&watched.world);
-        let ([x, y, z], time) = world.start();
-        let (x, z) = if dimension == "minecraft:the_nether" { (x / 8, z / 8) } else if dimension == "minecraft:the_end" { (0, 0) } else { (x, z) };
-        let y = if dimension == "minecraft:the_nether" { 60 } else { world.ground(&dimension, x, z).unwrap_or(y) };
+        let (_, time) = world.start();
+        let start = world.begin(&dimension);
         let sheet = world.sheet().map_err(|error| error.to_string())?;
-        Ok(Opened { sheet: base64::engine::general_purpose::STANDARD.encode(sheet), size: world.sheet_size(), places: world.dimensions(), start: [x, y, z], time })
+        Ok(Opened { sheet: base64::engine::general_purpose::STANDARD.encode(sheet), size: world.sheet_size(), places: world.dimensions(), start, time })
     })
     .await
 }

@@ -9,7 +9,7 @@ pub mod live;
 mod mesh;
 mod models;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -21,12 +21,20 @@ use models::Models;
 
 /// How many read chunks are kept, for their neighbours' edges and the next look.
 const KEPT: usize = 2048;
+/// Fewer finished chunks than this and nobody has been there: Paper makes one of every place by
+/// itself, while a single player has hundreds around them.
+const BEEN: usize = 9;
+/// Where somebody who begins looking is, from the spot they look at. src/spectate/view.ts puts
+/// them there.
+const BACK: [f64; 3] = [14.7, 24.0, -21.5];
 
 /// One world being looked at.
 pub struct World {
     folder: PathBuf,
     models: Models,
     chunks: HashMap<(String, i32, i32), (u32, Option<Arc<Chunk>>)>,
+    /// The places somebody has been to, once that's known.
+    been: HashSet<String>,
 }
 
 /// A chunk to draw.
@@ -52,7 +60,7 @@ pub struct Wanted {
 impl World {
     /// `game` is the player's own Minecraft of the server's version; `mods` the server's.
     pub fn open(folder: &Path, game: &Path, mods: &[PathBuf]) -> std::io::Result<World> {
-        Ok(World { folder: folder.to_path_buf(), models: Models::open(game, mods)?, chunks: HashMap::new() })
+        Ok(World { folder: folder.to_path_buf(), models: Models::open(game, mods)?, chunks: HashMap::new(), been: HashSet::new() })
     }
 
     /// The texture sheet, as a PNG.
@@ -120,19 +128,78 @@ impl World {
         (top != i16::MIN).then_some(top.into())
     }
 
-    /// Which of the game's places this world has saved anything of.
-    pub fn dimensions(&self) -> Vec<String> {
-        let mut found: Vec<String> = ["minecraft:overworld", "minecraft:the_nether", "minecraft:the_end"].into_iter().filter(|name| chunk::region_dir(&self.folder, name).is_some_and(|dir| std::fs::read_dir(dir).is_ok_and(|mut files| files.next().is_some()))).map(str::to_string).collect();
+    /// The places in this world somebody has been to.
+    pub fn dimensions(&mut self) -> Vec<String> {
+        let mut found: Vec<String> = ["minecraft:overworld", "minecraft:the_nether", "minecraft:the_end"].into_iter().map(str::to_string).collect();
         // Mods' own.
         for space in std::fs::read_dir(self.folder.join("dimensions")).into_iter().flatten().flatten() {
             for place in std::fs::read_dir(space.path()).into_iter().flatten().flatten() {
                 let name = format!("{}:{}", space.file_name().to_string_lossy(), place.file_name().to_string_lossy());
-                if !found.contains(&name) && place.path().join("region").is_dir() && !name.starts_with("minecraft:") {
+                if !found.contains(&name) && place.path().join("region").is_dir() {
                     found.push(name);
                 }
             }
         }
+        found.retain(|name| name == "minecraft:overworld" || self.been_to(name));
         found
+    }
+
+    fn been_to(&mut self, dimension: &str) -> bool {
+        if !self.been.contains(dimension) && self.finished(dimension, 0, 0).take(BEEN).count() == BEEN {
+            self.been.insert(dimension.to_string());
+        }
+        self.been.contains(dimension)
+    }
+
+    /// The chunks of a place that players could see, the nearest to somewhere first.
+    fn finished(&mut self, dimension: &str, x: i32, z: i32) -> impl Iterator<Item = (i32, i32, Chunk)> {
+        let regions = chunk::region_dir(&self.folder, dimension);
+        let mut saved: Vec<(i32, i32)> = regions.iter().flat_map(|regions| chunk::saved(regions)).collect();
+        saved.sort_by_key(|(cx, cz)| (i64::from(cx - (x >> 4))).pow(2) + (i64::from(cz - (z >> 4))).pow(2));
+        saved.into_iter().filter_map(move |(cx, cz)| Some((cx, cz, chunk::read(regions.as_ref()?, cx, cz, &mut self.models)?)))
+    }
+
+    /// Where to begin looking at a place: on the ground, or in the Nether in a cave with a clear
+    /// view of it, and somewhere that's saved.
+    pub fn begin(&mut self, dimension: &str) -> [i32; 3] {
+        let ([x, y, z], _) = self.start();
+        if dimension == "minecraft:the_nether" {
+            return self.clearing(dimension, x / 8, z / 8).unwrap_or([x / 8, 60, z / 8]);
+        }
+        let (x, z) = if dimension == "minecraft:the_end" { (0, 0) } else { (x, z) };
+        if let Some(ground) = self.ground(dimension, x, z) {
+            return [x, ground, z];
+        }
+        let near = self.finished(dimension, x, z).find_map(|(cx, cz, chunk)| (0..256).find(|column| chunk.top[*column] != i16::MIN).map(|column| [cx * 16 + (column & 15) as i32, chunk.top[column].into(), cz * 16 + (column >> 4) as i32]));
+        near.unwrap_or([x, y, z])
+    }
+
+    /// The nearest spot in a cave that nothing stands in front of, or the clearest there is.
+    fn clearing(&mut self, dimension: &str, x: i32, z: i32) -> Option<[i32; 3]> {
+        let near: Vec<(i32, i32, Chunk)> = self.finished(dimension, x, z).take(256).collect();
+        let by_place: HashMap<(i32, i32), &Chunk> = near.iter().map(|(cx, cz, chunk)| ((*cx, *cz), chunk)).collect();
+        let open = |[x, y, z]: [i32; 3]| by_place.get(&(x >> 4, z >> 4)).is_some_and(|chunk| self.models.look(chunk.block((x & 15) as usize, y, (z & 15) as usize)).nothing);
+        const STEPS: i32 = 40;
+        let mut best: Option<(i32, [i32; 3])> = None;
+        for (cx, cz, _) in &near {
+            for (dx, dz) in [(4, 4), (12, 12), (4, 12), (12, 4)] {
+                for y in 20..100 {
+                    let spot = [cx * 16 + dx, y, cz * 16 + dz];
+                    let above = [spot[0], y + 1, spot[2]];
+                    if open(spot) || !open(above) {
+                        continue;
+                    }
+                    let clear = (1..=STEPS).take_while(|step| open(std::array::from_fn(|axis| (f64::from(above[axis]) + BACK[axis] * f64::from(*step) / f64::from(STEPS)).floor() as i32))).count() as i32;
+                    if clear == STEPS {
+                        return Some(spot);
+                    }
+                    if best.is_none_or(|(most, _)| clear > most) {
+                        best = Some((clear, spot));
+                    }
+                }
+            }
+        }
+        best.map(|(_, spot)| spot)
     }
 
     /// Where the world begins for new players, and what time it is there.
@@ -203,5 +270,79 @@ mod tests {
             back.extend((0..CORNER).map(|byte| sorted[head + byte * corners + corner]));
         }
         assert_eq!(back, packed);
+    }
+
+    /// A world with one chunk of the Nether that its server made by itself, then with somebody
+    /// having been there.
+    #[test]
+    fn only_offers_places_somebody_has_been_to() {
+        let folder = std::env::temp_dir().join(format!("wisp-places-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let regions = folder.join("dimensions/minecraft/the_nether/region");
+        std::fs::create_dir_all(&regions).unwrap();
+        // Lava up to 47, then open up to the roof. (It needs none of the game's pictures.)
+        let sections: Vec<String> = (0..8).map(|y| format!("{y}:{}", if y < 3 || y == 7 { "minecraft:lava" } else { "minecraft:air" })).collect();
+        let write = |many: usize| {
+            let mut file = vec![0u8; 8192];
+            for index in 0..many {
+                let at = file.len() / 4096;
+                file[index * 4..index * 4 + 4].copy_from_slice(&((at as u32) << 8 | 1).to_be_bytes());
+                file[4096 + index * 4..4100 + index * 4].copy_from_slice(&7u32.to_be_bytes());
+                let mut packed = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+                std::io::Write::write_all(&mut packed, &test_chunk(&sections)).unwrap();
+                let packed = packed.finish().unwrap();
+                let mut sector = Vec::new();
+                sector.extend((packed.len() as u32 + 1).to_be_bytes());
+                sector.push(2);
+                sector.extend(packed);
+                sector.resize(4096, 0);
+                file.extend(sector);
+            }
+            std::fs::write(regions.join("r.0.0.mca"), file).unwrap();
+        };
+        let game = folder.join("game.jar");
+        zip::ZipWriter::new(std::fs::File::create(&game).unwrap()).finish().unwrap();
+        let mut world = World::open(&folder, &game, &[]).unwrap();
+        write(1);
+        assert_eq!(world.dimensions(), ["minecraft:overworld"]);
+        write(32);
+        assert_eq!(world.dimensions(), ["minecraft:overworld", "minecraft:the_nether"]);
+        let [x, y, z] = world.begin("minecraft:the_nether");
+        assert!((0..512).contains(&x) && (0..16).contains(&z), "{x} {z}");
+        assert_eq!(y, 47);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// A finished chunk of whole sections, "number:block" each, as its server writes it.
+    fn test_chunk(sections: &[String]) -> Vec<u8> {
+        fn text(out: &mut Vec<u8>, value: &str) {
+            out.extend((value.len() as u16).to_be_bytes());
+            out.extend(value.as_bytes());
+        }
+        fn named(out: &mut Vec<u8>, kind: u8, name: &str) {
+            out.push(kind);
+            text(out, name);
+        }
+        let mut out = Vec::new();
+        named(&mut out, 10, "");
+        named(&mut out, 8, "Status");
+        text(&mut out, "minecraft:full");
+        named(&mut out, 9, "sections");
+        out.push(10);
+        out.extend((sections.len() as u32).to_be_bytes());
+        for section in sections {
+            let (y, block) = section.split_once(':').unwrap();
+            named(&mut out, 1, "Y");
+            out.push(y.parse().unwrap());
+            named(&mut out, 10, "block_states");
+            named(&mut out, 9, "palette");
+            out.push(10);
+            out.extend(1u32.to_be_bytes());
+            named(&mut out, 8, "Name");
+            text(&mut out, block);
+            out.extend([0, 0, 0]);
+        }
+        out.push(0);
+        out
     }
 }

@@ -286,6 +286,7 @@ export class WorldView {
   }
 
   visit(place: string) {
+    this.touched = true;
     this.mode = { kind: "fly" };
     void this.go(place, true);
   }
@@ -529,8 +530,9 @@ export class WorldView {
       if (!figure) this.mode = { kind: "fly" };
       else if (figure.seen.dimension !== this.place) void this.go(figure.seen.dimension);
     } else if (!this.touched) {
-      // Somebody is on: that's what there is to see.
-      const first = [...this.figures.values()].find((figure) => figure.seen.dimension === this.place);
+      // Somebody is on: that's what there is to see, wherever they are.
+      const all = [...this.figures.values()];
+      const first = all.find((figure) => figure.seen.dimension === this.place) ?? all[0];
       if (first) {
         this.follow(first.seen.name);
         this.touched = false;
