@@ -304,7 +304,9 @@ jobs:
       - name: Build
         working-directory: phone/android
         run: |
-          ./gradlew --console=plain :app:assembleRelease -Pkinds="$KINDS" -Pnumber="${{ github.run_number }}"
+          build() { ./gradlew --console=plain :app:assembleRelease -Pkinds="$KINDS" -Pnumber="${{ github.run_number }}"; }
+          # Once more when it fails: a dropped download shouldn't cost every tester their update.
+          build || { sleep 20; build; }
           cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/Wisp.apk"
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$RUNNER_TEMP/Wisp.apk"
 
