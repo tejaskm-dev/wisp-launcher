@@ -2,10 +2,11 @@
 //! who's on, and stopping it carefully so it saves its world first.
 
 use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
@@ -17,6 +18,10 @@ use super::install::StartPlan;
 const CONSOLE_LINES: usize = 1500;
 /// How long a server gets to save and stop before it's ended.
 const STOP_GRACE: Duration = Duration::from_secs(90);
+/// How long a server that has closed its worlds may go without a word before it's told to end.
+/// Some mods leave a connection open that keeps it running with nothing left to do (Floodgate on
+/// Fabric does). Without a way to ask nicely (Windows), it gets longer.
+const LINGERS: Duration = if cfg!(unix) { Duration::from_secs(8) } else { Duration::from_secs(20) };
 /// Console lines are passed on in batches this far apart, not one event per line.
 const BATCH_EVERY: Duration = Duration::from_millis(120);
 
@@ -101,7 +106,9 @@ pub fn read_line(line: &str) -> Option<Said> {
     }
     let name_before = |suffix: &str| {
         let name = message.strip_suffix(suffix)?;
-        (!name.is_empty() && name.len() <= 16 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')).then(|| name.to_string())
+        // Players on phones have a dot before their name (Floodgate's doing).
+        let plain = name.strip_prefix('.').unwrap_or(name);
+        (!plain.is_empty() && name.len() <= 17 && plain.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')).then(|| name.to_string())
     };
     if let Some(name) = name_before(" joined the game") {
         return Some(Said::Joined(name));
@@ -122,6 +129,11 @@ fn level_of(line: &str) -> &'static str {
     }
 }
 
+/// Whether the server still has one of its worlds open (Bukkit's keep each dimension in its own).
+fn world_open(dir: &Path) -> bool {
+    std::fs::read_dir(dir).into_iter().flatten().flatten().any(|entry| crate::worlds::is_open(&entry.path()))
+}
+
 type Events = Arc<dyn Fn(ServerEvent) + Send + Sync>;
 
 pub struct ServerProcess {
@@ -135,6 +147,9 @@ pub struct ServerProcess {
     exit: Mutex<Option<Exit>>,
     reason: Mutex<Option<&'static str>>,
     kill: Mutex<Option<oneshot::Sender<()>>>,
+    pid: Option<u32>,
+    dir: PathBuf,
+    last_said: Mutex<Instant>,
     lines: mpsc::UnboundedSender<ConsoleLine>,
     events: Events,
     now: fn() -> i64,
@@ -146,7 +161,10 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 /// Starts the server. `events` hears about console lines, the state and who's on as they change.
 pub fn start(plan: &StartPlan, now: fn() -> i64, events: Events) -> std::io::Result<Arc<ServerProcess>> {
-    let mut command = tokio::process::Command::new(&plan.java);
+    let mut command = match &plan.fence {
+        Some((fence, home)) => fence.command(&plan.java, home),
+        None => tokio::process::Command::new(&plan.java),
+    };
     command
         .args(&plan.args)
         .current_dir(&plan.dir)
@@ -172,6 +190,9 @@ pub fn start(plan: &StartPlan, now: fn() -> i64, events: Events) -> std::io::Res
         exit: Mutex::new(None),
         reason: Mutex::new(None),
         kill: Mutex::new(Some(kill_tx)),
+        pid: child.id(),
+        dir: plan.dir.clone(),
+        last_said: Mutex::new(Instant::now()),
         lines: lines_tx,
         events: events.clone(),
         now,
@@ -185,6 +206,7 @@ pub fn start(plan: &StartPlan, now: fn() -> i64, events: Events) -> std::io::Res
     if let Some(stderr) = child.stderr.take() {
         readers.push(tokio::spawn(read_output(stderr, process.clone())));
     }
+    tokio::spawn(process.clone().see_it_out(LINGERS));
     // Console lines go out in small batches.
     {
         let events = events.clone();
@@ -245,6 +267,7 @@ async fn read_output(stream: impl AsyncRead + Unpin, process: Arc<ServerProcess>
         if text.is_empty() {
             continue;
         }
+        *lock(&process.last_said) = Instant::now();
         process.heard(&text);
         process.log(ConsoleLine { at: (process.now)(), level: level_of(&text), text });
     }
@@ -412,6 +435,39 @@ impl ServerProcess {
         self.wait().await
     }
 
+    /// Once it's stopping, whoever asked for that: ends what's left of a server that has saved and
+    /// closed its worlds but doesn't go.
+    async fn see_it_out(self: Arc<Self>, lingers: Duration) {
+        let mut state = self.state.subscribe();
+        let _ = state.wait_for(|state| *state == RunState::Stopping || state.is_over()).await;
+        let mut closed_since: Option<Instant> = None;
+        loop {
+            if self.state().is_over() {
+                return;
+            }
+            if world_open(&self.dir) {
+                closed_since = None;
+            } else {
+                let quiet = closed_since.get_or_insert_with(Instant::now).elapsed().min(lock(&self.last_said).elapsed());
+                if quiet >= lingers {
+                    break;
+                }
+            }
+            tokio::time::sleep(lingers.min(Duration::from_secs(1))).await;
+        }
+        self.stop_asked.store(true, Ordering::SeqCst);
+        self.note("It saved and closed its world but didn't end by itself, so Wisp ended it.");
+        // Minecraft answers this by finishing what its own thread still does, then going.
+        #[cfg(unix)]
+        if let Some(pid) = self.pid.and_then(|pid| libc::pid_t::try_from(pid).ok()) {
+            unsafe { libc::kill(pid, libc::SIGTERM) };
+            if tokio::time::timeout(STOP_GRACE, self.wait()).await.is_ok() {
+                return;
+            }
+        }
+        self.kill();
+    }
+
     /// Ends the server at once, without saving.
     pub fn kill(&self) {
         self.stop_asked.store(true, Ordering::SeqCst);
@@ -452,6 +508,7 @@ mod tests {
         assert_eq!(read_line(r#"[12:00:01] [Server thread/INFO] [minecraft/DedicatedServer]: Done (21.40s)! For help, type "help""#), Some(Said::Ready));
         assert_eq!(read_line("[12:01:00] [Server thread/INFO]: Alex_2 joined the game"), Some(Said::Joined("Alex_2".into())));
         assert_eq!(read_line("[12:01:00] [Server thread/INFO] [minecraft/MinecraftServer]: Steve left the game"), Some(Said::Left("Steve".into())));
+        assert_eq!(read_line("[12:01:00] [Server thread/INFO]: .Alex_on_phone joined the game"), Some(Said::Joined(".Alex_on_phone".into())));
         // Chat that only looks like it.
         assert_eq!(read_line("[12:01:00] [Server thread/INFO]: <Steve> Alex joined the game"), None);
         // As 26.4.1 writes them.
@@ -489,7 +546,7 @@ while read line; do
     stop) echo '[12:00:04] [Server thread/INFO]: Stopping server'; exit 0 ;;
   esac
 done"#;
-        let plan = StartPlan { java: "/bin/sh".into(), args: vec!["-c".into(), script.into()], dir: dir.clone() };
+        let plan = StartPlan { java: "/bin/sh".into(), args: vec!["-c".into(), script.into()], dir: dir.clone(), fence: None };
         let heard = Arc::new(Mutex::new(Vec::new()));
         let events: Events = {
             let heard = heard.clone();
@@ -521,12 +578,39 @@ done"#;
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// One that saved, let go of its world and then hangs is ended; one still saving isn't.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn a_server_with_nothing_left_to_do_is_ended() {
+        let dir = std::env::temp_dir().join(format!("wisp-server-lingers-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("world")).unwrap();
+        std::fs::write(dir.join("world/session.lock"), "x").unwrap();
+        let script = r#"
+import fcntl, sys, time
+world = open('world/session.lock', 'r+')
+fcntl.lockf(world, fcntl.LOCK_EX)
+print('[12:00:04] [Server thread/INFO]: Stopping server', flush=True)
+time.sleep(1.5)
+open('saved', 'w').write('all of it')
+world.close()
+time.sleep(60)"#;
+        let plan = StartPlan { java: "/usr/bin/python3".into(), args: vec!["-c".into(), script.into()], dir: dir.clone(), fence: None };
+        let quiet: Events = Arc::new(|_| {});
+        let server = start(&plan, || 0, quiet).unwrap();
+        tokio::spawn(server.clone().see_it_out(Duration::from_millis(300)));
+        let exit = tokio::time::timeout(Duration::from_secs(20), server.wait()).await.expect("ended");
+        assert!(!exit.crashed, "{exit:?}");
+        assert_eq!(std::fs::read_to_string(dir.join("saved")).unwrap(), "all of it");
+        assert!(server.console().iter().any(|line| line.level == "wisp"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn a_server_that_dies_crashed_and_one_without_the_eula_says_so() {
         let dir = std::env::temp_dir().join(format!("wisp-server-crash-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let run = |script: &str| StartPlan { java: "/bin/sh".into(), args: vec!["-c".into(), script.into()], dir: dir.clone() };
+        let run = |script: &str| StartPlan { java: "/bin/sh".into(), args: vec!["-c".into(), script.into()], dir: dir.clone(), fence: None };
         let quiet: Events = Arc::new(|_| {});
         let crashed = start(&run("echo boom; exit 1"), || 0, quiet.clone()).unwrap().wait().await;
         assert_eq!(crashed, Exit { code: Some(1), crashed: true, reason: None });

@@ -269,6 +269,18 @@ pub enum Message {
         #[serde(default)]
         party_id: Option<String>,
     },
+    /// An instance the sender shares with the receiver, or a newer version of it (see `setups`):
+    /// one of `parts` messages, each with its share of the files.
+    Setup { setup: crate::setups::Setup, part: u32, parts: u32 },
+    /// What the receiver of a setup has of it, and whether they follow it (None: not said yet).
+    SetupHave {
+        id: String,
+        rev: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        following: Option<bool>,
+    },
+    /// The sender doesn't share this instance any more.
+    SetupEnded { id: String },
     /// The sender gave the receiver a role on a server they host, or changed it (`role` None:
     /// took it away). The receiver can then moderate it from their own Wisp.
     ServerRole {
@@ -572,6 +584,10 @@ pub enum Applied {
     JoinAnswered { from: String, session: String, offer: Option<crate::tunnel::Offer>, server: Option<ServerCard>, error: Option<String>, starting: bool },
     /// A friend's report of a join to a server we host that didn't work.
     JoinReported { from: String, server_id: Option<String>, report: crate::netlog::JoinReport },
+    /// Part of an instance a friend shares.
+    SetupArrived { from: String, setup: crate::setups::Setup, part: u32, parts: u32 },
+    SetupAnswered { from: String, id: String, rev: i64, following: Option<bool> },
+    SetupEnded { from: String, id: String },
     /// A friend gave us a role on their server (or changed it).
     RoleGiven { from: String, server: String, role: String },
     /// A friend took our role on their server away.
@@ -975,6 +991,13 @@ impl SocialData {
                 let error = error.map(|error| error.chars().filter(|c| !c.is_control()).take(NOTE_LIMIT).collect());
                 Applied::JoinAnswered { from: from.to_string(), session, offer, server: server.map(ServerCard::cleaned), error, starting }
             }
+            Message::Setup { setup, part, parts } => match setup.cleaned() {
+                Some(setup) if friend => Applied::SetupArrived { from: from.to_string(), setup, part, parts },
+                _ => Applied::Nothing,
+            },
+            Message::SetupHave { id, rev, following } if friend => Applied::SetupAnswered { from: from.to_string(), id, rev, following },
+            Message::SetupEnded { id } if friend => Applied::SetupEnded { from: from.to_string(), id },
+            Message::SetupHave { .. } | Message::SetupEnded { .. } => Applied::Nothing,
             Message::JoinReport { server_id, report } => {
                 if !friend {
                     return Applied::Nothing;

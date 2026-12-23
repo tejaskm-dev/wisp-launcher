@@ -5,6 +5,7 @@ mod app_icon;
 mod away;
 mod connections;
 mod fixes;
+mod fence;
 mod game_fixes;
 mod hosting;
 mod imports;
@@ -12,11 +13,13 @@ mod instance_page;
 mod library;
 mod logs;
 mod multiplayer;
+mod next_version;
 mod notifications;
 mod playit;
 mod protocol;
 mod self_update;
 mod server_chat;
+mod setups;
 mod shared_options;
 mod skins;
 mod social;
@@ -26,7 +29,7 @@ mod tester_updates;
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex as SyncMutex;
+use std::sync::{Arc, Mutex as SyncMutex};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -36,6 +39,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 use tokio::sync::oneshot;
 use wisp_core::accounts::{Account, AccountStore};
+use wisp_core::cleanup;
 use wisp_core::content::{self, ContentIndex, InstalledContent};
 use wisp_core::curseforge;
 use wisp_core::feeds::{self, PatchNote};
@@ -56,7 +60,8 @@ use wisp_core::modrinth::{
 use wisp_core::settings::{Settings, WhilePlaying, WindowMode};
 use wisp_core::skins::SkinStore;
 use wisp_core::snapshots::Snapshots;
-use wisp_core::storage::{self, StorageUsage};
+use wisp_core::resting;
+use wisp_core::storage::{self, StorageReport};
 use wisp_core::versions::{self, VersionList};
 use wisp_core::worlds::{self, WorldEntry};
 use wisp_core::{HttpClient, device, download_client, game_options, http_client};
@@ -725,6 +730,19 @@ fn fixing_message(count: usize) -> String {
     }
 }
 
+/// Mods that couldn't come back with a resting instance, shown the way a fix is.
+fn tell_lost(app: &AppHandle, instance_id: &str, lost: &[String]) {
+    if lost.is_empty() {
+        return;
+    }
+    let report = doctor::Report {
+        found: vec![format!("Modrinth no longer has {}.", lost.join(", "))],
+        unsolved: vec!["The rest of this instance is back as it was. Look for another version in Discover if you miss it.".into()],
+        ..Default::default()
+    };
+    let _ = app.emit(FIXED_EVENT, FixedEvent { instance_id: instance_id.to_string(), report });
+}
+
 /// Records a fix in the journal; its entry id is what Undo uses.
 fn record_fix(app: &AppHandle, instance_id: &str, report: &doctor::Report, after_crash: bool) -> Option<String> {
     let paths = app.try_state::<Paths>()?;
@@ -878,6 +896,66 @@ async fn play(
     let mut stop_requested = stop_requested;
     let mut retried = false;
     let outcome: Result<Option<(launch::Exit, Option<doctor::Report>)>, launch::LaunchError> = loop {
+        // A resting instance gets its mods back first.
+        if let Some(store) = &store
+            && instance_dir.as_deref().is_some_and(resting::is_resting)
+        {
+            let counter = Arc::new(launch::Progress::default());
+            let waking = resting::wake(&client, store, &id, options.concurrency, &counter);
+            tokio::pin!(waking);
+            let mut tick = tokio::time::interval(Duration::from_millis(200));
+            let woken = loop {
+                tokio::select! {
+                    woken = &mut waking => break Some(woken),
+                    _ = tick.tick() => report(LaunchUpdate::Downloading {
+                        done_bytes: counter.done_bytes.load(Ordering::Relaxed),
+                        total_bytes: counter.total_bytes.load(Ordering::Relaxed),
+                        done_files: counter.done_files.load(Ordering::Relaxed),
+                        total_files: counter.total_files.load(Ordering::Relaxed),
+                    }),
+                    _ = &mut stop_requested => break None,
+                }
+            };
+            match woken {
+                Some(Ok(lost)) => tell_lost(&app, &id, &lost),
+                Some(Err(error)) => break Err(launch::LaunchError::Resting(error.to_string())),
+                None => break Ok(None),
+            }
+            // How much memory Wisp picks goes by how many mods there are.
+            if options.instance.memory_mb.is_none() {
+                options.memory_mb = automatic_memory(&options.game_dir, settings.memory_mb).await;
+            }
+            library::journal_changed(&app);
+        }
+        // Following a friend's setup: what they changed comes in first. Being offline (or anything
+        // else going wrong) doesn't stop the game, it runs with what's there.
+        if !retried && setups::has_changes(&app, &id) {
+            let counter = Arc::new(launch::Progress::default());
+            let bringing = setups::bring_in(&app, &id, &counter);
+            tokio::pin!(bringing);
+            let mut tick = tokio::time::interval(Duration::from_millis(200));
+            let brought = loop {
+                tokio::select! {
+                    brought = &mut bringing => break Some(brought),
+                    _ = tick.tick() => report(LaunchUpdate::Downloading {
+                        done_bytes: counter.done_bytes.load(Ordering::Relaxed),
+                        total_bytes: counter.total_bytes.load(Ordering::Relaxed),
+                        done_files: counter.done_files.load(Ordering::Relaxed),
+                        total_files: counter.total_files.load(Ordering::Relaxed),
+                    }),
+                    _ = &mut stop_requested => break None,
+                }
+            };
+            match brought {
+                Some(Ok(Some(done))) => {
+                    setups::tell(&app, &done);
+                    options.instance = done.instance;
+                }
+                Some(Ok(None)) => {}
+                Some(Err(error)) => logs::info(wisp_core::applog::Category::Friends, "setups", &format!("Playing {id} without the friend's newest changes: {error}")),
+                None => break Ok(None),
+            }
+        }
         let attempt_started = now_ms();
         // Get the game ready and, meanwhile, look over the mods folder.
         let checking = {
@@ -1234,6 +1312,7 @@ async fn update_instance(
 /// Adds the performance mods to an instance, moving a vanilla one to Fabric first.
 #[tauri::command]
 async fn speed_up_instance(
+    app: AppHandle,
     instance_id: String,
     paths: State<'_, Paths>,
     settings: State<'_, SettingsState>,
@@ -1248,6 +1327,7 @@ async fn speed_up_instance(
     {
         return Err("Quit the game first: its mods can't change while it's running.".into());
     }
+    instance_page::awake(&app, &instance_id).await?;
     let concurrency = current_settings(&settings).concurrent_downloads as usize;
     let res = wisp_core::performance::speed_up(&network.downloads, &paths.instances(), &instance_id, concurrency)
         .await
@@ -1383,6 +1463,8 @@ async fn install_project(
     settings: State<'_, SettingsState>,
     network: State<'_, Network>,
 ) -> Result<Vec<InstalledContent>, String> {
+    // (What's needed and what's there already goes by its mods.)
+    instance_page::awake(&app, &instance_id).await?;
     let instances = paths.instances();
     let instance = instances
         .get(&instance_id)
@@ -1612,6 +1694,79 @@ fn start_modpack_job(
     Ok(job_id)
 }
 
+/// A Modrinth collection, by the id in its link.
+#[tauri::command]
+async fn get_collection(id: String, network: State<'_, Network>) -> Result<modrinth::Collection, String> {
+    modrinth::collection(&network.client, &id)
+        .await
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| "There's no collection at that link, or whoever made it keeps it private.".into())
+}
+
+/// Adds many Modrinth projects to an instance at once (a collection's), with what they need.
+/// Progress goes out on the install event under `job_id`; the answer says what couldn't come.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)] // Tauri hands state over as arguments.
+async fn install_projects(
+    instance_id: String,
+    project_ids: Vec<String>,
+    job_id: String,
+    title: String,
+    app: AppHandle,
+    paths: State<'_, Paths>,
+    settings: State<'_, SettingsState>,
+    network: State<'_, Network>,
+    launches: State<'_, Launches>,
+) -> Result<content::AddedMany, String> {
+    if library::busy(&launches, &instance_id) {
+        return Err("Close Minecraft first: the game is using this instance.".into());
+    }
+    let instance = paths.instances().get(&instance_id).ok_or("That instance no longer exists.")?;
+    let dir = paths.instances().dir_of(&instance_id).ok_or("That instance no longer exists.")?;
+    let say = |update: InstallUpdate| {
+        let event = InstallEvent { job_id: job_id.clone(), title: title.clone(), update };
+        if let Some(installs) = app.try_state::<Installs>() {
+            installs.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(job_id.clone(), event.clone());
+        }
+        let _ = app.emit(INSTALL_EVENT, event);
+    };
+    say(InstallUpdate::Preparing);
+    let concurrency = current_settings(&settings).concurrent_downloads as usize;
+    let counter = Arc::new(launch::Progress::default());
+    let work = async {
+        instance_page::awake(&app, &instance_id).await?;
+        let _held = wisp_core::cleanup::hold_files().await;
+        let scan = instance_page::scanned(&network, &dir).await?;
+        let have = scan.project_ids();
+        content::install_many(&network.downloads, &instance, &dir, &project_ids, &have, concurrency, &counter).await.map_err(|error| error.to_string())
+    };
+    tokio::pin!(work);
+    let mut tick = tokio::time::interval(Duration::from_millis(250));
+    let result = loop {
+        tokio::select! {
+            result = &mut work => break result,
+            _ = tick.tick() => {
+                let total_files = counter.total_files.load(Ordering::Relaxed);
+                if total_files > 0 {
+                    say(InstallUpdate::Downloading {
+                        done_bytes: counter.done_bytes.load(Ordering::Relaxed),
+                        total_bytes: counter.total_bytes.load(Ordering::Relaxed),
+                        done_files: counter.done_files.load(Ordering::Relaxed),
+                        total_files,
+                    });
+                }
+            }
+        }
+    };
+    app.state::<Installs>().0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&job_id);
+    if let Ok(done) = &result {
+        for item in done.added.iter().filter(|item| item.explicit) {
+            library::note_event(&app, Some(&instance_id), None, JournalEvent::ContentAdded { project_id: item.project_id.clone(), title: item.title.clone(), project_type: item.project_type.as_str().to_string(), version: item.version_number.clone(), dependencies: 0 });
+        }
+    }
+    result
+}
+
 #[tauri::command]
 async fn get_installs(installs: State<'_, Installs>) -> Result<Vec<InstallEvent>, String> {
     Ok(installs
@@ -1682,38 +1837,37 @@ async fn test_java(path: String) -> Result<JavaProbe, String> {
     launch::probe_java(Path::new(path.trim())).await
 }
 
+/// How much room everything takes: by kind, and for every instance, world and server.
 #[tauri::command]
-async fn get_storage_usage(paths: State<'_, Paths>) -> Result<StorageUsage, String> {
+async fn get_storage(paths: State<'_, Paths>) -> Result<StorageReport, String> {
     let dir = paths.data.clone();
-    tauri::async_runtime::spawn_blocking(move || storage::usage(&dir))
-        .await
-        .map_err(|error| error.to_string())
+    tauri::async_runtime::spawn_blocking(move || storage::report(&dir)).await.map_err(|error| error.to_string())
 }
 
-/// Deletes installers, modpack downloads and unpacked natives; returns the bytes freed.
+/// The instances and servers that are running or getting ready, whose files are left alone.
+fn in_use(launches: &Launches, hosting: &hosting::Hosting) -> std::collections::HashSet<String> {
+    let mut busy: std::collections::HashSet<String> = launches.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).keys().cloned().collect();
+    busy.extend(hosting.running());
+    busy
+}
+
+/// What `free_space` would free right now, by kind.
 #[tauri::command]
-async fn clear_cache(
-    paths: State<'_, Paths>,
-    launches: State<'_, Launches>,
-    installs: State<'_, Installs>,
-) -> Result<u64, String> {
-    if games_running(&launches) {
-        return Err("Close Minecraft first: a running game uses some of these files.".into());
-    }
-    let installing = !installs
-        .0
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .is_empty();
-    if installing {
+async fn plan_cleanup(paths: State<'_, Paths>, launches: State<'_, Launches>, hosting: State<'_, hosting::Hosting>) -> Result<cleanup::Plan, String> {
+    let (dir, busy) = (paths.data.clone(), in_use(&launches, &hosting));
+    tauri::async_runtime::spawn_blocking(move || cleanup::plan(&dir, &busy)).await.map_err(|error| error.to_string())
+}
+
+/// Deletes what no instance or server needs and stores repeated files once; returns the bytes
+/// freed. Never a world, a screenshot, a setting or anything Wisp can't get again.
+#[tauri::command]
+async fn free_space(paths: State<'_, Paths>, launches: State<'_, Launches>, hosting: State<'_, hosting::Hosting>, installs: State<'_, Installs>) -> Result<u64, String> {
+    if !installs.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).is_empty() {
         return Err("Wait for installs to finish first.".into());
     }
-    let dir = paths.data.clone();
-    let freed = tauri::async_runtime::spawn_blocking(move || storage::clear_cache(&dir))
-        .await
-        .map_err(|error| error.to_string())?
-        .map_err(|error| format!("Couldn't clear everything: {error}"))?;
-    logs::info(wisp_core::applog::Category::System, "storage", &format!("Cleared cache ({freed} bytes freed)"));
+    let (dir, busy) = (paths.data.clone(), in_use(&launches, &hosting));
+    let freed = tauri::async_runtime::spawn_blocking(move || cleanup::run(&dir, &busy)).await.map_err(|error| error.to_string())?.map_err(|error| error.to_string())?;
+    logs::info(wisp_core::applog::Category::System, "storage", &format!("Freed up space ({freed} bytes)"));
     Ok(freed)
 }
 
@@ -2019,6 +2173,7 @@ fn main() {
             app.manage(SettingsState(SyncMutex::new(loaded_settings)));
             app.manage(social::Social::new(data.join("social")));
             app.manage(notifications::Notifications::new(data.clone()));
+            app.manage(setups::SetupsState::new(&data));
             app.manage(server_chat::ServerChatState::new(data.join("social")));
             app.manage(Paths {
                 data,
@@ -2034,6 +2189,8 @@ fn main() {
             server_chat::start(app.handle());
             sync::start(app.handle());
             game_fixes::start(app.handle().clone());
+            next_version::start(app.handle().clone());
+            setups::start(app.handle().clone());
             logs::info(
                 wisp_core::applog::Category::Startup,
                 "setup",
@@ -2076,6 +2233,12 @@ fn main() {
             install_project,
             remove_content,
             instance_page::get_instance_items,
+            next_version::get_next_version,
+            setups::get_setups,
+            setups::share_setup,
+            setups::take_setup,
+            setups::leave_setup,
+            setups::bring_setup,
             instance_page::get_instance_updates,
             instance_page::set_item_enabled,
             instance_page::remove_item,
@@ -2102,13 +2265,18 @@ fn main() {
             imports::inspect_import_files,
             imports::add_content_files,
             get_installs,
+            get_collection,
+            install_projects,
             install_rosetta,
             get_system_memory,
             get_java_runtimes,
             delete_java_runtime,
             test_java,
-            get_storage_usage,
-            clear_cache,
+            get_storage,
+            instance_page::rest_instance,
+            instance_page::wake_instance,
+            plan_cleanup,
+            free_space,
             library::get_world_extras,
             library::open_world_folder,
             library::import_world,
@@ -2203,6 +2371,10 @@ fn main() {
             hosting::get_server_software_versions,
             hosting::get_server_content,
             hosting::pick_server_icon,
+            hosting::read_server_icon,
+            hosting::get_server_look,
+            hosting::set_server_look,
+            hosting::get_game_letters,
             hosting::join_server_address,
             hosting::look_up_server_code,
             hosting::join_server_code,
@@ -2223,6 +2395,12 @@ fn main() {
             hosting::roles::set_server_roles,
             hosting::moderation::get_moderated_servers,
             hosting::moderation::moderate_server,
+            fence::get_fence,
+            fence::set_fence,
+            fence::let_fence_link,
+            hosting::phones::check_phones,
+            hosting::phones::set_phones,
+            hosting::phones::get_phone_code,
             hosting::voice::set_up_voice_chat,
             hosting::voice::dismiss_voice_chat,
             hosting::voice::remove_voice_chat,

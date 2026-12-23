@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { clearNotifications, dismissNotification, getNotifications, markAllNotificationsRead, markNotificationRead, onNotification } from "../../data/api";
+import { clearNotifications, dismissNotification, getNotifications, getSetups, markAllNotificationsRead, markNotificationRead, onNotification } from "../../data/api";
 import type { NotificationAction, NotificationList, PageId, WispNotification } from "../../data/types";
 import { notificationTitle } from "../../lib/friends";
 import { useApp } from "../../state/AppContext";
@@ -15,7 +15,7 @@ const EMPTY: NotificationList = { items: [], unread: 0 };
  * says "in-app") pops up as a toast too.
  */
 export function useNotifications() {
-  const { navigate, openHosted, notify } = useApp();
+  const { navigate, openHosted, openInstance, notify, getSetup } = useApp();
   const [list, setList] = useState<NotificationList>(EMPTY);
 
   const reload = useCallback(() => {
@@ -42,12 +42,15 @@ export function useNotifications() {
         case "hosted-server":
           openHosted(target.serverId);
           break;
+        case "instance":
+          openInstance(target.instanceId);
+          break;
         case "page":
           navigate(target.page as PageId);
           break;
       }
     },
-    [navigate, openHosted],
+    [navigate, openHosted, openInstance],
   );
 
   const settle = useCallback((next: Promise<NotificationList>) => next.then(setList, () => {}), []);
@@ -66,6 +69,10 @@ export function useNotifications() {
         if (action.kind === "join-server") {
           requestFriendsView({ join: { code: action.code, serverId: action.serverId } });
           navigate("friends");
+        } else if (action.kind === "get-setup") {
+          const setup = (await getSetups()).following.find((one) => one.from === action.code && one.id === action.setupId);
+          if (!setup) throw new Error("They don't share that any more.");
+          getSetup(setup.from, setup.id, setup.name);
         } else if (action.kind === "open-chat") {
           requestFriendsView({ conversation: action.conversation });
           navigate("friends");
@@ -83,7 +90,7 @@ export function useNotifications() {
         notify({ tone: "info", title: "Couldn't do that", body: failure instanceof Error ? failure.message : String(failure) });
       }
     },
-    [navigate, notify, settle],
+    [navigate, notify, settle, getSetup],
   );
 
   useEffect(() => {
@@ -126,4 +133,5 @@ const ACTION_WORDS: Record<NotificationAction["kind"], string> = {
   "join-party": "Join",
   "join-server": "Join",
   "open-chat": "Reply",
+  "get-setup": "Get it",
 };

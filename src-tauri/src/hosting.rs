@@ -25,6 +25,7 @@ use tauri_plugin_opener::OpenerExt;
 use tokio::sync::oneshot;
 use wisp_core::hosting::install::{self, PrepareOptions};
 use wisp_core::hosting::content;
+use wisp_core::hosting::look;
 use wisp_core::hosting::mods::{self, SetAside};
 use wisp_core::hosting::pack::{self, Pack};
 use wisp_core::hosting::players::{self, List};
@@ -49,6 +50,7 @@ use wisp_core::netlog::Level;
 
 pub mod chat;
 pub mod moderation;
+pub mod phones;
 pub mod roles;
 pub mod voice;
 
@@ -80,12 +82,14 @@ struct Live {
     friends: Vec<String>,
     /// The router's opening for the server's port, when the server asks for one.
     port_mapping: Option<Arc<tunnel::upnp::Mapping>>,
+    /// Phones, when it started with them on.
+    phones: Option<phones::Running>,
     tasks: Vec<JoinHandle<()>>,
 }
 
 impl Live {
     fn preparing(keys: Keys) -> Self {
-        Self { process: None, preparing: Some(LaunchUpdate::Checking), link: None, keys, door: None, service: Arc::new(Service::default()), friends: Vec::new(), port_mapping: None, tasks: Vec::new() }
+        Self { process: None, preparing: Some(LaunchUpdate::Checking), link: None, keys, door: None, service: Arc::new(Service::default()), friends: Vec::new(), port_mapping: None, phones: None, tasks: Vec::new() }
     }
 }
 
@@ -144,17 +148,22 @@ pub struct Hosting {
     notes: SyncMutex<HashMap<String, Vec<String>>>,
     /// Why a server's playit address couldn't be made or checked, until it can.
     address_problems: SyncMutex<HashMap<String, AddressProblem>>,
+    /// Why phones can't come in from anywhere, by server.
+    phone_problems: SyncMutex<HashMap<String, String>>,
     /// Servers whose address is being asked of playit right now (how many are asking).
     address_asks: SyncMutex<HashMap<String, usize>>,
     /// Which run of tries for a server's address is the current one: a newer one takes over.
     address_tries: SyncMutex<HashMap<String, u64>>,
+    /// Servers whose look changed while they ran: when that run started, and the message its next
+    /// one starts with.
+    look_changed: SyncMutex<HashMap<String, (i64, String)>>,
 }
 
 fn lock<T>(mutex: &SyncMutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-fn store(paths: &Paths) -> ServerStore {
+pub(crate) fn store(paths: &Paths) -> ServerStore {
     ServerStore::new(paths.data.join("servers"))
 }
 
@@ -165,6 +174,20 @@ fn restore_points(paths: &Paths) -> Snapshots {
 
 fn snapshot_key(id: &str) -> String {
     format!("server:{id}")
+}
+
+/// The name of a running server that's played with an instance, if there is one.
+pub fn running_on(app: &AppHandle, instance_id: &str) -> Option<String> {
+    let running = app.state::<Hosting>().running();
+    let store = store(&app.state::<Paths>());
+    running.iter().filter_map(|id| store.get(id)).find(|server| server.instance_id.as_deref() == Some(instance_id)).map(|server| server.name)
+}
+
+impl Hosting {
+    /// The servers that are running, starting or stopping.
+    pub fn running(&self) -> Vec<String> {
+        lock(&self.live).keys().cloned().collect()
+    }
 }
 
 #[derive(Clone, Serialize)]
@@ -247,6 +270,10 @@ pub struct HostedView {
     account_full: bool,
     /// Simple Voice Chat is in its mods or plugins.
     voice_chat: bool,
+    /// Phones, once they're turned on.
+    phone_play: Option<phones::PhoneView>,
+    /// Why this kind of server can't take phones at all.
+    phones_cannot: Option<String>,
 }
 
 fn state_name(live: Option<&Live>, exit: Option<&Exit>) -> &'static str {
@@ -282,6 +309,7 @@ fn view(app: &AppHandle, server: HostedServer) -> HostedView {
     // Read before the view is put together: a lock taken inside it is held until it's done.
     let address_asking = lock(&hosting.address_asks).contains_key(&server.id);
     let address_problem = lock(&hosting.address_problems).get(&server.id).cloned();
+    let phone_problem = lock(&hosting.phone_problems).get(&server.id).cloned();
     let live = lock(&hosting.live);
     let current = live.get(&server.id);
     let state = state_name(current, exit.as_ref());
@@ -321,6 +349,8 @@ fn view(app: &AppHandle, server: HostedServer) -> HostedView {
         account_full: address_problem.as_ref().is_some_and(|problem| problem.full),
         address_problem: address_problem.map(|problem| problem.message),
         voice_chat: core_hosting::voice::has_voice_chat(&server, &dir),
+        phone_play: phones::seen(app, &server, current, phone_problem),
+        phones_cannot: core_hosting::phones::cannot(&server),
         server,
     }
 }
@@ -578,18 +608,108 @@ pub async fn remove_server_content(id: String, file: String, app: AppHandle) -> 
     Ok(content_view(&app, &server))
 }
 
-/// Picks a picture for the server's icon in the game's server list.
+// ── How it looks in the game's server list ──
+
+/// A server's look: what every player's Multiplayer list shows, whatever they play with.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LookView {
+    /// The message, with the game's colour codes in it.
+    motd: String,
+    /// The icon (a PNG data URL), if it has one.
+    icon: Option<String>,
+    /// Changed since the server started: players see it once it restarts.
+    waiting: bool,
+}
+
+/// When the run a server is in started, if it's in one.
+fn run_started(app: &AppHandle, id: &str) -> Option<i64> {
+    lock(&app.state::<Hosting>().live).get(id).and_then(|live| live.process.as_ref().map(|process| process.started_at()))
+}
+
+fn look_view(app: &AppHandle, id: &str, dir: &std::path::Path) -> LookView {
+    let started = run_started(app, id);
+    // A running server may have put its old message back in the file (see `keep_message`): the one
+    // that's waiting is the one that counts.
+    let changed = lock(&app.state::<Hosting>().look_changed).get(id).cloned();
+    LookView {
+        waiting: started.is_some() && changed.as_ref().map(|(run, _)| *run) == started,
+        motd: changed.map_or_else(|| Properties::read(dir).get("motd").unwrap_or_default().to_string(), |(_, motd)| motd),
+        icon: look::icon_of(dir).map(|png| look::png_url(&png)),
+    }
+}
+
 #[tauri::command]
-pub async fn pick_server_icon(id: String, app: AppHandle) -> Result<bool, String> {
-    use tauri_plugin_dialog::DialogExt;
+pub async fn get_server_look(id: String, app: AppHandle) -> Result<LookView, String> {
     let dir = store(&app.state::<Paths>()).dir_of(&id).ok_or(GONE)?;
-    let picked = app.dialog().file().set_title("Server icon").add_filter("Picture", &["png", "jpg", "jpeg"]).blocking_pick_file();
-    let Some(path) = picked.and_then(|file| file.into_path().ok()) else {
-        return Ok(false);
-    };
-    blocking(move || core_hosting::set_icon(&dir, &path)).await?;
+    Ok(look_view(&app, &id, &dir))
+}
+
+fn write_message(dir: &std::path::Path, motd: &str) -> Result<(), String> {
+    let mut properties = Properties::read(dir);
+    properties.set("motd", motd);
+    properties.write(dir).map_err(|error| error.to_string())
+}
+
+/// A message changed while the server ran, once more before it starts: a running server writes its
+/// whole settings file again when its whitelist is switched, with the message it started with.
+fn keep_message(app: &AppHandle, id: &str, dir: &std::path::Path) {
+    let changed = lock(&app.state::<Hosting>().look_changed).remove(id);
+    if let Some((_, motd)) = changed
+        && Properties::read(dir).get("motd") != Some(motd.as_str())
+    {
+        let _ = write_message(dir, &motd);
+    }
+}
+
+/// Saves the message and the icon together. A server reads both as it starts.
+#[tauri::command]
+pub async fn set_server_look(id: String, motd: String, icon: Option<String>, app: AppHandle) -> Result<LookView, String> {
+    let dir = store(&app.state::<Paths>()).dir_of(&id).ok_or(GONE)?;
+    let motd = motd.trim_end_matches(['\r', '\n']).to_string();
+    let (target, message) = (dir.clone(), motd.clone());
+    blocking(move || {
+        look::set_icon(&target, icon.as_deref())?;
+        write_message(&target, &message)
+    })
+    .await?;
+    {
+        let started = run_started(&app, &id);
+        let hosting = app.state::<Hosting>();
+        let mut changed = lock(&hosting.look_changed);
+        match started {
+            Some(started) => changed.insert(id.clone(), (started, motd)),
+            // Not running: the file is what it starts with, and nothing older may replace it.
+            None => changed.remove(&id),
+        };
+    }
     emit(&app, &id, Change::Changed);
-    Ok(true)
+    Ok(look_view(&app, &id, &dir))
+}
+
+/// Asks for a picture and hands it back as an icon, for the page to show before it's saved.
+#[tauri::command]
+pub async fn pick_server_icon(app: AppHandle) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let picked = app.dialog().file().set_title("Server icon").add_filter("Picture", &["png", "jpg", "jpeg", "webp"]).blocking_pick_file();
+    let Some(path) = picked.and_then(|file| file.into_path().ok()) else {
+        return Ok(None);
+    };
+    read_server_icon(path).await.map(Some)
+}
+
+/// A picture dropped on the page, as an icon.
+#[tauri::command]
+pub async fn read_server_icon(path: PathBuf) -> Result<String, String> {
+    blocking(move || look::icon_from(&path).map(|png| look::png_url(&png))).await
+}
+
+/// Minecraft's own letters for the preview, out of a copy of the game that's already here (the
+/// server's version first).
+#[tauri::command]
+pub async fn get_game_letters(version: Option<String>, app: AppHandle) -> Result<Option<look::GameLetters>, String> {
+    let versions = app.state::<Paths>().data.join("versions");
+    blocking(move || Ok(look::game_letters(&versions, version.as_deref()))).await
 }
 
 /// Puts a mod Wisp set aside back in the server (it starts with it from then on).
@@ -645,6 +765,9 @@ pub struct CreateServer {
     /// by itself (the host can still ask for one on its page).
     #[serde(default)]
     public: Option<bool>,
+    /// Its icon in the game's server list (a PNG data URL).
+    #[serde(default)]
+    list_icon: Option<String>,
 }
 
 /// The Minecraft versions a plugin server has builds for, newest first (empty: any release).
@@ -658,6 +781,22 @@ pub async fn get_server_software_versions(software: wisp_core::hosting::software
 /// joining, and everyone there sees everyone's skin.
 fn signs_in_through_wisp() -> bool {
     OFFLINE_ACCOUNTS
+}
+
+/// A new server's icon. One that can't be saved never stops the server being made: it starts
+/// without, and its page can set one.
+fn dress(dir: &std::path::Path, icon: Option<&str>) {
+    if let Some(icon) = icon
+        && let Err(error) = look::set_icon(dir, Some(icon))
+    {
+        crate::logs::record(wisp_core::applog::LogEntry::new(
+            now_ms(),
+            wisp_core::applog::LogLevel::Warn,
+            wisp_core::applog::Category::Hosting,
+            "hosting::look",
+            &format!("A new server was made without its icon: {error}"),
+        ));
+    }
 }
 
 #[tauri::command]
@@ -721,6 +860,7 @@ pub async fn create_hosted_server(request: CreateServer, app: AppHandle) -> Resu
         })
         .map_err(|error| error.to_string())?;
     let dir = store.dir_of(&server.id).ok_or(GONE)?;
+    dress(&dir, request.list_icon.as_deref());
     if let Some(instance_dir) = request.instance_id.as_deref().and_then(|id| instances.dir_of(id)) {
         let game_dir = instance_dir.join(GAME_DIR);
         let target = dir.clone();
@@ -749,6 +889,8 @@ pub struct ServerFromPack {
     /// As for any new server: `Some(false)` is friends with Wisp only.
     #[serde(default)]
     public: Option<bool>,
+    #[serde(default)]
+    list_icon: Option<String>,
 }
 
 /// Makes a server from a modpack file: its version and loader now, and on its first start the pack
@@ -775,6 +917,7 @@ pub async fn create_server_from_modpack(request: ServerFromPack, app: AppHandle)
     let new = NewServer { name, game_version: summary.game_version.clone(), loader: summary.loader, loader_version: None, instance_id: None, icon: None, properties, software: None };
     let server = store.create(new, now_ms()).map_err(|error| error.to_string())?;
     let dir = store.dir_of(&server.id).ok_or(GONE)?;
+    dress(&dir, request.list_icon.as_deref());
     let extension = if inspected.file_name.to_ascii_lowercase().ends_with(".mrpack") { "mrpack" } else { "zip" };
     let kept = format!(".wisp-modpack.{extension}");
     {
@@ -824,6 +967,7 @@ pub async fn add_server_files(id: String, files: Option<Vec<String>>, app: AppHa
         let is_jar = name.to_ascii_lowercase().ends_with(".jar");
         let outcome = match &instance {
             // Mods go into the instance, where players get them too (the server follows it).
+            Some((instance, instance_dir)) if is_jar && let Err(error) = crate::instance_page::awake(&app, &instance.id).await => Err(error),
             Some((instance, instance_dir)) if is_jar => wisp_core::imports::add_to_instance(&network.client, instance, instance_dir, &file).await.map(|done| vec![done.content.title]).map_err(|error| error.to_string()),
             _ => {
                 let (server, dir) = (server.clone(), dir.clone());
@@ -958,7 +1102,7 @@ pub async fn delete_hosted_server(id: String, app: AppHandle) -> Result<(), Stri
         return Err(STOP_FIRST.into());
     }
     let store = store(&app.state::<Paths>());
-    let tunnels: Vec<String> = store.get(&id).map(|server| server.tunnel.into_iter().chain(server.voice.and_then(|voice| voice.tunnel)).collect()).unwrap_or_default();
+    let tunnels: Vec<String> = store.get(&id).map(|server| server.tunnel.into_iter().chain(server.voice.and_then(|voice| voice.tunnel)).chain(server.phones.and_then(|phones| phones.tunnel)).collect()).unwrap_or_default();
     let dir = store.dir_of(&id).ok_or(GONE)?;
     let deleted = store.get(&id);
     blocking(move || crate::library::move_to_trash(&dir)).await?;
@@ -966,7 +1110,7 @@ pub async fn delete_hosted_server(id: String, app: AppHandle) -> Result<(), Stri
         let app = app.clone();
         tauri::async_runtime::spawn(async move { moderation::gone(&app, &server).await });
     }
-    // Its playit tunnels go too (the game's and voice chat's), so the account has room for
+    // Its playit tunnels go too (the game's, voice chat's and phones'), so the account has room for
     // another server's.
     for tunnel in tunnels {
         let app = app.clone();
@@ -1092,6 +1236,11 @@ async fn sync_from_instance(app: &AppHandle, server: &HostedServer, dir: &std::p
     let Some(instance_dir) = server.instance_id.as_deref().and_then(|instance| paths.instances().dir_of(instance)) else {
         return Ok(());
     };
+    // Resting: its mods come back first, or the server would lose them too.
+    if let Some(instance) = server.instance_id.as_deref().filter(|_| wisp_core::resting::is_resting(&instance_dir)) {
+        emit(app, &server.id, Change::Progress { update: LaunchUpdate::Fixing { message: "Bringing its mods back…".into() } });
+        crate::instance_page::awake(app, instance).await?;
+    }
     let scan = crate::instance_page::scanned(&network, &instance_dir).await?;
     let shareable = scan.shareable();
     // Left out: what Modrinth says never runs on a server and what crashed this one, but not
@@ -1198,6 +1347,7 @@ async fn start(app: &AppHandle, id: &str) -> Result<(), String> {
     let_owner_in(app, id, &dir).await;
     roles::before_start(app, id, &dir).await;
     voice::before_start(app, id);
+    phones::before_start(app, id).await;
 
     // The server listens on a port of its own on this computer, and Wisp takes players at the
     // server's port and passes them on: so friends' Wisps come in the same way, mods and skins and
@@ -1236,6 +1386,7 @@ async fn start(app: &AppHandle, id: &str) -> Result<(), String> {
         Arc::new(move |event: ServerEvent| match event {
             ServerEvent::Lines { lines } => {
                 chat::console(&app, &id, &lines);
+                phones::console(&app, &id, &lines);
                 emit(&app, &id, Change::Lines { lines });
             }
             ServerEvent::Players { players } => {
@@ -1258,6 +1409,7 @@ async fn start(app: &AppHandle, id: &str) -> Result<(), String> {
             ServerEvent::State { .. } => emit(&app, &id, Change::Changed),
         })
     };
+    keep_message(app, id, &dir);
     let running = process::start(&plan, now_ms, events).map_err(|error| format!("Couldn't start Java: {error}"))?;
     {
         let hosting = app.state::<Hosting>();
@@ -1286,6 +1438,7 @@ async fn start(app: &AppHandle, id: &str) -> Result<(), String> {
     }
     if server.open_port {
         open_port(app, id).await;
+        phones::open_ports(app, id).await;
     }
     // playit (builds that run its agent, once linked): the agent carries players from the
     // server's tunnel, and the tunnel is checked against the server, pointed at its port and made
@@ -1439,6 +1592,7 @@ async fn watch(app: AppHandle, id: String, running: Arc<ServerProcess>) {
         if let Some(mapping) = &ended.port_mapping {
             mapping.remove().await;
         }
+        phones::ended(ended.phones).await;
         for task in ended.tasks {
             task.abort();
         }
@@ -2231,11 +2385,19 @@ pub async fn get_server_players(id: String, app: AppHandle) -> Result<PlayersVie
 #[tauri::command]
 pub async fn set_server_player(id: String, list: List, name: String, add: bool, app: AppHandle) -> Result<PlayersView, String> {
     let name = name.trim().to_string();
-    if !wisp_core::accounts::valid_username(&name) {
+    if !players::valid_name(&name) {
         return Err("Minecraft names are 3 to 16 letters, numbers or underscores.".into());
     }
     let paths = app.state::<Paths>();
     let dir = store(&paths).dir_of(&id).ok_or(GONE)?;
+    // Players on phones (their names start with a dot) are only known to the running server.
+    if name.starts_with('.') {
+        let process = process_of(&app, &id).filter(|process| process.state() == RunState::Running).ok_or("Start the server first: players on phones are added while it runs.")?;
+        process.send(&list.command(add, &name)).await.map_err(|error| error.to_string())?;
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        emit(&app, &id, Change::Changed);
+        return get_server_players(id, app).await;
+    }
     // As the player really writes it, when Wisp has seen it (a server looks names up in lower
     // case, and for offline players the name's case decides who it is).
     let name = written_as(&app, &name);
@@ -2535,7 +2697,9 @@ pub async fn play_hosted_server(id: String, app: AppHandle) -> Result<String, St
                 std::fs::create_dir_all(game_dir.join("mods")).map_err(|error| error.to_string())?;
                 for entry in std::fs::read_dir(dir.join("mods")).into_iter().flatten().flatten() {
                     if entry.file_name().to_string_lossy().ends_with(".jar") {
-                        std::fs::copy(entry.path(), game_dir.join("mods").join(entry.file_name())).map_err(|error| error.to_string())?;
+                        if !wisp_core::share::put_same(&entry.path(), &game_dir.join("mods").join(entry.file_name())) {
+                            return Err(format!("Couldn't copy {}.", entry.file_name().to_string_lossy()));
+                        }
                     }
                 }
                 Ok(())
@@ -2908,6 +3072,7 @@ async fn pack_for(app: &AppHandle, server: &HostedServer, skin_port: Option<u16>
     let network = app.state::<Network>();
     let (mut pack, base) = match server.instance_id.as_deref().and_then(|id| paths.instances().dir_of(id)) {
         Some(instance_dir) => {
+            crate::instance_page::awake(app, server.instance_id.as_deref().unwrap_or_default()).await?;
             let scan = crate::instance_page::scanned(&network, &instance_dir).await?;
             (Pack::from_instance(server, &scan.shareable()), instance_dir.join(GAME_DIR))
         }

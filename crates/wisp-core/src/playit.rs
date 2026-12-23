@@ -205,6 +205,25 @@ fn udp_tunnels_in(data: &AgentRunDataV1) -> Vec<Tunnel> {
         .collect()
 }
 
+/// This computer's tunnels for phones (Bedrock players, through Geyser). Their address on record is
+/// the raw one; players type the tunnel's name instead (see `PhoneTunnel`).
+fn phone_tunnels_in(data: &AgentRunDataV1) -> Vec<Tunnel> {
+    data.tunnels
+        .iter()
+        .filter(|tunnel| tunnel.tunnel_type.as_deref() == Some("nethernet"))
+        .filter_map(|tunnel| {
+            Some(Tunnel {
+                id: tunnel.id.to_string(),
+                name: tunnel.name.clone(),
+                address: tunnel.display_address.clone(),
+                local_port: local_port_of(tunnel)?,
+                here: local_ip_of(tunnel).is_none_or(|ip| ip == "127.0.0.1" || ip == "localhost" || ip == "0.0.0.0"),
+                off_because: tunnel.disabled_reason.as_ref().map(|reason| reason.to_string()),
+            })
+        })
+        .collect()
+}
+
 async fn run_data(api: &PlayitApi) -> Result<AgentRunDataV1, PlayitError> {
     within(api.v1_agents_rundata()).await?.map_err(|error| match error {
         playit_api_client::api::ApiErrorNoFail::ApiError(answer) => turned_down(&answer),
@@ -364,6 +383,8 @@ enum Carries {
     Minecraft,
     /// A UDP port of its own (voice chat).
     Udp,
+    /// Phones, tablets and Windows' own Minecraft, through Geyser.
+    Phones,
 }
 
 /// What playit is told a UDP tunnel is for: it wants to know for any that isn't a game it lists.
@@ -377,6 +398,7 @@ fn new_tunnel(agent: uuid::Uuid, carries: Carries, name: &str, local_port: u16) 
         "name": name,
         "protocol": match carries {
             Carries::Minecraft => serde_json::json!({ "type": "tunnel-type", "details": "minecraft-java" }),
+            Carries::Phones => serde_json::json!({ "type": "tunnel-type", "details": "nethernet" }),
             Carries::Udp => serde_json::json!({ "type": "raw-ports", "details": { "port_type": "udp", "port_count": 1, "software_description": UDP_FOR } }),
         },
         "origin": { "type": "agent", "data": {
@@ -391,12 +413,16 @@ fn new_tunnel(agent: uuid::Uuid, carries: Carries, name: &str, local_port: u16) 
 
 /// The same, the older way.
 fn new_tunnel_older(agent: uuid::Uuid, carries: Carries, name: &str, local_port: u16) -> serde_json::Value {
-    let minecraft = carries == Carries::Minecraft;
+    let game = match carries {
+        Carries::Minecraft => Some("minecraft-java"),
+        Carries::Phones => Some("nethernet"),
+        Carries::Udp => None,
+    };
     serde_json::json!({
         "name": name,
-        "tunnel_type": minecraft.then_some("minecraft-java"),
-        "tunnel_description": (!minecraft).then_some(UDP_FOR),
-        "port_type": if minecraft { "tcp" } else { "udp" },
+        "tunnel_type": game,
+        "tunnel_description": game.is_none().then_some(UDP_FOR),
+        "port_type": match carries { Carries::Minecraft => "tcp", Carries::Phones => "both", Carries::Udp => "udp" },
         "port_count": 1,
         "origin": { "type": "agent", "data": { "agent_id": agent, "local_ip": "127.0.0.1", "local_port": local_port } },
         "enabled": true,
@@ -578,6 +604,87 @@ pub async fn keep_udp_tunnel(secret: &str, tunnel_id: Option<&str>, name: &str, 
         }
         settled => settled,
     }
+}
+
+/// A tunnel phones come in through.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PhoneTunnel {
+    pub id: String,
+    /// What players type, without a port: they always join on 19132, where playit listens for
+    /// the tunnel's name.
+    pub host: String,
+    /// Lets its holder answer as this tunnel: it goes into Geyser's settings and nowhere else
+    /// (never logged, never shown).
+    pub token: String,
+}
+
+/// Keeps the tunnel phones come in through (playit's "Minecraft Bedrock (NetherNet)") pointed at
+/// `local_port`, where Geyser listens: the one made before, or a new one. The token and the name
+/// come from playit's list of tunnels, a moment after the tunnel is there.
+pub async fn keep_phone_tunnel(secret: &str, tunnel_id: Option<&str>, name: &str, local_port: u16) -> Result<PhoneTunnel, PlayitError> {
+    let api = PlayitApi::create(API.into(), Some(secret.to_string()));
+    let data = run_data(&api).await?;
+    let tunnels = phone_tunnels_in(&data);
+    let mine = tunnels.iter().find(|tunnel| tunnel_id == Some(tunnel.id.as_str())).or_else(|| tunnels.iter().find(|tunnel| tunnel.local_port == local_port && tunnel.here));
+    let id = match mine {
+        Some(tunnel) => {
+            if tunnel.local_port != local_port || !tunnel.here {
+                let uuid = tunnel.id.parse::<uuid::Uuid>().map_err(|_| PlayitError::Changed(format!("a tunnel id that isn't one: {}", tunnel.id)))?;
+                point(&api, &data, uuid, local_port).await?;
+            }
+            tunnel.id.clone()
+        }
+        None => {
+            let named = tunnel_name(&format!("Wisp phones {name}"));
+            let no_room = || PlayitError::Tunnel("your playit account has no room for a tunnel for phones: delete one you don't need on playit.gg, under Tunnels".into());
+            let id = match waiting_for(&data, tunnel_id, &named, &Taken::default()) {
+                Some(id) => id,
+                None => create(secret, &data, Carries::Phones, &named, local_port).await.map_err(|error| if matches!(error, PlayitError::Full { .. }) { no_room() } else { error })?,
+            };
+            match settle(&api, &data, &id, local_port, phone_tunnels_in).await {
+                Ok(tunnel) => tunnel.id,
+                Err(PlayitError::Full { .. }) => {
+                    let _ = drop_tunnel(secret, &id).await;
+                    return Err(no_room());
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    };
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Some((host, token)) = phone_details(secret, &id).await? {
+            return Ok(PhoneTunnel { id, host, token });
+        }
+        if Instant::now() >= deadline {
+            return Err(PlayitError::Slow);
+        }
+        tokio::time::sleep(Duration::from_secs(3)).await;
+    }
+}
+
+/// A phone tunnel's name and token, from playit's list. (Asked for as plain JSON: playit's
+/// published client doesn't know the token yet.)
+async fn phone_details(secret: &str, id: &str) -> Result<Option<(String, String)>, PlayitError> {
+    let client = playit_api_client::http_client::HttpClient::new(API.into(), Some(format!("Agent-Key {}", secret.trim())));
+    let answer: ApiResult<serde_json::Value, ()> =
+        within(client.call(std::panic::Location::caller(), "/v1/tunnels/list", serde_json::json!({}))).await?.map_err(|error| PlayitError::Unreachable(format!("{error:?}")))?;
+    match answer {
+        ApiResult::Success(list) => Ok(phone_details_in(&list, id)),
+        ApiResult::Fail(()) => Err(PlayitError::Changed("playit wouldn't list this computer's tunnels".into())),
+        ApiResult::Error(answer) => Err(turned_down(&answer)),
+    }
+}
+
+/// The name players type (the account's own domain first, then playit's name for it), and the token.
+fn phone_details_in(list: &serde_json::Value, id: &str) -> Option<(String, String)> {
+    let tunnel = list["tunnels"].as_array()?.iter().find(|tunnel| tunnel["id"].as_str() == Some(id))?;
+    let token = tunnel["nethernet_token"].as_str().filter(|token| !token.is_empty())?;
+    let addresses = tunnel["connect_addresses"].as_array()?;
+    let of = |kind: &str, field: &str| addresses.iter().find(|address| address["type"].as_str() == Some(kind)).and_then(|address| address["value"][field].as_str());
+    let host = of("domain", "domain").or_else(|| of("auto", "address"))?;
+    let host = host.rsplit_once(':').filter(|(_, port)| port.bytes().all(|byte| byte.is_ascii_digit())).map_or(host, |(host, _)| host);
+    (!host.is_empty()).then(|| (host.to_string(), token.to_string()))
 }
 
 /// Deletes one of this computer's tunnels on playit.gg (its server was deleted, or doesn't want
@@ -889,6 +996,10 @@ mod tests {
         assert_eq!(minecraft["origin"]["data"]["config"]["fields"][1]["value"], "25568");
         assert_eq!(new_tunnel_older(agent, Carries::Minecraft, "Wisp Home", 25568)["tunnel_description"], serde_json::Value::Null);
         // A UDP tunnel says what it's for, either way (playit turns it down otherwise).
+        let phones = new_tunnel(agent, Carries::Phones, "Wisp phones Home", 19132);
+        assert_eq!(phones["protocol"], serde_json::json!({ "type": "tunnel-type", "details": "nethernet" }));
+        assert_eq!(new_tunnel_older(agent, Carries::Phones, "Wisp phones Home", 19132)["tunnel_type"], "nethernet");
+
         let voice = new_tunnel(agent, Carries::Udp, "Wisp voice Home", 24454);
         assert_eq!(voice["protocol"]["details"]["port_type"], "udp");
         assert!(!voice["protocol"]["details"]["software_description"].as_str().unwrap().is_empty());
@@ -1015,4 +1126,20 @@ mod tests {
         assert_ne!(code, claim_code());
         assert_eq!(claim_url("0a1b2c3d4e"), "https://playit.gg/claim/0a1b2c3d4e");
     }
+
+    #[test]
+    fn phones_get_the_tunnels_name_and_geyser_its_token() {
+        let list = serde_json::json!({ "tunnels": [
+            { "id": "other", "nethernet_token": "pnx1.1.no", "connect_addresses": [{ "type": "auto", "value": { "address": "other.tun.ply.gg:1" } }] },
+            { "id": "mine", "nethernet_token": "pnx1.7.yes", "connect_addresses": [
+                { "type": "addr4", "value": { "address": "203.0.113.5:63168" } },
+                { "type": "auto", "value": { "address": "malls-retriever.tun.ply.gg:63168" } },
+            ] },
+            { "id": "waiting", "nethernet_token": null, "connect_addresses": [{ "type": "auto", "value": { "address": "soon.tun.ply.gg" } }] },
+        ] });
+        assert_eq!(phone_details_in(&list, "mine"), Some(("malls-retriever.tun.ply.gg".into(), "pnx1.7.yes".into())));
+        assert_eq!(phone_details_in(&list, "waiting"), None, "no token yet");
+        assert_eq!(phone_details_in(&list, "gone"), None);
+    }
+
 }

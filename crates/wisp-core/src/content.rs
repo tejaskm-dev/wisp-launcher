@@ -384,6 +384,20 @@ pub async fn install(
         ));
     }
 
+    put_in(client, instance_dir, &index, planned, concurrency, &Arc::new(Progress::default())).await
+}
+
+/// Downloads what was planned into the instance, in place of older files of the same projects,
+/// and records it.
+async fn put_in(
+    client: &HttpClient,
+    instance_dir: &Path,
+    index: &ContentIndex,
+    mut planned: Vec<(InstalledContent, Download)>,
+    concurrency: usize,
+    progress: &Arc<Progress>,
+) -> Result<Vec<InstalledContent>, ContentError> {
+    let existing = index.list();
     // The mods already there, to tell a new dependency from another build of one the instance
     // has under a different file name (a modpack's, say).
     let before = if planned
@@ -398,11 +412,12 @@ pub async fn install(
         .iter()
         .map(|(_, download)| download.clone())
         .collect();
-    download_all(
+    crate::share::fetch(
         client,
+        instance_dir,
         downloads,
         concurrency,
-        &Arc::new(Progress::default()),
+        progress,
     )
     .await?;
     // Two copies of a mod stop the game: a dependency the instance already has keeps the copy
@@ -440,6 +455,137 @@ pub async fn install(
     }
     index.save(&items)?;
     Ok(planned.into_iter().map(|(item, _)| item).collect())
+}
+
+/// What adding many projects at once did.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AddedMany {
+    /// With anything they need (those aren't `explicit`).
+    pub added: Vec<InstalledContent>,
+    /// Titles of the ones it had already.
+    pub had: Vec<String>,
+    pub missing: Vec<NotAdded>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotAdded {
+    pub title: String,
+    /// "no build for Fabric 26.4"
+    pub why: String,
+}
+
+/// Looked up at once.
+const LOOKUPS: usize = 8;
+
+/// Adds many Modrinth projects (a collection's) with what they need: the newest build of each
+/// that fits. One that has none is left out and told about; `have` are the project ids the
+/// instance has already, whoever put them there. Nothing changes unless every download works.
+pub async fn install_many(client: &HttpClient, instance: &Instance, instance_dir: &Path, project_ids: &[String], have: &HashSet<String>, concurrency: usize, progress: &Arc<Progress>) -> Result<AddedMany, ContentError> {
+    use futures_util::{StreamExt, TryStreamExt};
+    let index = ContentIndex::new(instance_dir);
+    let mut result = AddedMany::default();
+    let mut planned: Vec<(InstalledContent, Download)> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut wave: Vec<String> = project_ids.to_vec();
+    let mut explicit = true;
+    // (A chain of needs that long is a mistake somewhere, not a pack.)
+    while !wave.is_empty() && seen.len() <= project_ids.len() + 10 * MAX_PROJECTS {
+        let mut wanted = Vec::new();
+        for ids in wave.chunks(100) {
+            for project in modrinth::projects(client, ids).await? {
+                if !seen.insert(project.id.clone()) {
+                    continue;
+                }
+                if have.contains(&project.id) {
+                    if explicit {
+                        result.had.push(project.title);
+                    }
+                    continue;
+                }
+                match project.project_type {
+                    ProjectType::Mod | ProjectType::Resourcepack | ProjectType::Shader => {}
+                    _ if !explicit => continue,
+                    kind => {
+                        let why = match kind {
+                            ProjectType::Modpack => "it's a whole modpack",
+                            ProjectType::Datapack => "it's a data pack, and those go into a world",
+                            _ => "it isn't something an instance can have",
+                        };
+                        result.missing.push(NotAdded { title: project.title, why: why.into() });
+                        continue;
+                    }
+                }
+                match compatible_loaders(instance.loader, project.project_type) {
+                    Some(loaders) => wanted.push((project, loaders)),
+                    None if explicit => result.missing.push(NotAdded { title: project.title, why: "plain Minecraft can't run mods".into() }),
+                    None => {}
+                }
+            }
+        }
+        // (Boxed, or the compiler can't tell that this can move between threads.)
+        type Lookup<'a> = futures_util::future::BoxFuture<'a, Result<(modrinth::ProjectSummary, Option<ProjectVersion>), ContentError>>;
+        let lookups: Vec<Lookup<'_>> = wanted
+            .into_iter()
+            .map(|(project, loaders)| -> Lookup<'_> {
+                Box::pin(async move {
+                    let version = best_version(client, None, &project.id, &loaders, Some(&instance.game_version)).await?;
+                    Ok((project, version))
+                })
+            })
+            .collect();
+        let found: Vec<_> = futures_util::stream::iter(lookups).buffered(LOOKUPS).try_collect().await?;
+        let mut next: Vec<String> = Vec::new();
+        for (project, version) in found {
+            let file = version.as_ref().and_then(|version| version.primary_file()).filter(|file| !file.url.is_empty() && !file.filename.contains(['/', '\\']) && !file.filename.starts_with('.'));
+            let (Some(version), Some(file)) = (&version, file) else {
+                // Something needed on other loaders only: mods list it for all of them alike.
+                if !explicit {
+                    continue;
+                }
+                result.missing.push(NotAdded { title: project.title, why: format!("no build for {} {}", instance.loader.display_name(), instance.game_version) });
+                continue;
+            };
+            let relative = format!("{}/{}", folder(project.project_type, version), file.filename);
+            for dependency in version.dependencies.iter().filter(|dependency| dependency.dependency_type == "required") {
+                match (&dependency.project_id, &dependency.version_id) {
+                    (Some(project), _) => next.push(project.clone()),
+                    (None, Some(version)) => next.push(modrinth::version(client, version).await?.project_id),
+                    (None, None) => {}
+                }
+            }
+            if index.game_dir().join(&relative).is_file() {
+                if explicit {
+                    result.had.push(project.title);
+                }
+                continue;
+            }
+            planned.push((
+                InstalledContent {
+                    project_id: project.id,
+                    version_id: version.id.clone(),
+                    title: project.title,
+                    version_number: version.version_number.clone(),
+                    project_type: project.project_type,
+                    file: relative.clone(),
+                    icon_url: project.icon_url,
+                    explicit,
+                    world: None,
+                },
+                Download { url: file.url.clone(), path: index.game_dir().join(&relative), sha1: file.sha1.clone(), size: Some(file.size), executable: false },
+            ));
+        }
+        next.sort();
+        next.dedup();
+        next.retain(|id| !seen.contains(id) && !have.contains(id));
+        wave = next;
+        explicit = false;
+    }
+    if !planned.is_empty() {
+        result.added = put_in(client, instance_dir, &index, planned, concurrency, progress).await?;
+    }
+    Ok(result)
 }
 
 /// A version's file, if Wisp may download it and its name is a plain file name.

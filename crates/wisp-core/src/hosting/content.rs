@@ -143,6 +143,13 @@ pub fn path_of(server: &HostedServer, dir: &Path, file: &str) -> Option<PathBuf>
     [folder.join(file), folder.join(format!("{file}{DISABLED}"))].into_iter().find(|path| path.is_file())
 }
 
+/// Remembers which project a file came from, when it was fetched some other way.
+pub(super) fn remember(dir: &Path, file: &str, project_id: &str) {
+    let mut known = index(dir);
+    known.insert(file.to_string(), project_id.to_string());
+    let _ = write_index(dir, &known);
+}
+
 /// Forgets which project a file came from, once it's gone.
 pub fn forget(dir: &Path, file: &str) {
     let mut known = index(dir);
@@ -234,7 +241,10 @@ async fn install_from(client: &HttpClient, server: &HostedServer, dir: &Path, pr
         // An update replaces the older file of the same project.
         let older: Vec<String> = known.iter().filter(|(name, id)| **id == details.id && **name != file.filename).map(|(name, _)| name.clone()).collect();
         let target = folder.join(&file.filename);
-        if !target.is_file() {
+        // Some plugins keep one file name for every build: the file there may be an older one.
+        let here = target.is_file() && (file.sha1.is_none() || super::pack::hash_file(&target).map(|(sha1, _)| sha1) == file.sha1);
+        if !here {
+            let _ = std::fs::remove_file(&target);
             launch::download_with_progress(client, vec![Download { url: file.url.clone(), path: target.clone(), sha1: file.sha1.clone(), size: Some(file.size), executable: false }], 4, &|_| {})
                 .await
                 .map_err(|error| format!("Couldn't download {}: {error}", details.title))?;
@@ -293,7 +303,7 @@ pub fn add_file(server: &HostedServer, dir: &Path, path: &Path) -> Result<Vec<St
         FileKind::DataPack => {
             let packs = dir.join(super::world::WORLD).join("datapacks");
             std::fs::create_dir_all(&packs).map_err(|error| error.to_string())?;
-            std::fs::copy(path, packs.join(&name)).map_err(|error| error.to_string())?;
+            crate::disk::copy_over(path, &packs.join(&name)).map_err(|error| error.to_string())?;
             return Ok(vec![name]);
         }
         _ => {}
@@ -309,7 +319,7 @@ pub fn add_file(server: &HostedServer, dir: &Path, path: &Path) -> Result<Vec<St
         if !fits {
             return Err(if folder_name == "plugins" { format!("{name} isn't a plugin (it has no plugin.yml).") } else { format!("{name} isn't a mod this server's loader reads.") });
         }
-        std::fs::copy(path, folder.join(&name)).map_err(|error| error.to_string())?;
+        crate::disk::copy_over(path, &folder.join(&name)).map_err(|error| error.to_string())?;
         return Ok(vec![name]);
     }
     if lower.ends_with(".zip") {
@@ -325,6 +335,8 @@ pub fn add_file(server: &HostedServer, dir: &Path, path: &Path) -> Result<Vec<St
                 continue;
             }
             let target = folder.join(&inner);
+            // (Never written into the old one: another server may share it.)
+            let _ = std::fs::remove_file(&target);
             let mut out = std::fs::File::create(&target).map_err(|error| error.to_string())?;
             std::io::copy(&mut entry, &mut out).map_err(|error| error.to_string())?;
             added.push(inner);

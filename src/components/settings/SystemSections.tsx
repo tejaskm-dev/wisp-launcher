@@ -1,9 +1,7 @@
-import { ArrowUpCircle, Check, Copy, Download, Eraser, FolderOpen, HardDrive, Info, KeyRound, LoaderCircle, RefreshCw, RotateCcw, ShieldCheck } from "lucide-react";
+import { ArrowUpCircle, Check, Copy, Info, KeyRound, LoaderCircle, RefreshCw, RotateCcw, ShieldCheck } from "lucide-react";
 import { useId, useState } from "react";
-import { clearCache, getDataFolder, getPlayit, getStorageUsage, getTesterCode, isDesktop, joinTesterBuilds, looksLikeTesterCode, openDataFolder, openExternal, testerBuild, testerBuildNumber, versionLabel } from "../../data/api";
+import { getPlayit, getTesterCode, isDesktop, joinTesterBuilds, looksLikeTesterCode, openExternal, testerBuild, testerBuildNumber, versionLabel } from "../../data/api";
 import { DEFAULT_SETTINGS } from "../../data/defaults";
-import type { StorageUsage } from "../../data/types";
-import { formatBytes } from "../../lib/format";
 import { useResource } from "../../lib/useResource";
 import { useApp } from "../../state/AppContext";
 import { checkForUpdate, installUpdate, useUpdate } from "../../state/updates";
@@ -12,116 +10,10 @@ import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import { Panel } from "../ui/Page";
 import { ProgressBar } from "../ui/ProgressBar";
-import { Loading, Skeleton } from "../ui/Skeleton";
-import { Slider } from "../ui/Slider";
 import { Toggle } from "../ui/Toggle";
 import { Note, Row, type SectionProps } from "./parts";
 
 const failure = (error: unknown) => (error instanceof Error ? error.message : String(error));
-
-const KINDS: { key: keyof StorageUsage; label: string; note: string; color: string }[] = [
-  { key: "instances", label: "Instances", note: "Worlds, mods, screenshots and settings", color: "bg-cream" },
-  { key: "gameFiles", label: "Game versions", note: "Minecraft itself and its libraries", color: "bg-sky" },
-  { key: "assets", label: "Sounds and textures", note: "Shared by every version", color: "bg-moss" },
-  { key: "java", label: "Java", note: "The runtimes games run on", color: "bg-amber" },
-  { key: "cache", label: "Cache", note: "Installers and downloads, safe to clear", color: "bg-mute-2" },
-];
-
-export function StorageSection({ settings, update }: SectionProps) {
-  const { notify } = useApp();
-  const [folder] = useResource(getDataFolder);
-  const [usage, reload] = useResource(getStorageUsage);
-  const [clearing, setClearing] = useState(false);
-  const total = usage.status === "ready" ? KINDS.reduce((sum, kind) => sum + usage.data[kind.key], 0) : 0;
-
-  const openFolder = () =>
-    openDataFolder().catch((error: unknown) => notify({ tone: "info", title: "Couldn't open the folder", body: failure(error) }));
-
-  const clear = async () => {
-    setClearing(true);
-    try {
-      const freed = await clearCache();
-      notify({ tone: "success", title: "Cache cleared", body: `${formatBytes(freed)} freed.` });
-      reload();
-    } catch (error) {
-      notify({ tone: "info", title: "Couldn't clear the cache", body: failure(error) });
-    } finally {
-      setClearing(false);
-    }
-  };
-
-  return (
-    <>
-      <Panel title="Downloads" icon={<Download size={19} aria-hidden="true" />}>
-        <Slider
-          label="Parallel downloads"
-          description="How many files download at once when installing a version or modpack. Lower it on a slow connection."
-          value={settings.concurrentDownloads}
-          min={1}
-          max={16}
-          step={1}
-          format={String}
-          onChange={(concurrentDownloads) => update({ concurrentDownloads })}
-        />
-      </Panel>
-
-      <Panel title="Storage" icon={<HardDrive size={19} aria-hidden="true" />} description="Everything Wisp keeps lives in one folder.">
-        <div className="mt-3 flex flex-wrap items-center gap-3">
-          <code className="min-w-0 flex-1 truncate rounded-xl bg-ink-900/70 px-3.5 py-2.5 font-mono text-[13px] text-cream-300 select-text">
-            {folder.status === "ready" ? folder.data : folder.status === "error" ? "Unavailable" : "…"}
-          </code>
-          <Button variant="secondary" icon={FolderOpen} onClick={() => void openFolder()}>
-            Open folder
-          </Button>
-        </div>
-
-        {usage.status === "loading" ? (
-          <Loading label="Measuring disk use" className="mt-5 flex flex-col gap-3">
-            <Skeleton className="h-3 w-full rounded-full" />
-            {[0, 1, 2].map((index) => (
-              <Skeleton key={index} className="h-4 w-2/3 rounded-full" />
-            ))}
-          </Loading>
-        ) : usage.status === "error" ? (
-          <p className="mt-5 text-[13px] text-mute">Couldn't measure the folder.</p>
-        ) : (
-          <div className="mt-5">
-            <p className="text-sm text-mute">
-              <span className="font-display text-xl font-bold tabular-nums text-cream">{formatBytes(total)}</span> in total
-            </p>
-            <div role="img" aria-label="Disk use by kind" className="mt-3 flex h-3 w-full gap-0.5 overflow-hidden rounded-full bg-ink-900/70">
-              {total > 0 &&
-                KINDS.map((kind) =>
-                  usage.data[kind.key] > 0 ? (
-                    <span key={kind.key} className={kind.color} style={{ width: `${Math.max(0.8, (usage.data[kind.key] / total) * 100)}%` }} />
-                  ) : null,
-                )}
-            </div>
-            <ul className="mt-4 grid gap-x-6 gap-y-3 sm:grid-cols-2">
-              {KINDS.map((kind) => (
-                <li key={kind.key} className="flex items-start gap-2.5">
-                  <span aria-hidden="true" className={`mt-1.5 size-2.5 shrink-0 rounded-full ${kind.color}`} />
-                  <div className="min-w-0">
-                    <p className="text-sm font-semibold">
-                      {kind.label} <span className="font-normal tabular-nums text-mute">{formatBytes(usage.data[kind.key])}</span>
-                    </p>
-                    <p className="text-xs text-mute-2">{kind.note}</p>
-                  </div>
-                </li>
-              ))}
-            </ul>
-            <div className="mt-5 flex flex-wrap items-center gap-3 border-t border-cream/7 pt-4">
-              <Button variant="secondary" icon={clearing ? LoaderCircle : Eraser} disabled={clearing || usage.data.cache === 0} onClick={() => void clear()}>
-                {usage.data.cache === 0 ? "Cache is empty" : `Clear cache (${formatBytes(usage.data.cache)})`}
-              </Button>
-              <p className="min-w-0 flex-1 text-xs leading-relaxed text-mute-2">Mod loader installers, modpack downloads and unpacked libraries. Wisp gets them again when needed.</p>
-            </div>
-          </div>
-        )}
-      </Panel>
-    </>
-  );
-}
 
 const CONNECTIONS = [
   { who: "Mojang", why: "Minecraft, its Java runtimes and the news on Home." },

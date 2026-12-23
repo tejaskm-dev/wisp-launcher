@@ -29,6 +29,9 @@ pub struct StartPlan {
     pub java: PathBuf,
     pub args: Vec<String>,
     pub dir: PathBuf,
+    /// What keeps its mods and plugins from the player's files (see `fence`), and whose home
+    /// folder that is.
+    pub fence: Option<(crate::fence::Fence, PathBuf)>,
 }
 
 impl StartPlan {
@@ -61,6 +64,7 @@ pub async fn prepare(
     options: &PrepareOptions<'_>,
     report: &(dyn Fn(LaunchUpdate) + Send + Sync),
 ) -> Result<StartPlan, LaunchError> {
+    let _files = crate::cleanup::hold_files().await;
     let runtime = launch::server_runtime(client, files, &server.game_version, server.loader, options.java_major, options.java_paths, options.concurrency, report).await?;
     std::fs::create_dir_all(dir)?;
     let start = match (server.software, server.loader) {
@@ -85,7 +89,8 @@ pub async fn prepare(
     args.extend(options.jvm_args.iter().cloned());
     args.extend(start);
     args.push("nogui".into());
-    Ok(StartPlan { java: runtime.java, args, dir: dir.to_path_buf() })
+    let fence = crate::fence::Fence::of_server(&files.root, &runtime.java, dir, &args);
+    Ok(StartPlan { java: runtime.java, args, dir: dir.to_path_buf(), fence })
 }
 
 fn loader_version(server: &HostedServer) -> Result<&str, LaunchError> {

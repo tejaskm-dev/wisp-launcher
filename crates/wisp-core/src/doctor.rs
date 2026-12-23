@@ -548,6 +548,8 @@ pub enum Problem {
     Culprit { file: String, name: String },
     /// A mod that only runs in the game crashed a server as it loaded.
     ClientOnly { file: String, name: String },
+    /// A mod wanted something outside the game's folder, which the fence keeps from it.
+    Fenced { wanted: Option<String> },
 }
 
 impl Problem {
@@ -566,6 +568,8 @@ impl Problem {
             Self::TooMuchMemory => "Java couldn't get the memory it was given.".into(),
             Self::NeedsJava { major } => format!("A mod needs Java {major}."),
             Self::Culprit { name, .. } => format!("The crash points at {name}."),
+            Self::Fenced { wanted: Some(wanted) } => format!("A mod needed {wanted}, and Wisp keeps mods away from your files."),
+            Self::Fenced { wanted: None } => "A mod needed something outside the game's folder, and Wisp keeps mods away from your files.".into(),
             Self::ClientOnly { name, .. } => format!("{name} only runs in the game, not on a server."),
         }
     }
@@ -705,6 +709,7 @@ pub fn missing_on_server(server_dir: &Path, loader: Loader, game_version: &str, 
         memory_mb: None,
         java_major: None,
         sync_id: None,
+        resting: None,
     };
     check_mods(&server, &mods)
         .into_iter()
@@ -862,7 +867,30 @@ pub fn diagnose(instance: &Instance, instance_dir: &Path, output: &[String], sin
     let report = crash_report(&instance_dir.join(GAME_DIR), since_ms).unwrap_or_default();
     let lines: Vec<String> = output.iter().map(String::as_str).chain(report.lines()).map(clean).collect();
     let mods = scan(instance_dir);
-    diagnose_lines(instance, &lines, &mods)
+    let mut problems = diagnose_lines(instance, &lines, &mods);
+    let game_dir = instance_dir.join(GAME_DIR);
+    if crate::fence::works_here() && !crate::fence::Kept::read(&crate::fence::note_of(&game_dir)).off {
+        // The crash report's own words when there is one; else the last the game said.
+        let said: Vec<&str> = if report.is_empty() { output.iter().rev().take(80).map(String::as_str).collect() } else { report.lines().collect() };
+        if let Some(problem) = fenced_out(&said, &game_dir) {
+            problems.insert(0, problem);
+        }
+    }
+    problems
+}
+
+/// A crash over a file the fence keeps: macOS says "Operation not permitted", which a game in its
+/// own folder never hears otherwise.
+fn fenced_out(lines: &[&str], game_dir: &Path) -> Option<Problem> {
+    static PATH: OnceLock<Regex> = OnceLock::new();
+    let path = PATH.get_or_init(|| Regex::new(r"(?P<path>/(?:Users|Volumes)/[^:()\r\n]+?)(?:: | \(|$)").expect("valid pattern"));
+    let line = lines.iter().find(|line| line.contains("Operation not permitted") && !line.contains(&*game_dir.to_string_lossy()))?;
+    let home = std::env::var("HOME").unwrap_or_default();
+    let wanted = path.captures(line).map(|found| found["path"].trim().to_string()).map(|path| match path.strip_prefix(&home) {
+        Some(rest) if !home.is_empty() => format!("~{rest}"),
+        _ => path,
+    });
+    Some(Problem::Fenced { wanted })
 }
 
 /// What a server's console (and crash report) says went wrong: what a game's would, and first, a
@@ -1112,6 +1140,8 @@ pub enum Change {
     ConfigMoved { from: String, to: String },
     MemoryChanged { from: Option<u32>, to: u32 },
     JavaChanged { from: Option<u32>, to: u32 },
+    /// Its mods may use the player's files.
+    Unfenced,
 }
 
 /// Something Wisp can do with a click, left to the player.
@@ -1128,6 +1158,7 @@ pub struct Offer {
 #[serde(tag = "kind", rename_all = "kebab-case", rename_all_fields = "camelCase")]
 pub enum Action {
     Disable { file: String, name: String },
+    Unfence,
 }
 
 /// What Wisp found, what it changed, and what's left.
@@ -1285,6 +1316,11 @@ impl Fixer<'_> {
                 label: format!("Turn off {name}"),
                 detail: "The mod loader says it can't run alongside another mod here. Worlds that use its blocks or items lose them while it's off.".into(),
                 action: Action::Disable { file, name },
+            }),
+            Problem::Fenced { .. } => report.offers.push(Offer {
+                label: "Let its mods use your files".into(),
+                detail: "Only if you trust every mod in it: they could then read anything you can. You can take this back in the instance's settings.".into(),
+                action: Action::Unfence,
             }),
             Problem::ClientOnly { file, name } => report.offers.push(Offer {
                 label: format!("Turn off {name}"),
@@ -1703,7 +1739,14 @@ pub fn apply(store: &InstanceStore, instance_id: &str, action: &Action) -> Resul
             disable(&instance_dir, file).map_err(|error| format!("Couldn't turn off {name}: {error}"))?;
             Ok(Change::Disabled { file: file.clone(), name: name.clone() })
         }
+        Action::Unfence => set_fence(&instance_dir, false).map(|()| Change::Unfenced),
     }
+}
+
+fn set_fence(instance_dir: &Path, on: bool) -> Result<(), String> {
+    let note = crate::fence::note_of(&instance_dir.join(GAME_DIR));
+    let kept = crate::fence::Kept { off: !on, ..crate::fence::Kept::read(&note) };
+    kept.write(&note).map_err(|error| format!("Couldn't save that: {error}"))
 }
 
 /// Puts back what a fix changed, newest change first.
@@ -1736,6 +1779,7 @@ pub fn undo(store: &InstanceStore, instance_id: &str, changes: &[Change]) -> Res
                 None => Err("bad path".into()),
             },
             Change::MemoryChanged { from, .. } => store.update(instance_id, |stored| stored.memory_mb = *from).map(|_| ()).map_err(|error| error.to_string()),
+            Change::Unfenced => set_fence(&instance_dir, true),
             Change::JavaChanged { from, .. } => store.update(instance_id, |stored| stored.java_major = *from).map(|_| ()).map_err(|error| error.to_string()),
         };
         if let Err(error) = result {
@@ -1829,6 +1873,7 @@ mod tests {
             memory_mb: None,
             java_major: None,
             sync_id: None,
+            resting: None,
         }
     }
 
@@ -1889,6 +1934,17 @@ mod tests {
             client_only: false,
             server_only: false,
         }
+    }
+
+    #[test]
+    fn a_crash_over_a_fenced_file_says_so() {
+        let game = Path::new("/Users/sam/wisp/instances/a/minecraft");
+        let crash = ["Description: Initializing game", "java.nio.file.FileSystemException: /Users/sam/.config/some mod/keys.json: Operation not permitted", "\tat java.base/sun.nio.fs.UnixException.translateToIOException"];
+        assert_eq!(fenced_out(&crash, game), Some(Problem::Fenced { wanted: Some("/Users/sam/.config/some mod/keys.json".into()) }));
+        assert_eq!(fenced_out(&["java.io.FileNotFoundException: /Users/sam/a.txt (Operation not permitted)"], game), Some(Problem::Fenced { wanted: Some("/Users/sam/a.txt".into()) }));
+        assert_eq!(fenced_out(&["java.io.IOException: Operation not permitted"], game), Some(Problem::Fenced { wanted: None }));
+        assert_eq!(fenced_out(&["java.io.IOException: No such file or directory"], game), None);
+        assert_eq!(fenced_out(&["/Users/sam/wisp/instances/a/minecraft/config/x: Operation not permitted"], game), None);
     }
 
     #[test]

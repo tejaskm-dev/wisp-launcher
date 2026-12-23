@@ -436,6 +436,20 @@ mod built_in {
         Ok((tunnel.id, tunnel.address))
     }
 
+    /// Keeps the tunnel phones come in through, to a port here.
+    pub async fn keep_phone_tunnel(app: &AppHandle, tunnel_id: Option<&str>, name: &str, port: u16) -> Result<super::PhoneTunnel, String> {
+        let secret = secret(app).ok_or("Link Wisp to playit.gg first.")?;
+        let mut kept = playit::keep_phone_tunnel(&secret, tunnel_id, name, port).await;
+        if matches!(kept, Err(PlayitError::TooOld)) && introduced(app).await {
+            kept = playit::keep_phone_tunnel(&secret, tunnel_id, name, port).await;
+        }
+        let tunnel = kept.map_err(|error| error.to_string())?;
+        if let Some(agent) = app.state::<Playit>().agent.lock().await.as_ref() {
+            agent.refresh();
+        }
+        Ok(super::PhoneTunnel { id: tunnel.id, host: tunnel.host, token: tunnel.token })
+    }
+
     /// Deletes a tunnel this computer no longer needs on playit.gg, so the account has room.
     pub async fn drop_tunnel(app: &AppHandle, id: &str) -> Result<(), String> {
         let secret = secret(app).ok_or("Link Wisp to playit.gg first.")?;
@@ -548,6 +562,25 @@ pub async fn keep_tunnel(app: &AppHandle, tunnel_id: Option<&str>, address: Opti
 pub async fn keep_udp_tunnel(app: &AppHandle, tunnel_id: Option<&str>, name: &str, port: u16) -> Result<(String, String), String> {
     #[cfg(feature = "playit")]
     return built_in::keep_udp_tunnel(app, tunnel_id, name, port).await;
+    #[cfg(not(feature = "playit"))]
+    {
+        let _ = (app, tunnel_id, name, port);
+        Err(NOT_BUILT_IN.into())
+    }
+}
+
+/// The tunnel phones come in through: what players type, and the token Geyser answers with (never
+/// logged or shown).
+pub struct PhoneTunnel {
+    pub id: String,
+    pub host: String,
+    pub token: String,
+}
+
+/// Keeps a tunnel for phones to a port here. Not in builds without the agent.
+pub async fn keep_phone_tunnel(app: &AppHandle, tunnel_id: Option<&str>, name: &str, port: u16) -> Result<PhoneTunnel, String> {
+    #[cfg(feature = "playit")]
+    return built_in::keep_phone_tunnel(app, tunnel_id, name, port).await;
     #[cfg(not(feature = "playit"))]
     {
         let _ = (app, tunnel_id, name, port);

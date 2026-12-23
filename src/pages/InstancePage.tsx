@@ -12,7 +12,7 @@ import {
   History,
   Images,
   LoaderCircle,
-  Play,
+  Moon, Play,
   RotateCw,
   Server,
   ServerCog,
@@ -26,6 +26,7 @@ import { ContentTab } from "../components/instance/ContentTab";
 import { LogsTab } from "../components/instance/LogsTab";
 import { JournalTab, ScreenshotsTab, ServersTab, WorldsTab } from "../components/instance/PlayTabs";
 import { MemoryButton, SharingButton } from "../components/instance/QuickSettings";
+import { ShareButton } from "../components/instance/Setups";
 import { SettingsTab } from "../components/instance/SettingsTab";
 import { message } from "../components/instance/shared";
 import { InstanceAvatar } from "../components/instances/InstanceAvatar";
@@ -178,6 +179,12 @@ export function InstancePage({ instanceId, initialTab, backTo, onBack }: { insta
                   <InstanceLabel instance={instance} />
                   {instance.loaderVersion ? <span className="text-mute"> · {instance.loaderVersion}</span> : null}
                 </span>
+                {instance.resting && (
+                  <span className="flex items-center gap-1.5 rounded-full bg-ink-900/60 px-2.5 py-1 text-xs font-bold text-sky backdrop-blur" title="Its mods come back when you press Play.">
+                    <Moon size={12} aria-hidden="true" />
+                    Resting
+                  </span>
+                )}
                 {instance.modpack && (
                   <span className="rounded-full bg-ink-900/60 px-2.5 py-1 text-xs font-bold text-cream-300 backdrop-blur">
                     {instance.modpack.title} {instance.modpack.versionNumber}
@@ -242,6 +249,7 @@ export function InstancePage({ instanceId, initialTab, backTo, onBack }: { insta
             </div>
             <MemoryButton instance={instance} />
             <SharingButton instance={instance} />
+            <ShareButton instance={instance} />
             <Action icon={<FolderOpen size={15} aria-hidden="true" />} label="Open folder" onClick={() => void openInstanceFolder(instance.id).catch((failure: unknown) => notify({ tone: "info", title: "Couldn't open the folder", body: message(failure) }))} />
             <Action icon={<ServerCog size={15} aria-hidden="true" />} label="Host a server" onClick={() => hostServer({ instanceId: instance.id })} />
             {failed && <Action icon={<History size={15} aria-hidden="true" />} label="See the log" onClick={() => setTab("logs")} />}

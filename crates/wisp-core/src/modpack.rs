@@ -156,6 +156,7 @@ pub async fn install(
     request: Request<'_>,
     report: &(dyn Fn(InstallUpdate) + Send + Sync),
 ) -> Result<Installed, ModpackError> {
+    let _files = crate::cleanup::hold_files().await;
     if curseforge::is_curseforge(request.project_id) {
         return install_curseforge(client, instances, request, report).await;
     }
@@ -196,7 +197,7 @@ pub async fn install(
             size: Some(file.size),
             executable: false,
         };
-        download_with_progress(client, vec![download], concurrency, report).await?;
+        download_with_progress(client, None, vec![download], concurrency, report).await?;
     }
 
     let pack = std::fs::File::open(&pack_path)?;
@@ -319,6 +320,7 @@ pub async fn install_file(
     report: &(dyn Fn(InstallUpdate) + Send + Sync),
 ) -> Result<Installed, ModpackError> {
     report(InstallUpdate::Preparing);
+    let _files = crate::cleanup::hold_files().await;
     let mut archive = zip::ZipArchive::new(std::fs::File::open(request.path)?)
         .map_err(|error| ModpackError::BadPack(error.to_string()))?;
     let summary = summarize(&mut archive).ok_or_else(|| {
@@ -422,7 +424,7 @@ async fn fill(
             executable: false,
         });
     }
-    download_with_progress(client, downloads, concurrency, report).await?;
+    download_with_progress(client, game_dir.parent(), downloads, concurrency, report).await?;
 
     // Overrides: configs, resource packs and such, copied over the downloaded files.
     report(InstallUpdate::Unpacking);
@@ -467,6 +469,8 @@ fn unpack_overrides(
             if let Some(parent) = destination.parent() {
                 std::fs::create_dir_all(parent)?;
             }
+            // A new file, never written into the old one: that can be another instance's too.
+            let _ = std::fs::remove_file(&destination);
             std::io::copy(&mut entry, &mut std::fs::File::create(destination)?)?;
             written.push(relative.to_string());
         }
@@ -559,6 +563,7 @@ pub async fn update_pack(
     now_ms: i64,
     report: &(dyn Fn(InstallUpdate) + Send + Sync),
 ) -> Result<PackUpdated, ModpackError> {
+    let _files = crate::cleanup::hold_files().await;
     let instance = instances.get(instance_id).ok_or(InstanceError::NotFound)?;
     let instance_dir = instances.dir_of(instance_id).ok_or(InstanceError::NotFound)?;
     let game_dir = instance_dir.join(GAME_DIR);
@@ -575,7 +580,7 @@ pub async fn update_pack(
     let pack_path = cache_dir.join(format!("{}.mrpack", version.id));
     if !pack_path.is_file() {
         let download = Download { url: file.url.clone(), path: pack_path.clone(), sha1: file.sha1.clone(), size: Some(file.size), executable: false };
-        download_with_progress(client, vec![download], concurrency, report).await?;
+        download_with_progress(client, None, vec![download], concurrency, report).await?;
     }
     let mut archive = zip::ZipArchive::new(std::fs::File::open(&pack_path)?).map_err(|error| ModpackError::BadPack(error.to_string()))?;
     let index: PackIndex = read_json(&mut archive, "modrinth.index.json")?;
@@ -617,7 +622,7 @@ pub async fn update_pack(
         downloads.push(Download { url: url.clone(), path, sha1: expected.cloned(), size: file.file_size, executable: false });
     }
     let added = downloads.len();
-    download_with_progress(client, downloads, concurrency, report).await?;
+    download_with_progress(client, game_dir.parent(), downloads, concurrency, report).await?;
     report(InstallUpdate::Unpacking);
     unpack_overrides(&mut archive, &game_dir, &["overrides/", "client-overrides/"])?;
 
@@ -866,7 +871,7 @@ async fn install_curseforge(
             size: Some(file.size),
             executable: false,
         };
-        download_with_progress(client, vec![download], request.concurrency, report).await?;
+        download_with_progress(client, None, vec![download], request.concurrency, report).await?;
     }
 
     let mut archive = zip::ZipArchive::new(std::fs::File::open(&pack_path)?)
@@ -974,7 +979,7 @@ async fn fill_curseforge(
             executable: false,
         });
     }
-    download_with_progress(client, downloads, concurrency, report).await?;
+    download_with_progress(client, game_dir.parent(), downloads, concurrency, report).await?;
 
     report(InstallUpdate::Unpacking);
     let prefix = format!("{}/", manifest.overrides.trim_end_matches('/'));
@@ -988,8 +993,11 @@ async fn fill_curseforge(
     Ok(skipped)
 }
 
+/// Downloads files; ones for an instance (its folder is `home`) come from the others here where
+/// they have them.
 async fn download_with_progress(
     client: &HttpClient,
+    home: Option<&Path>,
     items: Vec<Download>,
     concurrency: usize,
     report: &(dyn Fn(InstallUpdate) + Send + Sync),
@@ -1008,7 +1016,12 @@ async fn download_with_progress(
             total_files: progress.total_files.load(Ordering::Relaxed),
         }
     };
-    let downloading = download_all(client, items, concurrency, &progress);
+    let downloading = async {
+        match home {
+            Some(home) => crate::share::fetch(client, home, items, concurrency, &progress).await,
+            None => download_all(client, items, concurrency, &progress).await,
+        }
+    };
     tokio::pin!(downloading);
     let mut tick = tokio::time::interval(Duration::from_millis(200));
     let result = loop {

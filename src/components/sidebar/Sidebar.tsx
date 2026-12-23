@@ -98,16 +98,14 @@ export function Sidebar({ revealed, logoVisible }: SidebarProps) {
 
   return (
     <>
-      <m.aside
+      {/* Its fade is plain CSS: a frame that never comes can't leave it invisible. */}
+      <aside
         aria-label="Sidebar"
-        initial={false}
-        animate={{ opacity: revealed ? 1 : 0 }}
-        transition={{ duration: 0.45, ease: "easeOut" }}
-        style={{ width: collapsed ? RAIL_WIDTH : FULL_WIDTH }}
+        style={{ width: collapsed ? RAIL_WIDTH : FULL_WIDTH, opacity: revealed ? 1 : 0 }}
         className={cn(
           "relative flex shrink-0 flex-col overflow-hidden border-r border-cream/5 bg-ink-950",
           // Only animate the width once the app is showing, not when settings first load.
-          revealed && "transition-[width] duration-300 ease-out-expo",
+          revealed && "[transition:width_300ms_var(--ease-out-expo),opacity_450ms_ease-out]",
           isMac ? "pt-13" : "pt-7",
         )}
       >
@@ -248,7 +246,7 @@ export function Sidebar({ revealed, logoVisible }: SidebarProps) {
             </button>
           </div>
         </div>
-      </m.aside>
+      </aside>
 
       <RailTooltip tip={collapsed ? tip : null} />
     </>
@@ -261,11 +259,9 @@ function RecentInstances({ collapsed, tipFor, revealed }: { collapsed: boolean; 
   const recent = home ? home.instances.slice(0, RECENT_LIMIT) : null;
 
   return (
-    <m.section
+    <section
       aria-labelledby="recent-title"
-      initial={false}
-      animate={{ opacity: revealed ? 1 : 0 }}
-      transition={{ duration: 0.5, delay: revealed ? 0.3 : 0 }}
+      style={{ opacity: revealed ? 1 : 0, transition: revealed ? "opacity 500ms 300ms" : undefined }}
       className="flex flex-col gap-1"
     >
       <div className="relative flex h-6 items-center px-3">
@@ -359,6 +355,6 @@ function RecentInstances({ collapsed, tipFor, revealed }: { collapsed: boolean; 
           })}
         </ul>
       )}
-    </m.section>
+    </section>
   );
 }

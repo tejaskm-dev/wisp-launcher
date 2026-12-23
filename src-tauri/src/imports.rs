@@ -48,7 +48,8 @@ pub struct AddedFile {
 /// Adds mods, resource packs and shader packs to an instance, each looked up on Modrinth so it
 /// shows with its real name and can update.
 #[tauri::command]
-pub async fn add_content_files(instance_id: String, files: Vec<String>, paths: State<'_, Paths>, network: State<'_, Network>) -> Result<Vec<AddedFile>, String> {
+pub async fn add_content_files(instance_id: String, files: Vec<String>, app: tauri::AppHandle, paths: State<'_, Paths>, network: State<'_, Network>) -> Result<Vec<AddedFile>, String> {
+    crate::instance_page::awake(&app, &instance_id).await?;
     let instances = paths.instances();
     let instance = instances.get(&instance_id).ok_or("That instance no longer exists.")?;
     let dir = instances.dir_of(&instance_id).ok_or("That instance no longer exists.")?;

@@ -6,7 +6,7 @@ import { ProgressBar } from "../ui/ProgressBar";
 
 /** Bottom-right cards for modpacks installing in the background. */
 export function InstallPanel() {
-  const { installs, dismissInstall, startModpackInstall } = useApp();
+  const { installs, dismissInstall, startModpackInstall, getSetup } = useApp();
   return (
     <AnimatePresence initial={false}>
       {Object.values(installs).map((job) => {
@@ -20,7 +20,11 @@ export function InstallPanel() {
               ? "Unpacking configs and extras"
               : update.phase === "failed"
                 ? update.message
-                : "Getting the pack";
+                : job.jobId.startsWith("collection:")
+                  ? "Finding the right builds"
+                  : job.jobId.startsWith("setup:")
+                    ? "Reading what your friend has"
+                    : "Getting the pack";
         return (
           <m.section
             key={job.jobId}
@@ -59,7 +63,9 @@ export function InstallPanel() {
                 type="button"
                 onClick={() => {
                   dismissInstall(job.jobId);
-                  startModpackInstall({ projectId: job.jobId, title: job.title, projectType: "modpack", iconUrl: null });
+                  const [kind, from, id] = job.jobId.split(":");
+                  if (kind === "setup") getSetup(from, id, job.title);
+                  else startModpackInstall({ projectId: job.jobId, title: job.title, projectType: "modpack", iconUrl: null });
                 }}
                 className="tail wag relative flex h-8 items-center gap-1.5 self-start rounded-full bg-cream px-3.5 text-xs font-bold text-ink-900 transition-transform active:scale-95 [--tail:17px]"
               >

@@ -2,12 +2,14 @@
 
 pub mod accounts;
 pub mod applog;
+pub mod cleanup;
 pub mod codes;
 pub mod content;
 pub mod curseforge;
 pub mod device;
 pub mod doctor;
 pub mod feeds;
+pub mod fence;
 pub mod friend_codes;
 pub mod friend_names;
 pub mod game_logs;
@@ -24,14 +26,18 @@ pub mod modpack;
 pub mod modrinth;
 pub mod nbt;
 pub mod netlog;
+pub mod next_version;
 pub mod notifications;
 pub mod performance;
 #[cfg(feature = "playit")]
 pub mod playit;
+pub mod resting;
 pub mod screenshots;
 pub mod server_chat;
 pub mod servers;
 pub mod settings;
+pub mod setups;
+pub mod share;
 pub mod skin_depth;
 pub mod skin_tidy;
 pub mod skin_server;

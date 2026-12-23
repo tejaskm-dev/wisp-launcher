@@ -642,8 +642,13 @@
 :root[data-skin="native"][data-look] :is(.wisp-surface, .ui-panel, .ui-empty)::after {
   background: none;
 }
-/* Sync's panels are full of text and rows, so they keep clear of the thick frame (up to 25px). */
-:root[data-skin="native"][data-look] .sync-surface {
+/* Panels with the usual padding (20 to 28px) would run their text under that frame, or right
+   up to it. */
+:root[data-skin="native"][data-look] :is(.wisp-surface, .ui-panel):is(.p-5, .p-6, .p-7) {
+  padding: 32px 34px;
+}
+/* Sync's, the server look's and storage's panels are full of text and rows, so they keep clear of the thick frame (up to 25px). */
+:root[data-skin="native"][data-look] :is(.sync-surface, .look-surface, .storage-surface) {
   padding: 36px 38px;
 }
 /* Cards: a chunky two-pixel bevel, lit in the style's light when you point at one or pick it. */
@@ -693,6 +698,11 @@
 :root[data-skin="native"][data-look] :is(.ui-btn-primary, .ui-seg-on, .ui-chip-on, .ui-tab-pill, .ui-menu-item[aria-checked="true"], .ui-tooltip, :is(button, a).bg-cream, span.tail.bg-cream) {
   border-image: var(--n-btn) var(--n-btn-cut) fill / var(--n-btn-size) round;
   background-image: var(--paint-border-image);
+  color: var(--n-on);
+  text-shadow: var(--n-on-shadow);
+}
+/* The chosen one's words sit beside its block, not in it. */
+:root[data-skin="native"][data-look] :is(.ui-seg button[aria-checked="true"], .ui-tabs button[aria-selected="true"], button[role="tab"][aria-selected="true"]:has(> span.tail.bg-cream)) {
   color: var(--n-on);
   text-shadow: var(--n-on-shadow);
 }

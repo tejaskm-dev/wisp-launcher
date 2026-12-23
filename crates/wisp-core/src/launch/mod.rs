@@ -162,6 +162,9 @@ pub enum LaunchError {
     NoServerBuild { software: &'static str, game: String },
     #[error("The mod loader's installer failed: {0}")]
     Installer(String),
+    /// A resting instance couldn't get its mods back.
+    #[error("{0}")]
+    Resting(String),
     #[error("No Java for this version: {0}.")]
     NoJava(String),
     #[error("This version's files are incomplete: {0}.")]
@@ -244,6 +247,8 @@ pub struct Prepared {
     main_class: String,
     game_args: Vec<String>,
     game_dir: PathBuf,
+    /// What keeps its mods from the player's files (see `fence`), and whose home folder that is.
+    fence: Option<(crate::fence::Fence, PathBuf)>,
     hooks: Hooks,
     /// Variables the hooks get, named as Prism Launcher names them ($INST_NAME, $INST_JAVA, ...).
     hook_env: Vec<(&'static str, String)>,
@@ -354,6 +359,7 @@ pub async fn prepare(
     report: &(dyn Fn(LaunchUpdate) + Send + Sync),
 ) -> Result<Prepared, LaunchError> {
     report(LaunchUpdate::Checking);
+    let _files = crate::cleanup::hold_files().await;
     let env = Environment::current();
     let instance = &options.instance;
     let mut vanilla = vanilla_version(client, files, &instance.game_version).await?;
@@ -521,7 +527,10 @@ pub async fn prepare(
     };
 
     // Natives: newer versions unpack their own (into these folders); older ones need it done here.
-    let natives_dir = files.natives(&version.id);
+    // A fenced game unpacks its libraries apart from the others', so a mod in it can't leave a
+    // changed one for a game without a fence.
+    let fenced = crate::fence::works_here() && !crate::fence::Kept::read(&crate::fence::note_of(&options.game_dir)).off;
+    let natives_dir = files.natives(&if fenced { format!("{}{}", version.id, crate::fence::NATIVES) } else { version.id.clone() });
     for folder in ["java", "jna", "lwjgl", "netty"] {
         std::fs::create_dir_all(natives_dir.join(folder))?;
     }
@@ -593,6 +602,11 @@ pub async fn prepare(
     }
     jvm_args.extend(options.jvm_args.iter().cloned());
     jvm_args.extend(jvm_raw.iter().map(|argument| substitute(argument, &values)));
+    let fence = fenced.then(|| crate::fence::Fence::of_game(&files.root, &java_binary, &options.game_dir, &natives_dir, &jvm_args)).flatten();
+    if fence.is_some() {
+        // Before the player's own, so theirs win.
+        jvm_args.insert(0, format!("-Duser.home={}", path(&crate::fence::home_of_game(&options.game_dir))));
+    }
     let mut game_args: Vec<String> = game_raw
         .iter()
         .map(|argument| substitute(argument, &values))
@@ -652,6 +666,7 @@ pub async fn prepare(
         main_class,
         game_args,
         game_dir: options.game_dir.clone(),
+        fence,
         hooks: options.hooks.clone(),
         hook_env,
         quick_play,
@@ -694,6 +709,7 @@ pub async fn server_runtime(
     report: &(dyn Fn(LaunchUpdate) + Send + Sync),
 ) -> Result<ServerRuntime, LaunchError> {
     report(LaunchUpdate::Checking);
+    let _files = crate::cleanup::hold_files().await;
     let vanilla = vanilla_version(client, files, game_version).await?;
     let artifact = vanilla
         .downloads
@@ -1017,14 +1033,32 @@ pub async fn run(
             }));
         }
     }
-    let mut command = match prepared.hooks.wrapper.split_first() {
-        Some((program, arguments)) => {
-            let mut command = tokio::process::Command::new(program);
-            command.args(arguments).arg(&prepared.java);
-            command
-        }
+    let java = match &prepared.fence {
+        Some((fence, home)) => fence.command(&prepared.java, home),
         None => tokio::process::Command::new(&prepared.java),
     };
+    let mut command = match prepared.hooks.wrapper.split_first() {
+        // The player's wrapper goes around everything, the fence too.
+        Some((program, arguments)) => {
+            let mut command = tokio::process::Command::new(program);
+            command.args(arguments).arg(java.as_std().get_program()).args(java.as_std().get_args());
+            for (name, value) in java.as_std().get_envs() {
+                match value {
+                    Some(value) => command.env(name, value),
+                    None => command.env_remove(name),
+                };
+            }
+            command
+        }
+        None => java,
+    };
+    // Where what it opens comes out, until it closes.
+    #[cfg(unix)]
+    let _door = prepared.fence.as_ref().and_then(|(fence, _)| {
+        let door = crate::fence::door::open(fence.writes.clone(), crate::fence::door::show).ok()?;
+        command.env("WISP_DOOR", &door.socket);
+        Some(door)
+    });
     command
         .args(&prepared.jvm_args)
         .arg(&prepared.main_class)
@@ -1347,6 +1381,34 @@ fn save(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 // ─── assets ──────────────────────────────────────────────────────────────────────────────────────
 
+/// The libraries a version file names, wherever its launches would look for them on this computer
+/// (an Apple Silicon Mac swaps some of an old version's).
+pub(crate) fn library_files(files: &GameFiles, version: &VersionJson) -> HashSet<PathBuf> {
+    let env = Environment::current();
+    let mut lists = vec![version.libraries.clone()];
+    if env.os == "osx" {
+        lists.extend(macos::apple_silicon_libraries(&version.libraries));
+        for index in 0..lists.len() {
+            let mut fixed = lists[index].clone();
+            macos::fix_jna(&mut fixed);
+            lists.extend(macos::apple_silicon_libraries(&fixed));
+            lists.push(fixed);
+        }
+    }
+    lists
+        .iter()
+        .map(|libraries| ResolvedLibraries::resolve(libraries, &files.libraries(), &env))
+        .flat_map(|resolved| resolved.classpath.into_iter().chain(resolved.downloads.into_iter().map(|download| download.path)))
+        .collect()
+}
+
+/// The files an asset index names, if it's here and readable.
+pub(crate) fn asset_hashes(files: &GameFiles, id: &str) -> Option<HashSet<String>> {
+    let bytes = std::fs::read(files.assets().join("indexes").join(format!("{id}.json"))).ok()?;
+    let index: AssetIndex = serde_json::from_slice(&bytes).ok()?;
+    Some(index.objects.into_values().map(|object| object.hash).collect())
+}
+
 #[derive(Deserialize)]
 struct AssetIndex {
     objects: HashMap<String, AssetObject>,
@@ -1513,6 +1575,7 @@ mod tests {
             main_class: "minecraft".into(),
             game_args: Vec::new(),
             game_dir: game_dir.clone(),
+            fence: None,
             hooks: Hooks::default(),
             hook_env: Vec::new(),
             quick_play: None,

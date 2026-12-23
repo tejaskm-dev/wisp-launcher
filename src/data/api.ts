@@ -4,7 +4,9 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type {
   Account,
+  CleanupPlan,
   CloudFolder,
+  Collection,
   LaunchCheck,
   SyncActivity,
   SyncCheck,
@@ -17,10 +19,12 @@ import type {
   CurseForgeStatus,
   FixedEvent,
   FixOffer,
+  GameLetters,
   HomeSnapshot,
   Instance,
   InstallEvent,
   AddedFile,
+  AddedMany,
   InspectedFile,
   InstalledContent,
   SpedUp,
@@ -41,6 +45,8 @@ import type {
   ProjectType,
   ProjectVersion,
   PublicServer,
+  Readiness,
+  Rested,
   RestorePoint,
   RolePower,
   RolesChanged,
@@ -52,8 +58,11 @@ import type {
   SearchQuery,
   SearchSort,
   SearchResults,
+  ServerLook,
+  ServerLookView,
   ServerStatus,
   Settings,
+  SetupsView,
   Skin,
   SkinImport,
   SkinLayerData,
@@ -69,7 +78,7 @@ import type {
   ServerPlatform,
   TypingEvent,
   SocialView,
-  StorageUsage,
+  StorageReport,
   VersionList,
   WorldEntry,
   WorldExtras,
@@ -115,6 +124,8 @@ import type {
   ServerChanges,
   ServerChatSummary,
   ServerPlayers,
+  PhoneCode,
+  FenceView,
 } from "./types";
 
 /** True inside the desktop app; false when the UI runs in a plain browser via `pnpm dev`. */
@@ -155,9 +166,19 @@ export const deleteJavaRuntime = (component: string, platform: string) =>
   call<void>("delete_java_runtime", { component, platform }, () => Promise.resolve());
 export const testJava = (path: string) =>
   call<JavaProbe>("test_java", { path }, () => Promise.reject(new Error("Testing Java needs the desktop app.")));
-export const getStorageUsage = () =>
-  call<StorageUsage>("get_storage_usage", undefined, () => Promise.resolve({ instances: 0, gameFiles: 0, assets: 0, java: 0, cache: 0 }));
-export const clearCache = () => call<number>("clear_cache", undefined, () => Promise.resolve(0));
+/** A Modrinth collection, by the id in its link. */
+export const getCollection = (id: string) => call<Collection>("get_collection", { id }, (p) => p.collection(id));
+/** Adds many Modrinth projects at once; progress arrives as install events under `jobId`. */
+export const installProjects = (instanceId: string, projectIds: string[], jobId: string, title: string) =>
+  call<AddedMany>("install_projects", { instanceId, projectIds, jobId, title }, (p) => p.installProjects(projectIds));
+export const getStorage = () => call<StorageReport>("get_storage", undefined, (p) => p.storage());
+export const planCleanup = () => call<CleanupPlan>("plan_cleanup", undefined, (p) => p.planCleanup());
+/** Deletes what nothing here needs and stores repeated files once; the bytes freed. */
+export const freeSpace = () => call<number>("free_space", undefined, (p) => p.freeSpace());
+/** Puts an instance's downloadable mods and packs away until it's played again. */
+export const restInstance = (id: string) => call<Rested>("rest_instance", { id }, (p) => p.restInstance(id));
+/** Brings a resting instance's files back without starting it. */
+export const wakeInstance = (id: string) => call<void>("wake_instance", { id }, (p) => p.wakeInstance(id));
 /** Installs Apple's Rosetta (macOS asks for a password). False when the prompt was cancelled. */
 export const installRosetta = () => call<boolean>("install_rosetta", undefined, () => Promise.resolve(false));
 export const addOfflineAccount = (name: string) => call<Account>("add_offline_account", { name }, (p) => p.addOfflineAccount(name));
@@ -404,6 +425,24 @@ export const clearNotifications = () => call<NotificationList>("clear_notificati
 export const testDesktopNotification = () => call<void>("test_desktop_notification", undefined, () => Promise.reject(new Error("Desktop notifications need the desktop app.")));
 
 /** Calls `handler` with each new notification, and whenever the list changes. */
+// ── The same setup as a friend (src-tauri/src/setups.rs) ──
+
+export const getSetups = () => call<SetupsView>("get_setups", undefined, (p) => p.setups());
+/** Shares an instance with exactly these friends; none stops sharing it. */
+export const shareSetup = (instanceId: string, codes: string[]) => call<SetupsView>("share_setup", { instanceId, codes }, (p) => p.shareSetup(instanceId, codes));
+/** Makes an instance that follows a friend's, in the background. Resolves to the install job's id. */
+export const takeSetup = (from: string, id: string) => call<string>("take_setup", { from, id }, (p) => p.needsDesktop("Setting it up"));
+/** Turns a setup down, or stops following it (the instance stays). */
+export const leaveSetup = (from: string, id: string) => call<SetupsView>("leave_setup", { from, id }, (p) => p.leaveSetup(from, id));
+/** Brings a friend's changes in now instead of at the next Play. */
+export const bringSetup = (instanceId: string) => call<SetupsView>("bring_setup", { instanceId }, (p) => p.bringSetup(instanceId));
+
+export function onSetupsChange(handler: () => void): () => void {
+  if (!isDesktop) return () => {};
+  const stop = listen("setups", () => handler());
+  return () => void stop.then((unlisten) => unlisten());
+}
+
 export function onNotification(handler: (event: NotificationEvent) => void): () => void {
   if (!isDesktop) return () => {};
   const stop = listen<NotificationEvent>("notification", (event) => handler(event.payload));
@@ -464,6 +503,12 @@ export const setServerRoles = (id: string, rolesSent: { id?: string; name: strin
 export const getModeratedServers = () => call<ModeratedServer[]>("get_moderated_servers", undefined, (p) => p.moderatedServers());
 /** Asks a friend's Wisp to do something on their server (or, with "look", how it is). */
 export const moderateServer = (host: string, serverId: string, action: ModAction) => call<ModView>("moderate_server", { host, serverId, action }, (p) => p.moderateServer(action));
+/** The mods on a server that would keep phones out. */
+export const checkPhones = (id: string) => call<string[]>("check_phones", { id }, (p) => p.checkPhones());
+/** Lets phones and tablets in, or not any more. */
+export const setPhones = (id: string, on: boolean) => call<HostedView>("set_phones", { id, on }, (p) => p.setPhones(id, on));
+/** The code that adds the server to Minecraft on a phone. */
+export const getPhoneCode = (id: string) => call<PhoneCode | null>("get_phone_code", { id }, (p) => p.phoneCode());
 /** Sets Simple Voice Chat up: its port, a playit address for it, its settings. */
 export const setUpVoiceChat = (id: string) => call<HostedView>("set_up_voice_chat", { id }, (p) => p.setUpVoiceChat(id));
 /** "Not now": Wisp doesn't ask about voice chat on this server again. */
@@ -491,11 +536,17 @@ export const joinServerAddress = (address: string, allowHostFiles = false) => ca
 /** Adds plugin or mod files (and data packs) to a server: the ones given, or picked now. */
 export const addServerFiles = (id: string, files: string[] | null = null) => call<string[]>("add_server_files", { id, files }, hostingNeedsDesktop);
 /** Makes a server from a modpack file (it becomes the server's instance on its first start). */
-export const createServerFromModpack = (request: { path: string; name: string; properties: [string, string][]; eula: boolean; public?: boolean }) =>
+export const createServerFromModpack = (request: { path: string; name: string; properties: [string, string][]; eula: boolean; public?: boolean; listIcon?: string | null }) =>
   call<HostedView>("create_server_from_modpack", { request }, hostingNeedsDesktop);
 export const putBackServerMod = (id: string, file: string) => call<HostedView>("put_back_server_mod", { id, file }, hostingNeedsDesktop);
-/** Picks a picture for the server's icon in the game's list; resolves false when cancelled. */
-export const pickServerIcon = (id: string) => call<boolean>("pick_server_icon", { id }, hostingNeedsDesktop);
+/** Asks for a picture and makes it an icon (a PNG data URL) to show before saving; null when cancelled. */
+export const pickServerIcon = () => call<string | null>("pick_server_icon", undefined, (p) => p.pickServerIcon());
+/** A picture dropped on the page, as an icon. */
+export const readServerIcon = (path: string) => call<string>("read_server_icon", { path }, hostingNeedsDesktop);
+export const getServerLook = (id: string) => call<ServerLookView>("get_server_look", { id }, (p) => p.serverLook());
+export const setServerLook = (id: string, look: ServerLook) => call<ServerLookView>("set_server_look", { id, motd: look.motd, icon: look.icon }, (p) => p.setServerLook(look));
+/** Minecraft's letters, from the copy of the game that's here (null without one). */
+export const getGameLetters = (version: string | null) => call<GameLetters | null>("get_game_letters", { version }, (p) => p.gameLetters());
 export const getServerSoftwareVersions = (software: ServerSoftware) => call<string[]>("get_server_software_versions", { software }, () => Promise.resolve(["26.3", "1.21.11", "1.21.4"]));
 export const getServerContent = (id: string) => call<ServerContentView>("get_server_content", { id }, (p) => p.serverContent());
 export const searchServerContent = (id: string, query: string, offset = 0, sort: SearchSort = "relevance", categories: string[] = []) =>
@@ -763,10 +814,17 @@ export const setInstanceMemory = (id: string, memoryMb: number | null) =>
   call<Instance>("set_instance_memory", { id, memoryMb }, (p) => p.setInstanceMemory(id, memoryMb));
 /** What an instance's next start gets for memory, and where that comes from. */
 export const getInstanceMemory = (id: string) => call<InstanceMemory>("get_instance_memory", { id }, (p) => p.instanceMemory(id));
+/** Whether a pack's mods (or a server's) are kept away from the player's files. */
+export const getFence = (whose: "instance" | "server", id: string) => call<FenceView>("get_fence", { whose, id }, (p) => p.fence());
+export const setFence = (whose: "instance" | "server", id: string, on: boolean) => call<FenceView>("set_fence", { whose, id, on }, (p) => p.setFence(on));
+/** Lets it use a folder that a link in its own leads to. */
+export const letFenceLink = (whose: "instance" | "server", id: string, folder: string) => call<FenceView>("let_fence_link", { whose, id, folder }, (p) => p.letFenceLink(folder));
 export const setInstanceJava = (id: string, javaMajor: number | null) =>
   call<Instance>("set_instance_java", { id, javaMajor }, (p) => p.needsDesktop("Instance settings"));
 export const planInstanceMove = (id: string, gameVersion: string, loader: Loader) =>
   call<MovePlan>("plan_instance_move", { id, gameVersion, loader }, (p) => p.needsDesktop("Changing versions"));
+/** How many of its mods have a build for the newest Minecraft; null when it's on it already. */
+export const getNextVersion = (id: string) => call<Readiness | null>("get_next_version", { id }, (p) => p.nextVersion(id));
 export const moveInstance = (id: string, gameVersion: string, loader: Loader, loaderVersion: string | null) =>
   call<MovedInstance>("move_instance", { id, gameVersion, loader, loaderVersion }, (p) => p.needsDesktop("Changing versions"));
 export const duplicateInstance = (id: string, name: string, withWorlds: boolean) =>

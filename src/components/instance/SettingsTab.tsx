@@ -1,4 +1,4 @@
-import { Copy, Cpu, Layers, LoaderCircle, Package, Palette, Rocket, SlidersHorizontal, Trash2, Upload, Zap } from "lucide-react";
+import { Copy, Cpu, Layers, LoaderCircle, Moon, Package, Palette, Rocket, SlidersHorizontal, Trash2, Upload, Zap } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   deleteInstance,
@@ -10,7 +10,6 @@ import {
   getInstanceMemory,
   getSystemMemory,
   getVersions,
-  moveInstance,
   planInstanceMove,
   setInstanceJava,
   setInstanceKeepsSettings,
@@ -22,11 +21,12 @@ import {
 } from "../../data/api";
 import type { GameWindow, Instance, InstanceMemory, LaunchHooks, Loader, LocalSettings, MovePlan, Screenshot, SpedUp, WindowMode } from "../../data/types";
 import { cn } from "../../lib/cn";
-import { formatBytes, instanceLabel, loaderName } from "../../lib/format";
+import { formatBytes, loaderName } from "../../lib/format";
 import { sharesSettings } from "../../lib/sharedSettings";
 import { useApp } from "../../state/AppContext";
 import { IconPicker } from "../instances/IconPicker";
 import { DEFAULT_ICONS, iconId } from "../instances/icons";
+import { RestDialog } from "../instances/RestDialog";
 import { VersionTag } from "../instances/VersionTag";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
@@ -36,7 +36,9 @@ import { Slider } from "../ui/Slider";
 import { Toggle } from "../ui/Toggle";
 import { PackUpdate } from "./PackUpdate";
 import { memoryLabel } from "./QuickSettings";
+import { FenceSwitch } from "./FenceSwitch";
 import { Panel, Reveal, listNames, message } from "./shared";
+import { useMove } from "./useMove";
 
 const LOADERS: Loader[] = ["vanilla", "fabric", "quilt", "forge", "neoforge"];
 const JAVA_CHOICES = ["auto", "8", "17", "21", "25"] as const;
@@ -130,7 +132,7 @@ export function SettingsTab({
       </div>
       <div className="flex flex-col gap-4">
         <MemoryAndJava instance={instance} saved={saved} />
-        <Launching local={local} wisp={settings ? { jvmArgs: settings.jvmArgs, gameWindow: settings.gameWindow, hooks: settings.hooks } : null} onChange={saveLocal} />
+        <Launching instanceId={instance.id} local={local} wisp={settings ? { jvmArgs: settings.jvmArgs, gameWindow: settings.gameWindow, hooks: settings.hooks } : null} onChange={saveLocal} />
         <SpeedUp instance={instance} locked={locked} />
         <CopyExportDelete instance={instance} locked={locked} onDeleted={onDeleted} onCopied={(copy) => openInstance(copy.id)} />
       </div>
@@ -214,7 +216,8 @@ function NameAndLook({ instance, local, onBanner, saved }: { instance: Instance;
 }
 
 function VersionMove({ instance, locked }: { instance: Instance; locked: boolean }) {
-  const { notify, refreshHome } = useApp();
+  const { notify } = useApp();
+  const moveTo = useMove(instance);
   const [loader, setLoader] = useState<Loader>(instance.loader);
   const [versions, setVersions] = useState<string[] | null>(null);
   const [target, setTarget] = useState(instance.gameVersion);
@@ -258,28 +261,8 @@ function VersionMove({ instance, locked }: { instance: Instance; locked: boolean
   };
   const move = async () => {
     setBusy("move");
-    try {
-      const done = await moveInstance(instance.id, target, loader, null);
-      await refreshHome();
-      setPlan(null);
-      notify({
-        tone: done.moved.failed.length > 0 ? "info" : "success",
-        title: `${instance.name} runs ${instanceLabel(done.instance)} now`,
-        body: [
-          done.moved.updated.length > 0 ? `${done.moved.updated.length} mods moved to their builds for it.` : "",
-          done.moved.turnedOff.length > 0 ? `Turned off ${listNames(done.moved.turnedOff)}: no build yet.` : "",
-          done.moved.failed.length > 0 ? `Couldn't move ${listNames(done.moved.failed.map(([name]) => name))}.` : "",
-          done.restorePoints > 0 ? `Every world got a restore point first.` : "",
-        ]
-          .filter(Boolean)
-          .join(" "),
-        lifetimeMs: 14_000,
-      });
-    } catch (failure) {
-      notify({ tone: "info", title: "Couldn't move it", body: message(failure) });
-    } finally {
-      setBusy(null);
-    }
+    if (await moveTo(target, loader)) setPlan(null);
+    setBusy(null);
   };
 
   const group = (title: string, names: string[], tone: string, note?: string): ReactNode =>
@@ -330,11 +313,15 @@ function VersionMove({ instance, locked }: { instance: Instance; locked: boolean
             <ul className="flex flex-col gap-1.5">
               {group("Get their build for it", plan.updates.map((item) => item.name), "text-moss-soft")}
               {group("Already right", plan.unchanged.map((item) => item.name), "text-cream-300")}
-              {group("No build yet, so turned off", plan.withoutBuild.map((item) => item.name), "text-coral", "back on when you move back")}
+              {group("No build yet, so turned off", plan.withoutBuild.map((item) => item.name), "text-coral", "back on by themselves when they have one")}
               {group("Not on Modrinth, left as they are", plan.unknown.map((item) => item.name), "text-ember-soft", "check these yourself")}
             </ul>
             {loader === "vanilla" && instance.loader !== "vanilla" && <p className="text-xs leading-relaxed text-mute">Plain Minecraft runs no mods, so they're all turned off (not deleted).</p>}
-            {older && <p className="text-xs leading-relaxed text-ember-soft">Older Minecraft versions can't always open worlds made in newer ones, so every world gets a restore point first.</p>}
+            {target !== instance.gameVersion && (
+              <p className={cn("text-xs leading-relaxed", older ? "text-ember-soft" : "text-mute")}>
+                {older ? "Older Minecraft versions can't always open worlds made in newer ones" : "A world opened in a newer Minecraft can't go back"}, so every world gets a restore point first.
+              </p>
+            )}
             <Button disabled={locked || busy !== null} onClick={() => void move()} className="h-10 self-start px-4 text-[13px]">
               {busy === "move" ? "Moving…" : `Move to ${label}`}
             </Button>
@@ -400,7 +387,7 @@ function MemoryAndJava({ instance, saved }: { instance: Instance; saved: (work: 
   );
 }
 
-function Launching({ local, wisp, onChange }: { local: LocalSettings | null; wisp: { jvmArgs: string; gameWindow: GameWindow; hooks: LaunchHooks } | null; onChange: (patch: Partial<LocalSettings>) => void }) {
+function Launching({ instanceId, local, wisp, onChange }: { instanceId: string; local: LocalSettings | null; wisp: { jvmArgs: string; gameWindow: GameWindow; hooks: LaunchHooks } | null; onChange: (patch: Partial<LocalSettings>) => void }) {
   if (!local || !wisp) return null;
   const window = local.gameWindow ?? null;
   const hooks = local.hooks ?? null;
@@ -408,6 +395,7 @@ function Launching({ local, wisp, onChange }: { local: LocalSettings | null; wis
   return (
     <Panel icon={Rocket} title="Launching" description="Settings for starting this instance on this computer. Each one can follow Wisp's or be its own.">
       <div className="flex flex-col gap-2">
+        <FenceSwitch whose="instance" id={instanceId} />
         <Toggle
           label="Its own Java arguments"
           description={local.jvmArgs == null ? (wisp.jvmArgs ? `Uses Wisp's: ${wisp.jvmArgs}` : "Uses Wisp's (none).") : "Added after the memory setting."}
@@ -558,6 +546,7 @@ function CopyExportDelete({ instance, locked, onDeleted, onCopied }: { instance:
   const [withWorlds, setWithWorlds] = useState(false);
   const [version, setVersion] = useState("1.0.0");
   const [configs, setConfigs] = useState(true);
+  const [resting, setResting] = useState(false);
   const [options, setOptions] = useState(false);
   const worlds = useMemo(() => (home?.worlds ?? []).filter((world) => world.instanceId === instance.id).length, [home?.worlds, instance.id]);
 
@@ -574,7 +563,7 @@ function CopyExportDelete({ instance, locked, onDeleted, onCopied }: { instance:
   };
 
   return (
-    <Panel icon={Copy} title="Copy, export or delete" description="A copy is a new instance to try things in. An export is a .mrpack anyone can install, in Wisp or another launcher.">
+    <Panel icon={Copy} title="Copy, export, rest or delete" description="A copy is a new instance to try things in. An export is a .mrpack anyone can install, in Wisp or another launcher. Resting frees the space its mods take until you play it again.">
       <div className="flex flex-wrap gap-2">
         <Button variant="secondary" icon={Copy} onClick={() => setDialog("copy")} className="h-10 px-4 text-[13px]">
           Make a copy
@@ -582,6 +571,11 @@ function CopyExportDelete({ instance, locked, onDeleted, onCopied }: { instance:
         <Button variant="secondary" icon={Upload} onClick={() => setDialog("export")} className="h-10 px-4 text-[13px]">
           Export as a modpack
         </Button>
+        {!instance.resting && (
+          <Button variant="secondary" icon={Moon} disabled={locked} onClick={() => setResting(true)} className="h-10 px-4 text-[13px]">
+            Rest it
+          </Button>
+        )}
         <button
           type="button"
           disabled={locked}
@@ -592,6 +586,8 @@ function CopyExportDelete({ instance, locked, onDeleted, onCopied }: { instance:
           Delete…
         </button>
       </div>
+
+      <RestDialog instance={resting ? instance : null} onClose={() => setResting(false)} />
 
       <Dialog
         open={dialog === "copy"}

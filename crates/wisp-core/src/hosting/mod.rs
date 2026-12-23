@@ -1,7 +1,8 @@
 //! Minecraft servers hosted on this computer. Each lives in a folder of its own under
 //! `<data>/servers/<id>/`, laid out the way a server expects, with Wisp's record of it in
 //! `wisp-server.json` beside the game's files. Here: that record, setting up the official server
-//! software for its loader (`install`), its settings (`properties`), who may join (`players`),
+//! software for its loader (`install`), its settings (`properties`), how it looks in the game's
+//! server list (`look`), who may join (`players`),
 //! bringing in a singleplayer world (`world`), and the running server with its console
 //! (`process`).
 //!
@@ -11,9 +12,11 @@
 
 pub mod content;
 pub mod install;
+pub mod look;
 pub mod mods;
 pub mod pack;
 pub mod permissions;
+pub mod phones;
 pub mod players;
 pub mod process;
 pub mod properties;
@@ -28,7 +31,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::instances::Loader;
 
-const RECORD: &str = "wisp-server.json";
+pub(crate) const RECORD: &str = "wisp-server.json";
 /// Minecraft's own port; a second server on the computer takes the next free one.
 pub const DEFAULT_PORT: u16 = 25565;
 
@@ -86,6 +89,9 @@ pub struct HostedServer {
     /// The host answered "Not now" to setting up voice chat: Wisp doesn't ask again.
     #[serde(default, skip_serializing_if = "is_false")]
     pub voice_asked: bool,
+    /// Phones and tablets can join, once the host turned it on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phones: Option<phones::Phones>,
     /// A plugin server (Paper, Purpur, Folia, Spigot) instead of the loader's own; the loader is
     /// then Vanilla, which is what players join with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -147,14 +153,6 @@ pub const AIKAR_FLAGS: &[&str] = &[
     "-Dusing.aikars.flags=https://mcflags.emc.gs",
     "-Daikars.new.flags=true",
 ];
-
-/// The picture beside the server in the game's server list: any PNG or JPEG, cut square and made
-/// 64 by 64, as the game wants it.
-pub fn set_icon(dir: &Path, picture: &Path) -> Result<(), String> {
-    let image = image::open(picture).map_err(|_| "That picture couldn't be read. Pick a PNG or JPEG.".to_string())?;
-    let icon = image.resize_to_fill(64, 64, image::imageops::FilterType::Lanczos3);
-    icon.save_with_format(dir.join("server-icon.png"), image::ImageFormat::Png).map_err(|error| error.to_string())
-}
 
 /// Splits Java arguments typed by the player into words, keeping quoted parts together.
 pub fn split_args(text: &str) -> Vec<String> {
@@ -284,6 +282,7 @@ impl ServerStore {
             address_went_to: None,
             roles: Default::default(),
             voice: None,
+            phones: None,
             voice_asked: false,
             software: request.software.filter(|_| request.loader == Loader::Vanilla),
             start_with_wisp: false,

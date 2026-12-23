@@ -26,6 +26,7 @@ const ACTION_LABELS: Record<NotificationAction["kind"], string> = {
   "join-party": "Join party",
   "join-server": "Join",
   "open-chat": "Reply",
+  "get-setup": "Get it",
 };
 
 interface NotificationCenterProps {

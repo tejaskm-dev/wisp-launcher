@@ -195,7 +195,7 @@ pub async fn add_to_instance(client: &HttpClient, instance: &Instance, instance_
     let sha1 = crate::snapshots::hash_file(path)?;
     let destination = place(&instance_dir.join(GAME_DIR).join(folder), &inspected.file_name, &sha1)?;
     if !same_file(path, &destination) {
-        std::fs::copy(path, &destination)?;
+        crate::disk::copy_over(path, &destination)?;
     }
     let stored = destination.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
 

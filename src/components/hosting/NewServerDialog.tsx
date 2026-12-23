@@ -1,4 +1,5 @@
-import { Blocks, Box, ExternalLink, FileArchive, Globe2, Layers, Puzzle, Server, ShieldCheck, type LucideIcon } from "lucide-react";
+import { Blocks, Box, ChevronDown, ExternalLink, FileArchive, Globe2, Layers, Puzzle, Server, ShieldCheck, type LucideIcon } from "lucide-react";
+import { AnimatePresence, m } from "motion/react";
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import {
   canAddOfflineAccounts,
@@ -16,8 +17,11 @@ import {
 import type { InspectedFile, Loader, PlayitView, ServerSoftware } from "../../data/types";
 import { cn } from "../../lib/cn";
 import { loaderName } from "../../lib/format";
+import { useGameFont } from "../../lib/gameFont";
+import { emptyLine, lettersOf, plainText, typeInto, writeMessage, type Message } from "../../lib/motd";
 import { useResource } from "../../lib/useResource";
 import { useApp } from "../../state/AppContext";
+import { DEFAULT_ICONS, builtinIcon } from "../instances/icons";
 import { InstancePicker } from "../servers/InstancePicker";
 import { TextField } from "../servers/TextField";
 import { Button } from "../ui/Button";
@@ -26,6 +30,9 @@ import { Dialog } from "../ui/Dialog";
 import { Segmented, type SegmentOption } from "../ui/Segmented";
 import { Select, type SelectOption } from "../ui/Select";
 import { playitWorks } from "./describe";
+import { LookEditor, type Look } from "./LookEditor";
+import { ServerListPreview } from "./ServerListPreview";
+import { builtinServerIcon } from "./serverIcons";
 
 const EULA = "https://aka.ms/MinecraftEULA";
 const FORM_ID = "new-server";
@@ -194,6 +201,36 @@ export function NewServerDialog({ open, onClose, instanceId: startInstance, worl
   const ready = eula && !pending && (kind === "modpack" ? pack !== null : kind === "mods" && modsFrom === "instance" ? modInstance !== null : fromInstance !== null || shownVersion !== null);
   const newWorld = fromWorld === null;
 
+  // How it looks in the game's server list. Until it's changed it follows the rest: the server's name,
+  // and the icon of the instance it's made from (or its kind's). A modpack may bring its own icon.
+  const shownName = name.trim() || suggestedName;
+  const runsVersion = kind === "modpack" ? (pack?.pack?.gameVersion ?? null) : (fromInstance?.gameVersion ?? shownVersion);
+  const font = useGameFont(runsVersion);
+  const [ownWords, setOwnWords] = useState<{ message: Message; name: string } | null>(null);
+  const [ownIcon, setOwnIcon] = useState<{ icon: string | null } | null>(null);
+  const [styling, setStyling] = useState(false);
+  const [givenIcon, setGivenIcon] = useState<string | null>(null);
+  const iconIndex = builtinIcon(fromInstance?.icon) ?? DEFAULT_ICONS[fromInstance?.loader ?? (kind === "mods" ? loader : kind === "modpack" ? (pack?.pack?.loader ?? "vanilla") : "vanilla")];
+  useEffect(() => {
+    let active = true;
+    void builtinServerIcon(iconIndex).then((icon) => active && setGivenIcon(icon), () => undefined);
+    return () => {
+      active = false;
+    };
+  }, [iconIndex]);
+  const look = useMemo<Look>(() => {
+    const icon = ownIcon ? ownIcon.icon : kind === "modpack" ? null : givenIcon;
+    if (!ownWords) return { message: [{ letters: lettersOf(shownName), centered: false }, emptyLine()], icon };
+    // A first line that's the server's name, coloured, changes with the name.
+    const [first, second] = ownWords.message;
+    const named = shownName !== ownWords.name && plainText(first) === ownWords.name;
+    return { message: named ? [{ ...first, letters: typeInto(first.letters, shownName) }, second] : ownWords.message, icon };
+  }, [ownWords, ownIcon, shownName, kind, givenIcon]);
+  const changeLook = (next: Look) => {
+    if (next.message !== look.message) setOwnWords({ message: next.message, name: shownName });
+    if (next.icon !== look.icon) setOwnIcon({ icon: next.icon });
+  };
+
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (!ready) return;
@@ -204,11 +241,12 @@ export function NewServerDialog({ open, onClose, instanceId: startInstance, worl
       ["gamemode", gameMode],
     ];
     if (newWorld && seed.trim()) properties.push(["level-seed", seed.trim()]);
+    if (ownWords && font) properties.push(["motd", writeMessage(look.message, font.measure)]);
     const isPublic = reach === "anyone";
     try {
       const made =
         kind === "modpack" && pack
-          ? await createServerFromModpack({ path: pack.path, name: name.trim() || suggestedName, properties, eula, public: isPublic })
+          ? await createServerFromModpack({ path: pack.path, name: name.trim() || suggestedName, properties, eula, public: isPublic, listIcon: look.icon })
           : await createHostedServer({
               name: name.trim() || suggestedName,
               gameVersion: fromInstance?.gameVersion ?? shownVersion ?? "",
@@ -220,6 +258,7 @@ export function NewServerDialog({ open, onClose, instanceId: startInstance, worl
               eula,
               software: kind === "plugins" ? software : null,
               public: isPublic,
+              listIcon: look.icon,
             });
       onClose();
       openHosted(made.id);
@@ -385,6 +424,25 @@ export function NewServerDialog({ open, onClose, instanceId: startInstance, worl
         )}
 
         <TextField label="Name" value={name} onChange={setName} placeholder={suggestedName} maxLength={48} />
+
+        <div className="flex flex-col gap-2">
+          <div className="flex items-center gap-3">
+            <span className="min-w-0 flex-1 text-[13px] font-semibold text-mute">How it looks in everyone's server list</span>
+            <button type="button" aria-expanded={styling} onClick={() => setStyling((open) => !open)} className="flex items-center gap-1 rounded-full px-2 py-1 text-xs font-bold text-cream-300 transition-colors hover:text-cream">
+              {styling ? "Done" : "Make it yours"}
+              <ChevronDown size={14} className={cn("transition-transform duration-300", styling && "rotate-180")} aria-hidden="true" />
+            </button>
+          </div>
+          <AnimatePresence mode="popLayout" initial={false}>
+            <m.div key={styling ? "edit" : "see"} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.18 }}>
+              {styling ? (
+                <LookEditor compact name={shownName} version={runsVersion} players={0} maxPlayers={10} value={look} onChange={changeLook} />
+              ) : (
+                <ServerListPreview compact name={shownName} message={look.message} icon={look.icon} players={0} maxPlayers={10} version={runsVersion} onSpot={() => setStyling(true)} />
+              )}
+            </m.div>
+          </AnimatePresence>
+        </div>
 
         <div className="grid gap-4 sm:grid-cols-2">
           <div className="flex flex-col gap-2">

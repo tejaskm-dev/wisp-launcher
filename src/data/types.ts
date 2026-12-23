@@ -49,6 +49,26 @@ export interface Instance {
   memoryMb?: number | null;
   /** A newer Java than Minecraft asks for, when a mod needs one. */
   javaMajor?: number | null;
+  /** Its mods and packs are put away until it's played again (crates/wisp-core/src/resting.rs). */
+  resting?: Resting;
+}
+
+export interface Resting {
+  /** Unix milliseconds. */
+  since: number;
+  files: number;
+  /** Of those, the mods that are turned on. */
+  mods: number;
+  /** What bringing them back downloads at most. */
+  size: number;
+}
+
+/** What resting did. */
+export interface Rested {
+  freed: number;
+  files: number;
+  /** Mods and packs that stayed because Modrinth doesn't have them. */
+  kept: string[];
 }
 
 /** An instance's memory as its next start will have it (src-tauri/src/instance_page.rs). */
@@ -220,13 +240,14 @@ export type FixChange =
   | { kind: "loader-changed"; from: string | null; to: string }
   | { kind: "config-moved"; from: string; to: string }
   | { kind: "memory-changed"; from: number | null; to: number }
-  | { kind: "java-changed"; from: number | null; to: number };
+  | { kind: "java-changed"; from: number | null; to: number }
+  | { kind: "unfenced" };
 
 /** Something Wisp can do with a click, left to the player because it can affect worlds. */
 export interface FixOffer {
   label: string;
   detail: string;
-  action: { kind: "disable"; file: string; name: string };
+  action: { kind: "disable"; file: string; name: string } | { kind: "unfence" };
 }
 
 /** What Wisp found wrong with an instance, what it fixed, and what's left. */
@@ -521,6 +542,7 @@ export type NotificationTarget =
   | { to: "conversation"; conversation: Conversation }
   | { to: "requests" }
   | { to: "hosted-server"; serverId: string }
+  | { to: "instance"; instanceId: string }
   | { to: "page"; page: string };
 
 /** A button on a notification, done without opening anything. */
@@ -529,7 +551,8 @@ export type NotificationAction =
   | { kind: "decline-friend"; code: string }
   | { kind: "join-party"; partyId: string }
   | { kind: "join-server"; code: string; serverId: string }
-  | { kind: "open-chat"; conversation: Conversation };
+  | { kind: "open-chat"; conversation: Conversation }
+  | { kind: "get-setup"; code: string; setupId: string };
 
 export interface WispNotification {
   id: string;
@@ -545,6 +568,37 @@ export interface WispNotification {
   group: string | null;
   /** How many folded into this one. */
   count: number;
+}
+
+/** A friend an instance is shared with (src-tauri/src/setups.rs). */
+export interface SharedWith {
+  code: string;
+  /** Null until they answer. */
+  following: boolean | null;
+  upToDate: boolean;
+}
+
+/** A friend's setup: offered, or followed by one of our instances. */
+export interface FollowedSetup {
+  from: string;
+  id: string;
+  name: string;
+  /** Ours, once taken. */
+  instanceId: string | null;
+  /** "Fabric 26.3" */
+  label: string;
+  modpack: string | null;
+  files: number;
+  /** What they have that Modrinth doesn't. */
+  own: string[];
+  at: number;
+  changes: number;
+  behind: boolean;
+}
+
+export interface SetupsView {
+  shared: { instanceId: string; with: SharedWith[] }[];
+  following: FollowedSetup[];
 }
 
 export interface NotificationList {
@@ -944,6 +998,64 @@ export interface HostedView extends HostedServer {
   accountFull: boolean;
   /** Simple Voice Chat is in its mods or plugins. */
   voiceChat: boolean;
+  /** Phones and tablets, once they're turned on. */
+  phonePlay: PhonePlay | null;
+  /** Why this kind of server can't take phones at all. */
+  phonesCannot: string | null;
+}
+
+/** What keeps a pack's mods (or a server's plugins) away from the player's files. */
+export interface FenceView {
+  /** This computer can do it; otherwise there's nothing to show. */
+  works: boolean;
+  on: boolean;
+  /** Folders elsewhere that links in its folder lead to, which it can't use. */
+  links: string[];
+}
+
+/** Where phones join a server, and whether they can yet. */
+export interface PhonePlay {
+  /** What they type, from anywhere (and its port). */
+  host: string | null;
+  port: number;
+  /** The same on this network. */
+  lanHost: string | null;
+  lanPort: number;
+  /** "restart": it runs from before phones were turned on. */
+  state: "stopped" | "restart" | "starting" | "ready";
+  /** Why they can't come in from anywhere. */
+  problem: string | null;
+}
+
+/** A code to scan: an SVG path of its dark squares, `size` across. */
+export interface PhoneCode {
+  size: number;
+  path: string;
+}
+
+/** How a server looks in every player's Multiplayer list. */
+export interface ServerLook {
+  /** Its message, with the game's colour codes in it. */
+  motd: string;
+  /** Its icon (a PNG data URL), if it has one. */
+  icon: string | null;
+}
+export interface ServerLookView extends ServerLook {
+  /** Changed since the server started: players see it once it restarts. */
+  waiting: boolean;
+}
+
+/** One picture of Minecraft's letters, and which letters are in it. */
+export interface LetterSheet {
+  png: string;
+  height: number;
+  ascent: number;
+  rows: string[];
+}
+/** Minecraft's letters out of the copy of the game on this computer. */
+export interface GameLetters {
+  sheets: LetterSheet[];
+  noIcon: string | null;
 }
 
 /** playit.gg on this computer (src-tauri/src/playit.rs). */
@@ -991,6 +1103,8 @@ export interface NewHostedServer {
   software: ServerSoftware | null;
   /** Who can join: false is friends with Wisp only (Wisp makes it no public address by itself). */
   public?: boolean;
+  /** Its icon in the game's server list (a PNG data URL). */
+  listIcon?: string | null;
 }
 
 export interface ServerChanges {
@@ -1418,10 +1532,49 @@ export interface JavaProbe {
 
 export interface StorageUsage {
   instances: number;
+  servers: number;
   gameFiles: number;
   assets: number;
   java: number;
+  restorePoints: number;
   cache: number;
+  other: number;
+}
+
+/** An instance, world or server and the room it takes (crates/wisp-core/src/storage.rs). */
+export interface StorageItem {
+  kind: "instance" | "world" | "server";
+  /** The instance's or server's id; a world's folder. */
+  id: string;
+  name: string;
+  /** The instance a world is in. */
+  instanceId?: string;
+  size: number;
+  /** How much of that something else here uses too, so deleting this one doesn't free it. */
+  shared: number;
+  worlds: number;
+  mods: number;
+  /** Unix milliseconds. */
+  lastUsed: number | null;
+}
+
+export interface StorageReport {
+  usage: StorageUsage;
+  /** Biggest first. */
+  items: StorageItem[];
+}
+
+/** What "Free up" would free, in bytes (crates/wisp-core/src/cleanup.rs). */
+export interface CleanupPlan {
+  downloads: number;
+  versions: number;
+  versionNames: string[];
+  sounds: number;
+  java: number;
+  javaNames: number[];
+  repeated: number;
+  repeatedFiles: number;
+  total: number;
 }
 
 /** A mod or shader loader as Modrinth lists it (for filters). */
@@ -1643,6 +1796,35 @@ export interface InstallEvent {
   update: InstallUpdate;
 }
 
+/** A Modrinth collection (crates/wisp-core/src/modrinth.rs). */
+export interface Collection {
+  id: string;
+  name: string;
+  description: string;
+  iconUrl: string | null;
+  /** Most downloaded first. */
+  projects: CollectionProject[];
+}
+
+export interface CollectionProject {
+  id: string;
+  title: string;
+  description: string;
+  projectType: ProjectType;
+  iconUrl: string | null;
+  loaders: string[];
+  gameVersions: string[];
+  downloads: number;
+}
+
+/** What adding many projects at once did (crates/wisp-core/src/content.rs). */
+export interface AddedMany {
+  added: InstalledContent[];
+  /** Titles of the ones it had already. */
+  had: string[];
+  missing: { title: string; why: string }[];
+}
+
 export interface PatchNote {
   id: string;
   title: string;
@@ -1759,8 +1941,23 @@ export interface MovePlan {
 
 export interface MovedInstance {
   instance: Instance;
-  moved: { updated: string[]; turnedOff: string[]; failed: [string, string][] };
+  /** `turnedOn`: mods an earlier move turned off that have a build for this version. */
+  moved: { updated: string[]; turnedOff: string[]; turnedOn: string[]; failed: [string, string][] };
   restorePoints: number;
+}
+
+/** How far an instance's mods are with the newest Minecraft (crates/wisp-core/src/next_version.rs). */
+export interface Readiness {
+  gameVersion: string;
+  /** The mod loader runs on it. */
+  loaderReady: boolean;
+  /** Mods with a build for it, out of the turned-on ones Modrinth knows. */
+  ready: number;
+  total: number;
+  without: string[];
+  /** Mods Modrinth doesn't have. */
+  unknown: string[];
+  checked: number;
 }
 
 export interface UpdatedAll {

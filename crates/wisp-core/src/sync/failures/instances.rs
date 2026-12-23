@@ -364,3 +364,34 @@ fn an_instance_deleted_before_it_finished_arriving_stays_deleted() {
     assert!(b.instances.list().is_empty());
     done(root);
 }
+
+#[test]
+fn a_resting_instance_takes_nobodys_mods_away() {
+    let (root, a, b) = pair("resting");
+    a.make("Survival");
+    a.write("mods/sodium.jar", b"sodium");
+    a.write("config/sodium.toml", b"x = 1");
+    a.connect();
+    b.connect();
+    // Its mods are put away here, the way resting does it: the list first, then the files.
+    let dir = a.game().parent().unwrap().to_path_buf();
+    std::fs::write(dir.join("resting.json"), b"{\"files\":[]}").unwrap();
+    std::fs::remove_file(a.game().join("mods/sodium.jar")).unwrap();
+    a.sync();
+    b.sync();
+    assert!(b.has("mods/sodium.jar"), "resting on one computer removed it from the other");
+    // What the other one changes meanwhile waits...
+    b.write("mods/lithium.jar", b"lithium");
+    b.sync();
+    a.sync();
+    assert!(!a.has("mods/lithium.jar") && !a.has("mods/sodium.jar"));
+    // ...until it's back.
+    a.write("mods/sodium.jar", b"sodium");
+    std::fs::remove_file(dir.join("resting.json")).unwrap();
+    a.sync();
+    b.sync();
+    for pc in [&a, &b] {
+        assert!(pc.has("mods/sodium.jar") && pc.has("mods/lithium.jar") && pc.has("config/sodium.toml"), "{}", pc.device.name);
+    }
+    done(root);
+}

@@ -1,16 +1,18 @@
-import { Ban, LogIn, MessageCircle, PartyPopper, Plus, Server, UserPlus } from "lucide-react";
+import { Ban, Boxes, LogIn, MessageCircle, PartyPopper, Plus, Server, UserPlus } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
 import { useState } from "react";
-import { acceptFriend, blockFriend, createParty, declineFriend, declineParty, declineServerInvite, joinParty, removeFriend } from "../../data/api";
+import { acceptFriend, blockFriend, createParty, declineFriend, declineParty, declineServerInvite, joinParty, leaveSetup, removeFriend } from "../../data/api";
 import type { ServerCard, SocialView } from "../../data/types";
 import { presenceOf, serverLine, shortKey } from "../../lib/friends";
 import { timeAgo } from "../../lib/format";
 import { cn } from "../../lib/cn";
 import { rowMotion } from "../../lib/motion";
+import { useApp } from "../../state/AppContext";
 import { Ghost } from "../brand/Ghost";
 import { Button } from "../ui/Button";
 import { FriendAvatar } from "./FriendAvatar";
-import type { Act } from "./useSocial";
+import { useSetups } from "../instance/Setups";
+import { failureText, type Act } from "./useSocial";
 
 interface FriendsHomeProps {
   social: SocialView;
@@ -26,10 +28,13 @@ interface FriendsHomeProps {
 
 /** The middle of the Friends page when no conversation is open: what's waiting for you, and who's around. */
 export function FriendsHome({ social, busy, act, now, joining, onChat, onJoin, onAddFriend, onOpenParty }: FriendsHomeProps) {
+  const [setups, setSetups] = useSetups();
+  const offers = setups?.following.filter((setup) => setup.instanceId === null) ?? [];
+  const { getSetup, installs, notify } = useApp();
   const around = social.friends.filter((friend) => presenceOf(friend, now).tone !== "offline");
   const nameOf = (code: string) => social.friends.find((friend) => friend.code === code)?.name ?? shortKey(code);
   const faceOf = (code: string) => social.friends.find((friend) => friend.code === code)?.profile.face ?? null;
-  const waiting = social.incoming.length + social.outgoing.length + social.serverInvites.length + social.invites.length;
+  const waiting = social.incoming.length + social.outgoing.length + social.serverInvites.length + social.invites.length + offers.length;
 
   if (social.friends.length === 0 && waiting === 0) {
     return (
@@ -89,6 +94,28 @@ export function FriendsHome({ social, busy, act, now, joining, onChat, onJoin, o
                     <Quiet onClick={() => void act(`decline-server-${invite.server.id}`, () => declineServerInvite(invite.from, invite.server.id), "Couldn't decline it")}>Decline</Quiet>
                     <Bright disabled={joining} onClick={() => onJoin(invite.from, live ?? invite.server)}>
                       Join
+                    </Bright>
+                  </Card>
+                );
+              })}
+              {offers.map((setup) => {
+                const coming = installs[`setup:${setup.from}:${setup.id}`]?.update.phase;
+                return (
+                  <Card key={`setup-${setup.from}-${setup.id}`}>
+                    <span className="grid size-10 shrink-0 place-items-center rounded-[14px] bg-sky/15 text-sky">
+                      <Boxes size={18} aria-hidden="true" />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-sm font-bold">
+                        {nameOf(setup.from)} shared {setup.name}
+                      </p>
+                      <p className="truncate text-xs text-mute">
+                        {setup.label} · {setup.files} mods and packs · keeps up with theirs
+                      </p>
+                    </div>
+                    <Quiet onClick={() => void leaveSetup(setup.from, setup.id).then(setSetups, (failure: unknown) => notify({ tone: "info", title: "Couldn't decline it", body: failureText(failure) }))}>Decline</Quiet>
+                    <Bright busy={coming !== undefined && coming !== "failed"} onClick={() => getSetup(setup.from, setup.id, setup.name)}>
+                      Get it
                     </Bright>
                   </Card>
                 );

@@ -506,6 +506,7 @@ async fn handle(app: &AppHandle, received: Received) {
                 crate::server_chat::list_changed(app);
                 if hello {
                     greet(app, &code);
+                    crate::setups::greet(app);
                 }
                 if now_on && !was_on {
                     crate::hosting::moderation::remind(app, &code);
@@ -554,6 +555,18 @@ async fn handle(app: &AppHandle, received: Received) {
         Applied::JoinRequested { from, server_id, session, offer, player } => {
             let app = app.clone();
             tauri::async_runtime::spawn(async move { crate::hosting::answer_join(&app, from, server_id, session, offer, player).await });
+        }
+        Applied::SetupArrived { from, setup, part, parts } => {
+            crate::setups::arrived(app, from, setup, part, parts);
+            return;
+        }
+        Applied::SetupAnswered { from, id, rev, following } => {
+            crate::setups::answered(app, &from, &id, rev, following);
+            return;
+        }
+        Applied::SetupEnded { from, id } => {
+            crate::setups::ended(app, &from, &id);
+            return;
         }
         Applied::JoinReported { from, server_id, report } => {
             let name = name_of(&from);

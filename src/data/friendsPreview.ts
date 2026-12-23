@@ -14,7 +14,7 @@ const MINUTE = 60_000;
 
 const asked = (name: string) => (typeof location === "undefined" ? null : new URLSearchParams(location.search).get(name));
 
-const key = (name: string) => `npub1${name.toLowerCase().padEnd(10, "x")}${"q".repeat(48)}`.slice(0, 63);
+export const previewKey = (name: string) => `npub1${name.toLowerCase().padEnd(10, "x")}${"q".repeat(48)}`.slice(0, 63);
 
 export const COZY_ISLES: ServerCard = { id: "cozy-isles", name: "Cozy Isles", gameVersion: "26.3", loader: "fabric", loaderVersion: "0.17.2", online: true, players: 3, maxPlayers: 10, mods: 42 };
 
@@ -33,7 +33,7 @@ function fakeCode(name: string): string {
 
 function friend(name: string, rest: Partial<Friend>, now: number): Friend {
   return {
-    code: key(name),
+    code: previewKey(name),
     friendCode: fakeCode(name),
     profile: { name, face: null },
     since: now - 40 * 24 * HOUR,
@@ -71,12 +71,12 @@ function freshView(now: number): SocialView {
     readReceipts: true,
     findableByName: true,
     minecraftName: "Tess",
-    blocked: [{ code: key("Spammy"), name: "Spammy", at: now - 9 * 24 * HOUR }],
+    blocked: [{ code: previewKey("Spammy"), name: "Spammy", at: now - 9 * 24 * HOUR }],
     friends,
-    incoming: [{ code: key("Wren"), profile: { name: "Wren", face: null }, note: "from the discord!", at: now - 25 * MINUTE }],
-    outgoing: [{ code: key("Basil"), profile: { name: "Basil", face: null }, note: null, at: now - 26 * HOUR }],
+    incoming: [{ code: previewKey("Wren"), profile: { name: "Wren", face: null }, note: "from the discord!", at: now - 25 * MINUTE }],
+    outgoing: [{ code: previewKey("Basil"), profile: { name: "Basil", face: null }, note: null, at: now - 26 * HOUR }],
     party: null,
-    invites: [{ party: { id: "build-night", name: "Build night", leader: juniper.code, members: [juniper.code, key("Arlo")], created: now - HOUR }, from: juniper.code, at: now - 40 * MINUTE }],
+    invites: [{ party: { id: "build-night", name: "Build night", leader: juniper.code, members: [juniper.code, previewKey("Arlo")], created: now - HOUR }, from: juniper.code, at: now - 40 * MINUTE }],
     serverInvites: [{ server: COZY_ISLES, from: juniper.code, at: now - 12 * MINUTE }],
     partyChat: null,
     conversations: [],
@@ -111,7 +111,7 @@ function freshNotifications(view: SocialView, now: number): WispNotification[] {
   const base: Pick<WispNotification, "body" | "read" | "actor" | "target" | "actions" | "group" | "count"> = { body: null, read: false, actor: null, target: null, actions: [], group: null, count: 1 };
   return [
     { ...base, id: "x1", category: "messages", title: "Juniper", body: "bring wood", at: now - 13 * MINUTE, actor: juniper.code, target: { to: "conversation", conversation: `friend:${juniper.code}` }, group: `chat:friend:${juniper.code}`, count: 2 },
-    { ...base, id: "x2", category: "friend-requests", title: "Wren wants to be friends", body: "“from the discord!”", at: now - 25 * MINUTE, actor: key("Wren"), target: { to: "requests" }, actions: [{ kind: "accept-friend", code: key("Wren") }, { kind: "decline-friend", code: key("Wren") }] },
+    { ...base, id: "x2", category: "friend-requests", title: "Wren wants to be friends", body: "“from the discord!”", at: now - 25 * MINUTE, actor: previewKey("Wren"), target: { to: "requests" }, actions: [{ kind: "accept-friend", code: previewKey("Wren") }, { kind: "decline-friend", code: previewKey("Wren") }] },
     { ...base, id: "x3", category: "invites", title: "Juniper invited you to Cozy Isles", body: "Wisp sets up the mods and joins for you.", at: now - 12 * MINUTE, actor: juniper.code, actions: [{ kind: "join-server", code: juniper.code, serverId: COZY_ISLES.id }] },
     { ...base, id: "x4", category: "servers", title: "Survival SMP stopped", body: "The server stopped unexpectedly. Its console shows the last thing it said.", at: now - 3 * HOUR, read: true, target: { to: "hosted-server", serverId: "survival" } },
     { ...base, id: "x5", category: "friend-activity", title: "Arlo is online", at: now - 5 * HOUR, read: true, actor: view.friends[1].code, target: { to: "friends" } },
@@ -120,7 +120,7 @@ function freshNotifications(view: SocialView, now: number): WispNotification[] {
 
 // ── Servers you're in ──
 
-const JUNIPERS = `server:friend:${key("Juniper")}:cozy-isles`;
+const JUNIPERS = `server:friend:${previewKey("Juniper")}:cozy-isles`;
 /** The made-up servers' conversations, one for each way a server's chat can be. */
 export const SERVERS = {
   /** Yours, up and lively. */
@@ -130,11 +130,11 @@ export const SERVERS = {
   /** Juniper's: you can write in it. One of your messages didn't go. */
   junipers: JUNIPERS,
   /** Rowan's Wisp doesn't answer. */
-  silent: `server:friend:${key("Rowan")}:old-kingdom`,
+  silent: `server:friend:${previewKey("Rowan")}:old-kingdom`,
   /** Arlo's: you aren't on the whitelist. */
-  whitelisted: `server:friend:${key("Arlo")}:castle-keep`,
+  whitelisted: `server:friend:${previewKey("Arlo")}:castle-keep`,
   /** Sable is offline. */
-  offline: `server:friend:${key("Sable")}:deep-end`,
+  offline: `server:friend:${previewKey("Sable")}:deep-end`,
   /** Not hosted with Wisp: you're playing on it. */
   playing: "server:address:play.lanternfall.example",
   /** Not hosted with Wisp, and you aren't on it. */
@@ -147,7 +147,7 @@ function freshServers(): ServerBase[] {
   if (asked("servers") === "none") return [];
   const base: ServerBase = { conversation: "", kind: "own", name: "", serverId: null, host: null, hostName: null, address: null, state: "running", players: [], online: null, maxPlayers: null, player: "Tess", why: null, notice: null, muted: false, unread: 0, playing: false, shared: null, silenced: [] };
   const own = (conversation: string, name: string, rest: Partial<ServerBase>): ServerBase => ({ ...base, conversation, name, serverId: conversation.slice("server:own:".length), maxPlayers: 10, online: rest.players?.length ?? 0, shared: true, ...rest });
-  const friends = (conversation: string, name: string, hostName: string, rest: Partial<ServerBase>): ServerBase => ({ ...base, conversation, kind: "friend", name, host: key(hostName), hostName, serverId: conversation.split(":").pop()!, ...rest });
+  const friends = (conversation: string, name: string, hostName: string, rest: Partial<ServerBase>): ServerBase => ({ ...base, conversation, kind: "friend", name, host: previewKey(hostName), hostName, serverId: conversation.split(":").pop()!, ...rest });
   const other = (conversation: string, name: string, rest: Partial<ServerBase>): ServerBase => ({ ...base, conversation, kind: "address", name, address: conversation.slice("server:address:".length), ...rest });
   const notHosted = "it isn't hosted with Wisp.";
   const servers = [
@@ -252,7 +252,7 @@ export async function lookUp(code: string): Promise<FriendLookup> {
   if (typed === "K7M2-9QXA-4F2P") return { key: ME, friendCode: typed, name: state.profile.name, face: null, already: "me" };
   if (typed.replace(/-/g, "").length !== 12) throw new Error("That isn't a friend code. They look like K7M2-9QXA-4F2P.");
   if (typed.startsWith("0000")) throw new Error(`Nobody has ${typed} yet. Check it with them: their Wisp files it when Friends is on.`);
-  return { key: key("Fern"), friendCode: typed, name: "Fern", face: null, already: null };
+  return { key: previewKey("Fern"), friendCode: typed, name: "Fern", face: null, already: null };
 }
 
 /** Who goes by a Minecraft name: Tess is you, Juniper a friend, Steve two players, Fern someone new. */
@@ -261,17 +261,17 @@ export async function findByName(name: string): Promise<FriendLookup[]> {
   if (!/^[A-Za-z0-9_]{1,16}$/.test(wanted)) throw new Error("Minecraft names are letters, numbers and underscores, up to 16.");
   const hour = 3_600_000;
   const lower = wanted.toLowerCase();
-  const found = (who: string, minecraft: string, seen: number, already: FriendLookup["already"] = null): FriendLookup => ({ key: key(who), friendCode: fakeCode(who), name: who, face: null, already, minecraft, seen });
+  const found = (who: string, minecraft: string, seen: number, already: FriendLookup["already"] = null): FriendLookup => ({ key: previewKey(who), friendCode: fakeCode(who), name: who, face: null, already, minecraft, seen });
   if (lower === "tess") return [{ key: ME, friendCode: "K7M2-9QXA-4F2P", name: state.profile.name, face: null, already: "me", minecraft: "Tess", seen: Date.now() }];
   if (lower === "juniper") return [found("Juniper", "Juniper", Date.now() - hour, "friend")];
   if (lower === "steve") return [found("Steve", "Steve", Date.now() - 2 * hour), found("Stevie", "steve", Date.now() - 20 * 24 * hour)];
-  if (lower === "fern") return [found("Fern", "Fern", Date.now() - 5 * hour, state.outgoing.some((r) => r.code === key("Fern")) ? "asked" : null)];
+  if (lower === "fern") return [found("Fern", "Fern", Date.now() - 5 * hour, state.outgoing.some((r) => r.code === previewKey("Fern")) ? "asked" : null)];
   return [];
 }
 
 export async function add(code: string) {
   // The dialog sends the key it looked up; a code works too.
-  const named = ["Fern", "Steve", "Stevie"].find((who) => key(who) === code) ?? null;
+  const named = ["Fern", "Steve", "Stevie"].find((who) => previewKey(who) === code) ?? null;
   const found = code.startsWith("npub1") ? { key: code, name: named } : await lookUp(code);
   state.outgoing = [...state.outgoing, { code: found.key, profile: { name: found.name ?? "", face: null }, note: null, at: Date.now() }];
   return view();

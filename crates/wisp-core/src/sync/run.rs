@@ -549,6 +549,10 @@ impl<'a, 'c> Run<'a, 'c> {
         if local.is_some_and(|instance| (self.ctx.playing)(&instance.id)) {
             return done(ItemState::Pending { why: Some("It's being played here".into()) });
         }
+        // Its mods are put away here: neither side learns anything from that until they're back.
+        if local.and_then(|instance| self.ctx.instances.dir_of(&instance.id)).is_some_and(|dir| crate::resting::is_resting(&dir)) {
+            return done(ItemState::Pending { why: Some("It's resting here".into()) });
+        }
         let history = self.remote.history(key)?;
         if history.newer {
             return done(ItemState::NeedsUpdate {});

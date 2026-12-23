@@ -1,4 +1,4 @@
-import { ChevronDown, ExternalLink, FolderOpen, History, LoaderCircle, MoreHorizontal, PackagePlus, Plus, Search, Trash2 } from "lucide-react";
+import { ChevronDown, ExternalLink, FolderOpen, History, LoaderCircle, Moon, MoreHorizontal, PackagePlus, Plus, Search, Trash2, Undo2 } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -18,20 +18,47 @@ import { formatBytes, formatDay, instanceLabel } from "../../lib/format";
 import { easeOutExpo } from "../../lib/motion";
 import { useApp } from "../../state/AppContext";
 import { Sparkle } from "../brand/Sparkle";
+import { useWake } from "../instances/RestDialog";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import { EmptyState } from "../ui/EmptyState";
 import { MenuItem, Popover } from "../ui/Popover";
 import { Loading, Skeleton } from "../ui/Skeleton";
 import { Toggle } from "../ui/Toggle";
+import { NextVersion } from "./NextVersion";
 import { PackUpdate } from "./PackUpdate";
+import { FollowNote, useSetups } from "./Setups";
 import { ItemIcon, KIND_ICONS, KIND_NAMES, Reveal, listNames, message } from "./shared";
+
+/** On a resting instance: where its mods are, and a way to have them back now. */
+function RestingNote({ instance, locked }: { instance: Instance; locked: boolean }) {
+  const { waking, wake } = useWake();
+  const resting = instance.resting;
+  if (!resting) return null;
+  return (
+    <section className="wisp-surface flex flex-wrap items-center gap-x-5 gap-y-3 rounded-[24px] p-5">
+      <span className="grid size-10 shrink-0 place-items-center rounded-[13px] bg-cream/7 text-sky">
+        <Moon size={18} aria-hidden="true" />
+      </span>
+      <div className="min-w-[220px] flex-1">
+        <h2 className="font-display text-[17px] font-bold">This one's resting</h2>
+        <p className="mt-0.5 text-[13px] leading-relaxed text-mute">
+          {resting.files === 1 ? "1 file is" : `${resting.files} mods and packs are`} put away to save space. Press Play and they come back first ({formatBytes(resting.size)} at most). What you see here never left.
+        </p>
+      </div>
+      <Button variant="secondary" icon={waking ? LoaderCircle : Undo2} disabled={waking || locked} onClick={() => void wake(instance)}>
+        {waking ? "Bringing them back…" : "Bring back now"}
+      </Button>
+    </section>
+  );
+}
 
 const KINDS: ItemKind[] = ["mod", "resource-pack", "shader", "data-pack"];
 
 /** Everything in an instance: mods, resource packs, shaders and its worlds' data packs. */
 export function ContentTab({ instance, locked }: { instance: Instance; locked: boolean }) {
   const { notify, openDiscoverFor, importFiles, journalVersion } = useApp();
+  const [setups] = useSetups();
   const [items, setItems] = useState<InstanceItem[] | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const [updates, setUpdates] = useState<ItemUpdate[]>([]);
@@ -49,7 +76,7 @@ export function ContentTab({ instance, locked }: { instance: Instance; locked: b
     getInstanceItems(id).then(setItems, (failure: unknown) => setFailed(message(failure)));
     getInstanceUpdates(id).then(setUpdates, () => setUpdates([]));
   }, [id]);
-  useEffect(load, [load, journalVersion, instance.gameVersion, instance.loader]);
+  useEffect(load, [load, journalVersion, instance.gameVersion, instance.loader, instance.resting]);
 
   // The kind with something in it, the first time round.
   const firstLoad = useRef(true);
@@ -170,7 +197,15 @@ export function ContentTab({ instance, locked }: { instance: Instance; locked: b
 
   return (
     <div className="flex flex-col gap-4">
-      <PackUpdate instance={instance} locked={locked} onUpdated={load} />
+      <FollowNote instance={instance} locked={locked} onChanged={load} />
+      {/* A friend's setup brings its own updates and version. */}
+      {setups && !setups.following.some((one) => one.instanceId === instance.id) && (
+        <>
+          <PackUpdate instance={instance} locked={locked} onUpdated={load} />
+          <NextVersion instance={instance} locked={locked} onMoved={load} />
+        </>
+      )}
+      {instance.resting && <RestingNote instance={instance} locked={locked} />}
 
       <div className="flex flex-wrap items-center gap-2.5">
         <div role="radiogroup" aria-label="What to show" className="flex flex-wrap gap-1.5">
@@ -252,6 +287,8 @@ export function ContentTab({ instance, locked }: { instance: Instance; locked: b
       ) : shown.length === 0 ? (
         needle ? (
           <p className="rounded-2xl border border-dashed border-cream/12 px-5 py-8 text-center text-sm text-mute">Nothing called “{query.trim()}” here.</p>
+        ) : instance.resting && kind !== "data-pack" ? (
+          <p className="rounded-2xl border border-dashed border-cream/12 px-5 py-8 text-center text-sm text-mute">Its {KIND_NAMES[kind].many.toLowerCase()} are resting too, if it has any.</p>
         ) : (
           <EmptyState pose="crate"
             title={KIND_NAMES[kind].empty}

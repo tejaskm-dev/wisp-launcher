@@ -7,6 +7,8 @@
 //! Without WISP_EULA=1 the server stops at Minecraft's EULA check, which proves everything up to
 //! the game itself. With it (set it only if you, the person running this, agree to the Minecraft
 //! EULA at https://aka.ms/MinecraftEULA) the server runs until "Done", lists its players, and stops.
+//! WISP_SERVER starts a server that's in that data folder already (its id), as it is.
+//!
 //! Set WISP_DATA to use another data folder and WISP_KEEP=1 to keep the server folder.
 
 use std::path::PathBuf;
@@ -55,8 +57,11 @@ async fn main() {
     println!("Server: Minecraft {version}, {} {}", loader.display_name(), loader_version.as_deref().unwrap_or(""));
 
     let root = std::env::temp_dir().join(format!("wisp-hosting-smoke-{}", std::process::id()));
-    let store = ServerStore::new(&root);
-    let server = store
+    let made = std::env::var("WISP_SERVER").ok();
+    let store = if made.is_some() { ServerStore::new(data_dir().join("servers")) } else { ServerStore::new(&root) };
+    let server = match &made {
+        Some(id) => store.get(id).expect("that server"),
+        None => store
         .create(
             NewServer {
                 name: format!("Smoke {version}"),
@@ -70,7 +75,8 @@ async fn main() {
             },
             now_ms(),
         )
-        .expect("create");
+        .expect("create"),
+    };
     let dir = store.dir_of(&server.id).expect("dir");
     println!("Folder: {}", dir.display());
     if std::env::var("WISP_EULA").as_deref() == Ok("1") {
@@ -93,12 +99,17 @@ async fn main() {
     // As the app does: the server on a port of its own, behind Wisp's door on the usual one.
     let inner = std::net::TcpListener::bind(("127.0.0.1", 0)).and_then(|listener| listener.local_addr()).expect("a free port").port();
     plan.listen_on(inner);
+    println!("Fence: {}", if plan.fence.is_some() { "up" } else { "down" });
     println!("Ready to start after {:.1}s: {} {}", started.elapsed().as_secs_f64(), plan.java.display(), plan.args.join(" "));
 
     let events = Arc::new(|event: ServerEvent| match event {
         ServerEvent::State { state } => println!("  [state] {state:?}"),
         ServerEvent::Players { players } => println!("  [players] {players:?}"),
-        ServerEvent::Lines { .. } => {}
+        ServerEvent::Lines { lines } => {
+            for line in lines.iter().filter(|line| line.text.contains("not permitted") || line.text.contains("AccessDenied") || line.level == "error" || line.text.contains("signaling started")) {
+                println!("  > {}", line.text);
+            }
+        }
     });
     let running = process::start(&plan, now_ms, events).expect("start");
     let mut waited = 0;

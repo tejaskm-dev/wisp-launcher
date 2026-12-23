@@ -21,7 +21,7 @@ export function memoryLabel(mb: number): string {
 }
 
 /** A pill beside Play that shows a setting and opens it. */
-function QuickButton({ anchor, icon, label, open, onClick }: { anchor: RefObject<HTMLButtonElement | null>; icon: ReactNode; label: string; open: boolean; onClick: () => void }) {
+export function QuickButton({ anchor, icon, label, open, onClick }: { anchor: RefObject<HTMLButtonElement | null>; icon: ReactNode; label: string; open: boolean; onClick: () => void }) {
   return (
     <button
       ref={anchor}
@@ -40,11 +40,11 @@ function QuickButton({ anchor, icon, label, open, onClick }: { anchor: RefObject
   );
 }
 
-function Heading({ children }: { children: ReactNode }) {
+export function Heading({ children }: { children: ReactNode }) {
   return <p className="text-[15px] font-bold text-cream">{children}</p>;
 }
 
-function Text({ children, className }: { children: ReactNode; className?: string }) {
+export function Text({ children, className }: { children: ReactNode; className?: string }) {
   return <p className={cn("mt-1 text-[13px] leading-relaxed text-mute", className)}>{children}</p>;
 }
 

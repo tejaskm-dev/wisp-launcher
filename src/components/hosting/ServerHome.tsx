@@ -13,11 +13,12 @@ import { Skeleton } from "../ui/Skeleton";
 import { Toggle } from "../ui/Toggle";
 import { CopyLine } from "./AddressPanel";
 import { missingAddress, PLAYIT_TUNNELS, playitWorks } from "./describe";
+import { PhonesSwitch, PhonesTile } from "./Phones";
 
 const message = (failure: unknown) => (failure instanceof Error ? failure.message : String(failure));
 
 /** The server page's sections; Home links to the others. */
-export type ServerTab = "home" | "players" | "content" | "world" | "console" | "connections" | "settings";
+export type ServerTab = "home" | "players" | "content" | "world" | "look" | "console" | "connections" | "settings";
 
 /** playit on this computer, kept current. */
 function usePlayit() {
@@ -125,6 +126,7 @@ export function JoinStrip({ server, onChange, onOpen }: { server: HostedView; on
           </span>
         </button>
       )}
+      <PhonesTile server={server} />
       {server.voice?.address && <CopyLine label="Voice chat" value={server.voice.address} hint="Players' voice chat finds it by itself" />}
     </div>
   );
@@ -140,7 +142,7 @@ export function ServerHome({ server, onChange, onOpen }: { server: HostedView; o
       </div>
       <aside className="flex flex-col gap-5">
         <NeedsALook server={server} onChange={onChange} onOpen={onOpen} />
-        <QuickSettings server={server} onOpen={onOpen} />
+        <QuickSettings server={server} onChange={onChange} onOpen={onOpen} />
       </aside>
     </div>
   );
@@ -468,7 +470,7 @@ const DIFFICULTIES: { value: Difficulty; label: string }[] = [
 ];
 
 /** The settings hosts change most, saved at once (and applied at once where the game allows). */
-function QuickSettings({ server, onOpen }: { server: HostedView; onOpen: (tab: ServerTab) => void }) {
+function QuickSettings({ server, onChange, onOpen }: { server: HostedView; onChange: (server: HostedView) => void; onOpen: (tab: ServerTab) => void }) {
   const { notify } = useApp();
   const [values, setValues] = useState<Record<string, string> | null>(null);
   const running = server.state === "running";
@@ -515,6 +517,7 @@ function QuickSettings({ server, onOpen }: { server: HostedView; onOpen: (tab: S
             checked={values["white-list"] === "true"}
             onChange={(on) => void change("white-list", String(on), `whitelist ${on ? "on" : "off"}`)}
           />
+          <PhonesSwitch server={server} onChange={onChange} />
           <Toggle label="Players can hurt each other" checked={values.pvp !== "false"} onChange={(on) => void change("pvp", String(on))} />
           <div className="flex flex-col gap-2 py-3">
             <p className="text-sm font-semibold">Difficulty</p>

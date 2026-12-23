@@ -271,6 +271,79 @@ pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// Which contents a file holds, when others may hold the very same ones: files that answer alike
+/// take their room on the drive once. Hard links do; on a Mac so do copies the system made without
+/// copying the bytes, until one of them is changed. None for a file that's certainly alone.
+pub(crate) fn contents_id(path: &Path, meta: &fs::Metadata) -> Option<(u64, u64)> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some((meta.dev(), clone_id(path).unwrap_or_else(|| meta.ino())))
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let _ = path;
+        (meta.nlink() > 1).then(|| (meta.dev(), meta.ino()))
+    }
+    #[cfg(windows)]
+    {
+        let _ = meta;
+        let info = winapi_util::file::information(winapi_util::Handle::from_path(path).ok()?).ok()?;
+        (info.number_of_links() > 1).then(|| (info.volume_serial_number(), info.file_index()))
+    }
+}
+
+/// How many names a file has.
+pub(crate) fn names(path: &Path) -> u64 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        fs::symlink_metadata(path).map_or(1, |meta| meta.nlink())
+    }
+    #[cfg(windows)]
+    {
+        winapi_util::Handle::from_path(path).and_then(winapi_util::file::information).map_or(1, |info| info.number_of_links())
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn clone_id(path: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    let mut wanted = libc::attrlist { bitmapcount: libc::ATTR_BIT_MAP_COUNT, reserved: 0, commonattr: 0, volattr: 0, dirattr: 0, fileattr: 0, forkattr: libc::ATTR_CMNEXT_CLONEID };
+    // The answer's length, then the id.
+    let mut answer = [0u8; 12];
+    // SAFETY: the path ends in a zero, and the answer's size is what's passed for it.
+    let status = unsafe {
+        libc::getattrlist(path.as_ptr(), (&raw mut wanted).cast(), answer.as_mut_ptr().cast(), answer.len(), libc::FSOPT_ATTR_CMN_EXTENDED | libc::FSOPT_NOFOLLOW as u32)
+    };
+    let length = u32::from_ne_bytes(answer[..4].try_into().ok()?);
+    (status == 0 && length as usize == answer.len()).then(|| u64::from_ne_bytes(answer[4..].try_into().unwrap_or_default())).filter(|id| *id != 0)
+}
+/// Makes `target` another name for `source`'s contents (replacing what was there), so the two take
+/// their room once. Fails on drives that can't, and leaves `target` as it was.
+pub(crate) fn link_over(source: &Path, target: &Path) -> io::Result<()> {
+    let temp = beside(target, "link");
+    let _ = fs::remove_file(&temp);
+    fs::hard_link(source, &temp)?;
+    // (Renaming a name onto another name of the same file does nothing and leaves both.)
+    let moved = rename(&temp, target);
+    let _ = fs::remove_file(&temp);
+    moved
+}
+
+/// Copies a file to a place that may already hold one. Never written into: what's there may be
+/// another name for a file somewhere else (see `share`), which has to stay as it is.
+pub(crate) fn copy_over(from: &Path, to: &Path) -> io::Result<u64> {
+    let temp = beside(to, "copy");
+    let copied = fs::copy(from, &temp).and_then(|size| rename(&temp, to).map(|()| size));
+    if copied.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    copied
+}
+
 /// Whether an error means there's no room left (on the disk, or in the quota of whoever's folder
 /// it is).
 pub(crate) fn is_full(error: &io::Error) -> bool {

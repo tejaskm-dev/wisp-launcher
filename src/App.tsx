@@ -34,6 +34,8 @@ import {
   getSettings,
   importWorld,
   importWorldPaths,
+  createInstance,
+  installProjects,
   installModpack,
   installModpackFile,
   onFileDrop,
@@ -46,6 +48,7 @@ import {
   resolveSync,
   saveSettings,
   syncNow,
+  takeSetup,
   stopInstance,
   undoFix,
 } from "./data/api";
@@ -730,7 +733,13 @@ export default function App() {
         void refreshHome();
         const skipped = event.update.skipped ?? [];
         notify(
-          skipped.length
+          event.jobId.startsWith("setup:")
+            ? {
+                tone: "success",
+                title: `${event.title} is ready`,
+                body: skipped.length > 0 ? `Without ${skipped.join(", ")}: not on Modrinth any more.` : "It's in Instances, and keeps up with your friend's when you press Play.",
+              }
+            : skipped.length
             ? {
                 tone: "info",
                 title: `${event.title} is installed, but missing ${skipped.length === 1 ? "a file" : `${skipped.length} files`}`,
@@ -768,6 +777,52 @@ export default function App() {
       });
     },
     [notify],
+  );
+  const getSetup = useCallback<AppContextValue["getSetup"]>(
+    (from, id, title) => {
+      const jobId = `setup:${from}:${id}`;
+      setInstalls((current) => ({ ...current, [jobId]: { jobId, title, update: { phase: "preparing" } } }));
+      takeSetup(from, id).catch((failure: unknown) => {
+        setInstalls((current) => without(current, jobId));
+        notify({ tone: "info", title: `Couldn't get ${title}`, body: message(failure) });
+      });
+    },
+    [notify],
+  );
+  const addCollection = useCallback<AppContextValue["addCollection"]>(
+    (collection, projectIds, into) => {
+      const jobId = `collection:${collection.id}`;
+      setInstalls((current) => ({ ...current, [jobId]: { jobId, title: collection.name, update: { phase: "preparing" } } }));
+      const run = async () => {
+        const made = "create" in into ? await createInstance(into.create) : null;
+        const instanceId = made?.id ?? ("instanceId" in into ? into.instanceId : "");
+        try {
+          if (made) await refreshHome();
+          const done = await installProjects(instanceId, projectIds, jobId, collection.name);
+          await refreshHome();
+          const asked = done.added.filter((item) => item.explicit).length;
+          const extras = done.added.length - asked;
+          const lines = [
+            extras > 0 ? `With ${extras === 1 ? "1 thing" : `${extras} things`} they need.` : "",
+            done.had.length > 0 ? `${done.had.length} ${done.had.length === 1 ? "was" : "were"} there already.` : "",
+            done.missing.length > 0 ? `Left out: ${done.missing.slice(0, 4).map((item) => `${item.title} (${item.why})`).join(", ")}${done.missing.length > 4 ? ` and ${done.missing.length - 4} more` : ""}.` : "",
+          ].filter(Boolean);
+          notify({
+            tone: done.missing.length > 0 ? "info" : "success",
+            title: made ? `${made.name} is ready` : asked === 0 ? `Nothing new from ${collection.name}` : `Added ${asked} from ${collection.name}`,
+            body: lines.join(" ") || (made ? `${asked} mods and packs. Press Play to start.` : undefined),
+            lifetimeMs: 14_000,
+            action: { label: "Open it", run: () => openInstance(instanceId) },
+          });
+        } catch (failure) {
+          notify({ tone: "info", title: `Couldn't add ${collection.name}`, body: `${message(failure)}${made ? ` ${made.name} is in Instances; paste the link again to add the rest.` : ""}` });
+        }
+      };
+      run()
+        .catch((failure: unknown) => notify({ tone: "info", title: `Couldn't make ${collection.name}`, body: message(failure) }))
+        .finally(() => setInstalls((current) => without(current, jobId)));
+    },
+    [notify, refreshHome, openInstance],
   );
   const dismissInstall = useCallback((jobId: string) => setInstalls((current) => without(current, jobId)), []);
 
@@ -893,6 +948,8 @@ export default function App() {
       requestInstall,
       installs,
       startModpackInstall,
+      addCollection,
+      getSetup,
       startModpackFileInstall,
       dismissInstall,
       importFiles,
@@ -929,6 +986,7 @@ export default function App() {
       requestInstall,
       installs,
       startModpackInstall,
+      addCollection,
       startModpackFileInstall,
       dismissInstall,
       importFiles,

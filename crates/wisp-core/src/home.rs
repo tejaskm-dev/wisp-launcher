@@ -190,7 +190,8 @@ impl HomeSnapshot {
             let Some(game_dir) = instances.game_dir(&instance.id) else {
                 continue;
             };
-            let mods = mod_count(&game_dir);
+            // (A resting instance still has its mods, as far as anyone looking is concerned.)
+            let mods = mod_count(&game_dir) + instance.resting.as_ref().map_or(0, |resting| resting.mods);
             let label = instance_label(instance);
             for info in worlds::list_info(&game_dir) {
                 let state = synced.get(&(instance.id.clone(), info.folder.clone()));
@@ -439,6 +440,7 @@ mod tests {
             memory_mb: None,
             java_major: None,
             sync_id: None,
+            resting: None,
         })
         .unwrap();
         for key in [

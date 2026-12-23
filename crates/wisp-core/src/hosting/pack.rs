@@ -11,7 +11,8 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
 
-use super::HostedServer;
+use super::properties::Properties;
+use super::{HostedServer, look};
 use crate::inventory::Shareable;
 
 /// What the server's folder records about the mods Wisp copied in from the instance.
@@ -210,7 +211,9 @@ pub fn sync_server_mods(instance_game_dir: &Path, server_dir: &Path, shareable: 
         if same {
             continue;
         }
-        std::fs::copy(&source, &target)?;
+        if !crate::share::put_same(&source, &target) {
+            return Err(std::io::Error::other(format!("couldn't copy {}", file.path)));
+        }
         copied.insert(file.path.clone(), file.sha1.clone());
         synced.added.push(file.path.clone());
     }
@@ -229,8 +232,11 @@ pub fn sync_server_mods(instance_game_dir: &Path, server_dir: &Path, shareable: 
 }
 
 /// A modpack's files meant for its server (a `.mrpack`'s `server-overrides`), into the server's
-/// folder.
+/// folder. Its settings fill in around the ones already chosen (who can join, the port, the message
+/// in the server list), and its icon only goes to a server without one.
 pub fn apply_server_overrides(pack: &Path, server_dir: &Path) -> std::io::Result<usize> {
+    let chosen = Properties::read(server_dir).pairs();
+    let has_icon = server_dir.join(look::ICON_FILE).exists();
     let mut archive = zip::ZipArchive::new(std::io::BufReader::new(std::fs::File::open(pack)?)).map_err(std::io::Error::other)?;
     let mut written = 0;
     for index in 0..archive.len() {
@@ -239,16 +245,25 @@ pub fn apply_server_overrides(pack: &Path, server_dir: &Path) -> std::io::Result
         let Some(relative) = full.strip_prefix("server-overrides/").map(str::to_string) else { continue };
         // Nothing that climbs out of the folder.
         let safe = !relative.is_empty() && !relative.starts_with('/') && !relative.split(['/', '\\']).any(|part| part == ".." || part.contains(':'));
-        if !safe || !entry.is_file() {
+        if !safe || !entry.is_file() || (has_icon && relative == look::ICON_FILE) {
             continue;
         }
         let target = server_dir.join(&relative);
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent)?;
         }
+        // (Never written into the old one: another server may share it.)
+        let _ = std::fs::remove_file(&target);
         let mut out = std::fs::File::create(&target)?;
         std::io::copy(&mut entry, &mut out)?;
         written += 1;
+    }
+    if !chosen.is_empty() {
+        let mut settings = Properties::read(server_dir);
+        for (key, value) in &chosen {
+            settings.set(key, value);
+        }
+        settings.write(server_dir)?;
     }
     Ok(written)
 }
@@ -312,6 +327,7 @@ mod tests {
             address_went_to: None,
             roles: Default::default(),
             voice: None,
+            phones: None,
             voice_asked: false,
             software: None,
             start_with_wisp: false,
@@ -344,15 +360,25 @@ mod tests {
             ("overrides/config/client.toml", "client"),
             ("server-overrides/config/server.toml", "server"),
             ("server-overrides/../escape.txt", "no"),
-            ("server-overrides/server.properties", "motd=Pack"),
+            ("server-overrides/server.properties", "motd=Pack\nwhite-list=false\nserver-port=25599\nview-distance=6\n"),
+            ("server-overrides/server-icon.png", "the pack's icon"),
         ] {
             writer.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
             std::io::Write::write_all(&mut writer, text.as_bytes()).unwrap();
         }
         writer.finish().unwrap();
-        assert_eq!(apply_server_overrides(&pack, &root.join("server")).unwrap(), 2);
+        std::fs::write(root.join("server/server.properties"), "motd=\\u00A76Ours\nwhite-list=true\nserver-port=25566\n").unwrap();
+        assert_eq!(apply_server_overrides(&pack, &root.join("server")).unwrap(), 3);
         assert_eq!(std::fs::read_to_string(root.join("server/config/server.toml")).unwrap(), "server");
-        assert!(root.join("server/server.properties").is_file());
+        // The pack's settings fill in around what was chosen: never who can join, the port or the message.
+        let settings = Properties::read(&root.join("server"));
+        assert_eq!((settings.get("motd"), settings.get("white-list"), settings.get("server-port"), settings.get("view-distance")), (Some("\u{a7}6Ours"), Some("true"), Some("25566"), Some("6")));
+        // Its icon goes to a server without one, and leaves a chosen one alone.
+        let icon = root.join("server/server-icon.png");
+        assert_eq!(std::fs::read_to_string(&icon).unwrap(), "the pack's icon");
+        std::fs::write(&icon, "ours").unwrap();
+        apply_server_overrides(&pack, &root.join("server")).unwrap();
+        assert_eq!(std::fs::read_to_string(&icon).unwrap(), "ours");
         assert!(!root.join("server/config/client.toml").exists() && !root.join("escape.txt").exists());
         std::fs::remove_dir_all(root).unwrap();
     }

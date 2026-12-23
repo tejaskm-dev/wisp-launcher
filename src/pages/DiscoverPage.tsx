@@ -1,8 +1,9 @@
 import { ArrowDownUp, Download, Heart, History, KeyRound, LayoutGrid, List, LoaderCircle, PackagePlus, RotateCcw, User, X } from "lucide-react";
 import { m } from "motion/react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Ghost } from "../components/brand/Ghost";
 import { SOURCE_NAMES, SourceIcon } from "../components/brand/SourceIcons";
+import { CollectionView } from "../components/discover/CollectionView";
 import { FilterPanel } from "../components/discover/FilterPanel";
 import { ServerBrowser } from "../components/servers/ServerBrowser";
 import { readDiscoverMode, saveDiscoverMode } from "../components/servers/address";
@@ -24,6 +25,7 @@ import { cn } from "../lib/cn";
 import { formatCount, hexColor, loaderName, timeAgo } from "../lib/format";
 import { useDebounced } from "../lib/hooks";
 import { categoryLabel } from "../lib/markdown";
+import { modrinthLink } from "../lib/modrinthLink";
 import { fadeUp } from "../lib/motion";
 import { useResource } from "../lib/useResource";
 import { useApp } from "../state/AppContext";
@@ -69,7 +71,15 @@ const curseforgeCategories = new Map<Tab, Category[]>();
 /** Browse Modrinth and CurseForge: results on the left, the filter rail on the right. The search box is the top bar's. */
 /** Discover: content from Modrinth and CurseForge, or public servers to join. */
 export function DiscoverPage({ query, onClearQuery }: { query: string; onClearQuery: () => void }) {
-  const { importFiles } = useApp();
+  const { importFiles, openProject } = useApp();
+  // A pasted Modrinth link opens what it points at instead of being searched for.
+  const link = useMemo(() => modrinthLink(query), [query]);
+  const project = link?.kind === "project" ? link.id : null;
+  useEffect(() => {
+    if (!project) return;
+    onClearQuery();
+    openProject(project);
+  }, [project, onClearQuery, openProject]);
   const curseforge = useCurseforge() === true;
   const [mode, setModeState] = useState(readDiscoverMode);
   const setMode = (next: "content" | "servers") => {
@@ -84,8 +94,8 @@ export function DiscoverPage({ query, onClearQuery }: { query: string; onClearQu
           mode === "servers"
             ? "Public servers to join, with who's online right now. Type in the search bar above to narrow them down."
             : curseforge
-              ? "Modpacks, mods, resource packs, shaders, data packs and worlds from Modrinth and CurseForge. Type in the search bar above to find something."
-              : "Modpacks, mods, resource packs, shaders and data packs from Modrinth. Type in the search bar above to find something."
+              ? "Modpacks, mods, resource packs, shaders, data packs and worlds from Modrinth and CurseForge. Search above, or paste a Modrinth link or collection."
+              : "Modpacks, mods, resource packs, shaders and data packs from Modrinth. Search above, or paste a Modrinth link or collection."
         }
         actions={
           <div className="flex items-center gap-2.5">
@@ -106,7 +116,7 @@ export function DiscoverPage({ query, onClearQuery }: { query: string; onClearQu
           </div>
         }
       />
-      {mode === "servers" ? <ServerBrowser query={query} onClearQuery={onClearQuery} /> : <ContentBrowser query={query} onClearQuery={onClearQuery} />}
+      {link?.kind === "collection" ? <CollectionView key={link.id} id={link.id} onClose={onClearQuery} /> : mode === "servers" ? <ServerBrowser query={query} onClearQuery={onClearQuery} /> : <ContentBrowser query={query} onClearQuery={onClearQuery} />}
     </Page>
   );
 }

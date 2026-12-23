@@ -6,6 +6,9 @@
 //! Set WISP_DATA to use another folder. To try the launch settings, set WISP_JVM_ARGS,
 //! WISP_WINDOW ("1000x600" or "fullscreen"), WISP_PRE, WISP_WRAPPER or WISP_POST.
 //!
+//! WISP_INSTANCE starts one of the instances in that folder instead (its id), as it is. Behind the
+//! fence, unless WISP_UNFENCED is set.
+//!
 //! WISP_SKIN starts the skin server for the offline account, wearing the skin worn in Wisp
 //! ("worn") or a PNG file, and prints every question the game asks it. WISP_WORLD opens a world
 //! in the game folder straight away, and WISP_KEEP keeps the game open that many seconds.
@@ -76,6 +79,7 @@ async fn main() {
             memory_mb: None,
             java_major: None,
             sync_id: None,
+            resting: None,
         },
         game_dir: std::env::temp_dir().join("wisp-smoke-test"),
         account: Account {
@@ -109,6 +113,15 @@ async fn main() {
     };
     let started = Instant::now();
     let mut options = options;
+    if let Some(id) = env("WISP_INSTANCE") {
+        let dir = data_dir().join("instances").join(&id);
+        options.instance = serde_json::from_slice(&std::fs::read(dir.join("instance.json")).expect("the instance")).expect("instance.json");
+        options.game_dir = dir.join("minecraft");
+        println!("{id}: Minecraft {}, {}", options.instance.game_version, options.instance.loader.display_name());
+    }
+    let note = wisp_core::fence::note_of(&options.game_dir);
+    let kept = wisp_core::fence::Kept { off: env("WISP_UNFENCED").is_some(), ..wisp_core::fence::Kept::read(&note) };
+    kept.write(&note).expect("the fence's note");
     if let Some(skin) = env("WISP_SKIN") {
         options.skin_server = Some(skin_server(&skin, &options.account, started).await);
     }

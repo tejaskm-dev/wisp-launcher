@@ -1,6 +1,6 @@
 import { createContext, useContext } from "react";
 import type { InstallTarget } from "../components/install/InstallDialog";
-import type { HomeSnapshot, InstallEvent, LaunchUpdate, PageId, Settings } from "../data/types";
+import type { Collection, HomeSnapshot, InstallEvent, LaunchUpdate, NewInstance, PageId, Settings } from "../data/types";
 
 /** The tabs of an instance's page. */
 export type InstanceTab = "content" | "worlds" | "screenshots" | "journal" | "servers" | "logs" | "settings";
@@ -59,6 +59,10 @@ export interface AppContextValue {
   startModpackInstall: (target: InstallTarget) => void;
   /** Installs a modpack file (a .mrpack, or a CurseForge zip) as a new instance, in the background. */
   startModpackFileInstall: (path: string, title: string) => void;
+  /** Puts a Modrinth collection's projects into an instance, or a new one, in the background. */
+  addCollection: (collection: Collection, projectIds: string[], into: { instanceId: string } | { create: NewInstance }) => void;
+  /** Makes an instance that follows a friend's setup, in the background. */
+  getSetup: (from: string, id: string, title: string) => void;
   dismissInstall: (jobId: string) => void;
   /**
    * Brings in files you have (dropped, or from a file picker when none are given): modpacks become

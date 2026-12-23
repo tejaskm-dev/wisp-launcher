@@ -5,10 +5,10 @@ import {
   Gamepad2,
   Globe2,
   HardDrive,
-  ImagePlus,
   LoaderCircle,
   Network,
   Package,
+  Palette,
   Play,
   RotateCcw,
   Send,
@@ -25,6 +25,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AddressPanel } from "../components/hosting/AddressPanel";
 import { ConnectionsTab } from "../components/hosting/ConnectionsTab";
 import { ServerContentTab } from "../components/hosting/ServerContentTab";
+import { ServerLookTab } from "../components/hosting/ServerLookTab";
 import { RolesSection } from "../components/hosting/RolesSection";
 import { JoinStrip, ServerHome, type ServerTab } from "../components/hosting/ServerHome";
 import { hostedStatus, softwareName, TONE_DOT, TONE_TEXT } from "../components/hosting/describe";
@@ -39,6 +40,7 @@ import { ProgressBar } from "../components/ui/ProgressBar";
 import { Select, type SelectOption } from "../components/ui/Select";
 import { Loading, Skeleton } from "../components/ui/Skeleton";
 import { Toggle } from "../components/ui/Toggle";
+import { FenceSwitch } from "../components/instance/FenceSwitch";
 import {
   addServerFiles,
   agreeServerEula,
@@ -50,9 +52,9 @@ import {
   getSystemMemory,
   openExternal,
   openServerFolder,
-  pickServerIcon,
   onFileDrop,
   playHostedServer,
+  readServerIcon,
   restartHostedServer,
   restoreServerBackup,
   sendServerCommand,
@@ -76,6 +78,7 @@ const TABS: { id: Tab; label: string; icon: typeof Server }[] = [
   { id: "players", label: "Players and roles", icon: Users },
   { id: "content", label: "Mods", icon: Package },
   { id: "world", label: "World and backups", icon: Globe2 },
+  { id: "look", label: "Server look", icon: Palette },
   { id: "console", label: "Console", icon: Terminal },
   { id: "connections", label: "Connections", icon: Network },
   { id: "settings", label: "Settings", icon: Settings2 },
@@ -88,6 +91,7 @@ const tabsFor = (server: HostedView) =>
     return server.loader === "vanilla" ? [] : [tab];
   });
 const message = (failure: unknown) => (failure instanceof Error ? failure.message : String(failure));
+const isPicture = (path: string) => /\.(png|jpe?g|webp)$/i.test(path);
 
 /** One server hosted on this computer: start and stop it, who can join and how, its console, players, settings and backups. */
 export function HostedServerPage({ serverId, backTo, onBack }: { serverId: string; backTo: PageId; onBack: () => void }) {
@@ -99,15 +103,28 @@ export function HostedServerPage({ serverId, backTo, onBack }: { serverId: strin
   );
   const [tab, setTab] = useState<Tab>("home");
   const [busy, setBusy] = useState<string | null>(null);
-  // Files dropped anywhere on the page go into this server: plugins, mods, data packs.
-  const [dropping, setDropping] = useState(false);
+  // Files dropped anywhere on the page go into this server: plugins, mods, data packs, or a picture
+  // for its icon.
+  const [dropping, setDropping] = useState<"files" | "picture" | null>(null);
   const [added, setAdded] = useState(0);
+  const [droppedIcon, setDroppedIcon] = useState<string | null>(null);
   useEffect(
     () =>
       onFileDrop((drop) => {
-        if (drop.type === "over") return setDropping(drop.paths.length > 0);
-        setDropping(false);
+        const picture = drop.type !== "leave" && drop.paths.length === 1 && isPicture(drop.paths[0]);
+        if (drop.type === "over") return setDropping(drop.paths.length === 0 ? null : picture ? "picture" : "files");
+        setDropping(null);
         if (drop.type !== "drop" || drop.paths.length === 0) return;
+        if (picture) {
+          void readServerIcon(drop.paths[0]).then(
+            (icon) => {
+              setDroppedIcon(icon);
+              setTab("look");
+            },
+            (failure: unknown) => notify({ tone: "info", title: "Couldn't use that picture", body: message(failure) }),
+          );
+          return;
+        }
         void addServerFiles(serverId, drop.paths).then(
           (names) => {
             if (names.length === 0) return;
@@ -278,6 +295,7 @@ export function HostedServerPage({ serverId, backTo, onBack }: { serverId: strin
             {tab === "players" && <PlayersTab server={server} onChange={setServer} />}
             {tab === "content" && <ServerContentTab key={added} server={server} />}
             {tab === "world" && <WorldTab server={server} onChange={setServer} />}
+            {tab === "look" && <ServerLookTab key={server.id} server={server} onChange={setServer} dropped={droppedIcon} />}
             {tab === "console" && <ConsoleTab server={server} lines={console} />}
             {tab === "connections" && (
               <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_380px]">
@@ -289,15 +307,15 @@ export function HostedServerPage({ serverId, backTo, onBack }: { serverId: strin
                 </aside>
               </div>
             )}
-            {tab === "settings" && <SettingsTab server={server} onChange={setServer} onDeleted={onBack} />}
+            {tab === "settings" && <SettingsTab server={server} onChange={setServer} onLook={() => setTab("look")} onDeleted={onBack} />}
           </m.div>
         </AnimatePresence>
       </m.div>
       {dropping && (
         <div className="pointer-events-none fixed inset-4 z-50 grid place-items-center rounded-[28px] border-2 border-dashed border-cream/40 bg-ink-900/80 text-center backdrop-blur-sm">
           <div>
-            <p className="font-display text-2xl font-bold">Drop to add to {server.name}</p>
-            <p className="mt-1 text-sm text-mute">{server.software ? "Plugins (.jar), zips of them, and data packs." : "Mods (.jar), zips of them, and data packs."}</p>
+            <p className="font-display text-2xl font-bold">{dropping === "picture" ? `Drop to make it ${server.name}'s icon` : `Drop to add to ${server.name}`}</p>
+            <p className="mt-1 text-sm text-mute">{dropping === "picture" ? "It shows beside the server in Minecraft's server list." : server.software ? "Plugins (.jar), zips of them, and data packs." : "Mods (.jar), zips of them, and data packs."}</p>
           </div>
         </div>
       )}
@@ -564,7 +582,6 @@ const ACCOUNTS_NOTE: Record<HostedView["accounts"], string> = {
 
 type Field = { key: string; label: string; kind: "text" | "number" | "bool" | "choice"; choices?: SelectOption<string>[]; hint?: string };
 const FIELDS: Field[] = [
-  { key: "motd", label: "Message in the server list", kind: "text" },
   {
     key: "difficulty",
     label: "Difficulty",
@@ -587,9 +604,10 @@ const FIELDS: Field[] = [
   { key: "spawn-protection", label: "Spawn protection (blocks)", kind: "number" },
   { key: "server-port", label: "Port", kind: "number" },
 ];
-const SHOWN = new Set(FIELDS.map((field) => field.key));
+/** The message has a tab of its own. */
+const SHOWN = new Set(["motd", ...FIELDS.map((field) => field.key)]);
 
-function SettingsTab({ server, onChange, onDeleted }: { server: HostedView; onChange: (server: HostedView) => void; onDeleted: () => void }) {
+function SettingsTab({ server, onChange, onLook, onDeleted }: { server: HostedView; onChange: (server: HostedView) => void; onLook: () => void; onDeleted: () => void }) {
   const { notify } = useApp();
   const [saved, setSaved] = useState<[string, string][] | null>(null);
   const [edits, setEdits] = useState<Record<string, string>>({});
@@ -647,6 +665,15 @@ function SettingsTab({ server, onChange, onDeleted }: { server: HostedView; onCh
           <Skeleton className="mt-2 h-64 rounded-2xl" />
         ) : (
           <div className="mt-2 flex flex-col divide-y divide-cream/7">
+            <div className="flex flex-wrap items-center gap-3 py-3">
+              <div className="min-w-[200px] flex-1">
+                <p className="text-sm font-semibold">Message and icon in the server list</p>
+                <p className="text-xs text-mute">Colours, styles and a preview of what players see.</p>
+              </div>
+              <Button variant="secondary" icon={Palette} className="h-9 px-4 text-xs" onClick={onLook}>
+                Server look
+              </Button>
+            </div>
             {FIELDS.map((field) => (
               <div key={field.key} className="flex flex-wrap items-center gap-3 py-3">
                 <div className="min-w-[200px] flex-1">
@@ -760,20 +787,15 @@ const JAVAS: SelectOption<string>[] = [
   { value: "25", label: "Java 25" },
 ];
 
-/** How it runs: starting with Wisp, scheduled restarts, Java and its flags, the icon. */
+/** How it runs: starting with Wisp, scheduled restarts, Java and its flags. */
 function RunningSection({ server, update }: { server: HostedView; update: (changes: Parameters<typeof updateHostedServer>[1]) => void }) {
-  const { notify } = useApp();
   const [args, setArgs] = useState(server.jvmArgs ?? "");
   useEffect(() => setArgs(server.jvmArgs ?? ""), [server.jvmArgs]);
-  const pickIcon = () =>
-    void pickServerIcon(server.id).then(
-      (picked) => picked && notify({ tone: "success", title: "Icon set", body: "It shows beside the server in the game's server list." }),
-      (failure: unknown) => notify({ tone: "info", title: "Couldn't use that picture", body: message(failure) }),
-    );
   return (
     <section className="wisp-surface rounded-[24px] p-5">
       <h2 className="font-display text-lg font-bold">Running it</h2>
       <div className="mt-1 flex flex-col divide-y divide-cream/7">
+        <FenceSwitch whose="server" id={server.id} />
         <Toggle label="Start it when Wisp opens" description="It's up whenever Wisp is, without a click." checked={server.startWithWisp ?? false} onChange={(startWithWisp) => update({ startWithWisp })} />
         <div className="flex items-center gap-3 py-3">
           <div className="min-w-0 flex-1">
@@ -809,15 +831,6 @@ function RunningSection({ server, update }: { server: HostedView; update: (chang
           />
           <p className="text-xs text-mute">Added after Wisp's own, so yours win. Applies from the next start.</p>
         </form>
-        <div className="flex items-center gap-3 pt-3">
-          <div className="min-w-0 flex-1">
-            <p className="text-sm font-semibold">Icon</p>
-            <p className="text-xs text-mute">Beside it in the game's server list.</p>
-          </div>
-          <Button variant="secondary" icon={ImagePlus} className="h-9 px-4 text-xs" onClick={pickIcon}>
-            Choose
-          </Button>
-        </div>
       </div>
     </section>
   );

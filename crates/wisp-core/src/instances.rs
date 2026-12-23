@@ -65,6 +65,9 @@ pub struct Instance {
     /// unique on one computer).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sync_id: Option<String>,
+    /// Its mods are put away until it's played again (this computer only; see `resting`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resting: Option<crate::resting::Resting>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -291,6 +294,7 @@ impl InstanceStore {
             memory_mb: None,
             java_major: None,
             sync_id: None,
+            resting: None,
         };
         let json = serde_json::to_vec_pretty(&instance).map_err(std::io::Error::other)?;
         crate::disk::write(&dir.join(MANIFEST), &json)?;
@@ -374,7 +378,13 @@ fn copy_tree(from: &Path, to: &Path, relative: &Path, left_behind: &dyn Fn(&Path
         if kind.is_dir() {
             copy_tree(&entry.path(), &to.join(entry.file_name()), &inner, left_behind)?;
         } else if kind.is_file() {
-            std::fs::copy(entry.path(), to.join(entry.file_name()))?;
+            // Mods and packs are the same files under another name; what the game writes into is
+            // copied.
+            let target = to.join(entry.file_name());
+            let shares = relative.parent().is_some() && matches!(relative.iter().filter_map(|part| part.to_str()).collect::<Vec<_>>().as_slice(), [GAME_DIR, folder] if crate::share::INSTANCE_FOLDERS.contains(folder));
+            if !(shares && crate::share::put_same(&entry.path(), &target)) {
+                std::fs::copy(entry.path(), target)?;
+            }
         }
     }
     Ok(())

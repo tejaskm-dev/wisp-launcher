@@ -105,7 +105,7 @@ async fn act(app: &AppHandle, from: &str, server_id: &str, action: ModAction) ->
     let may = |power: Power| role.has(power) || (role.has(Power::Operator) && !matches!(power, Power::WispConsole | Power::WispPower));
     let refuse = |what: &str| Err(format!("Your role on {} doesn't let you {what}.", server.name));
     let running = || process_of(app, server_id).filter(|process| process.state() == RunState::Running);
-    let name_ok = |name: &str| if wisp_core::accounts::valid_username(name) { Ok(()) } else { Err("Minecraft names are 3 to 16 letters, numbers or underscores.".to_string()) };
+    let name_ok = |name: &str| if wisp_core::hosting::players::valid_name(name) { Ok(()) } else { Err("Minecraft names are 3 to 16 letters, numbers or underscores.".to_string()) };
     let who = format!("{} ({})", member.name, role.name);
     let done = match &action {
         ModAction::Look => None,

@@ -833,6 +833,62 @@ pub async fn projects(client: &HttpClient, ids: &[String]) -> Result<Vec<Project
     get_json(client, &format!("{API}/projects?ids={}", url_encode(&ids))).await
 }
 
+/// Someone's list of projects, with what a page needs to say which of them fit an instance.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Collection {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub icon_url: Option<String>,
+    pub projects: Vec<CollectionProject>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CollectionProject {
+    pub id: String,
+    pub title: String,
+    #[serde(alias = "project_type")]
+    pub project_type: ProjectType,
+    #[serde(default, alias = "icon_url")]
+    pub icon_url: Option<String>,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub loaders: Vec<String>,
+    #[serde(default, alias = "game_versions")]
+    pub game_versions: Vec<String>,
+    #[serde(default)]
+    pub downloads: u64,
+}
+
+/// A collection by its id, most downloaded projects first. Private ones answer like ones that
+/// don't exist.
+pub async fn collection(client: &HttpClient, id: &str) -> Result<Option<Collection>, Error> {
+    #[derive(Deserialize)]
+    struct Raw {
+        id: String,
+        name: String,
+        description: Option<String>,
+        icon_url: Option<String>,
+        #[serde(default)]
+        projects: Vec<String>,
+    }
+    let response = client.get(format!("https://api.modrinth.com/v3/collection/{}", url_encode(id))).send().await?;
+    if matches!(response.status().as_u16(), 401 | 404) {
+        return Ok(None);
+    }
+    let raw: Raw = response.error_for_status()?.json().await?;
+    let mut projects: Vec<CollectionProject> = Vec::new();
+    for ids in raw.projects.chunks(100) {
+        let ids = serde_json::to_string(ids).unwrap_or_default();
+        projects.extend(get_json::<Vec<CollectionProject>>(client, &format!("{API}/projects?ids={}", url_encode(&ids))).await?);
+    }
+    projects.sort_by_key(|project| std::cmp::Reverse(project.downloads));
+    Ok(Some(Collection { id: raw.id, name: raw.name, description: raw.description.unwrap_or_default(), icon_url: raw.icon_url, projects }))
+}
+
 #[cfg(test)]
 mod shape_tests {
     use super::*;

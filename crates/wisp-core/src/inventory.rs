@@ -29,7 +29,7 @@ const ICONS: &str = "inventory-icons";
 /// Where removed files wait, beside instance.json, in case they're wanted back.
 const REMOVED: &str = "removed";
 const KEEP_REMOVED: usize = 40;
-const DISABLED: &str = ".disabled";
+pub(crate) const DISABLED: &str = ".disabled";
 /// The modpack's own files, recorded when it's installed: path in the game folder -> SHA-1.
 pub const PACK_FILES: &str = "pack-files.json";
 /// Files Modrinth didn't know are asked about again after this long: it may have them by now.
@@ -729,6 +729,59 @@ impl Scan {
     }
 }
 
+/// Which build a file is, for a file Modrinth has.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Build {
+    pub sha1: String,
+    pub project_id: String,
+    pub version_id: String,
+}
+
+impl Scan {
+    /// Which build the file at `path` is (once `identify` ran).
+    pub fn build_of(&self, path: &str) -> Option<Build> {
+        let (_, cached) = self.found.iter().find(|(found, _)| found.file == path)?;
+        let known = self.known(&cached.sha1).filter(|known| !known.project_id.is_empty())?;
+        Some(Build { sha1: cached.sha1.clone(), project_id: known.project_id.clone(), version_id: known.version_id.clone() })
+    }
+
+    /// Whether some build of a project is turned on.
+    pub fn has_on(&self, project_id: &str) -> bool {
+        self.found.iter().any(|(found, cached)| found.enabled && self.known(&cached.sha1).is_some_and(|known| known.project_id == project_id))
+    }
+}
+
+/// A mod or pack that's one file, turned on or off.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LooseFile {
+    pub path: String,
+    pub name: String,
+    pub sha1: String,
+    pub size: u64,
+}
+
+impl Scan {
+    /// The Modrinth projects in it, on or off (once `identify` ran).
+    pub fn project_ids(&self) -> HashSet<String> {
+        self.found.iter().filter(|(found, _)| found.world.is_none()).filter_map(|(_, cached)| self.known(&cached.sha1)).map(|known| known.project_id.clone()).filter(|id| !id.is_empty()).collect()
+    }
+
+    /// Every mod, resource pack and shader pack that's a single file (data packs belong to their
+    /// worlds).
+    pub fn loose_files(&self) -> Vec<LooseFile> {
+        self.found
+            .iter()
+            .filter(|(found, cached)| !found.folder && found.world.is_none() && !cached.sha1.is_empty())
+            .map(|(found, cached)| LooseFile {
+                path: found.file.clone(),
+                name: self.known(&cached.sha1).map(|known| known.title.clone()).filter(|title| !title.is_empty()).unwrap_or_else(|| cached.local.name.clone()),
+                sha1: cached.sha1.clone(),
+                size: found.size,
+            })
+            .collect()
+    }
+}
+
 /// A turned-on file that can be handed to someone else: where it goes in the game folder, its
 /// SHA-1 and size, and where Modrinth serves it when Modrinth has it.
 #[derive(Debug, Clone, PartialEq)]
@@ -785,7 +838,7 @@ pub struct MovePlan {
     pub updates: Vec<MoveItem>,
     /// Already the right build.
     pub unchanged: Vec<MoveItem>,
-    /// No build for the new version: turned off (and back on by moving back).
+    /// No build for the new version: turned off until there is one (or it moves back).
     pub without_build: Vec<MoveItem>,
     /// Not on Modrinth, so Wisp can't tell: left as they are.
     pub unknown: Vec<MoveItem>,
@@ -797,6 +850,9 @@ pub struct MovePlan {
 pub struct Moved {
     pub updated: Vec<String>,
     pub turned_off: Vec<String>,
+    /// Mods an earlier move turned off that have a build for this version.
+    #[serde(default)]
+    pub turned_on: Vec<String>,
     /// Mods that couldn't be swapped, with why.
     pub failed: Vec<(String, String)>,
 }
@@ -847,12 +903,17 @@ pub async fn apply_move(client: &HttpClient, instance: &Instance, instance_dir: 
             Err(error) => moved.failed.push((item.name.clone(), error.to_string())),
         }
     }
+    let mut waiting = Vec::new();
     for item in &plan.without_build {
         match set_enabled(instance_dir, &item.file, false) {
-            Ok(_) => moved.turned_off.push(item.name.clone()),
+            Ok(_) => {
+                moved.turned_off.push(item.name.clone());
+                waiting.push(crate::next_version::Waiting { file: without_disabled(&item.file).to_string(), name: item.name.clone() });
+            }
             Err(error) => moved.failed.push((item.name.clone(), error.to_string())),
         }
     }
+    crate::next_version::remember(instance_dir, &waiting);
     moved
 }
 
@@ -1079,6 +1140,7 @@ mod tests {
             memory_mb: None,
             java_major: None,
             sync_id: None,
+            resting: None,
         }
     }
 

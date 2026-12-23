@@ -192,6 +192,10 @@ fn collect(game_dir: &Path, folders: &[&str], cache: &mut HashCache, left_out: &
 /// (asking it once for any not seen before).
 pub fn look(instance: &Instance, instance_dir: &Path, prefs: &SyncPrefs, cache: &mut HashCache, known: &mut BTreeMap<String, Option<String>>, fetch: &dyn Fetch) -> Result<Here, SyncError> {
     let game_dir = instance_dir.join(GAME_DIR);
+    // Resting: its mods are away, not removed.
+    if crate::resting::is_resting(instance_dir) {
+        return Err(SyncError::Changing);
+    }
     let mut here = Here { manifest: InstanceManifest::default(), left_out: BTreeSet::new(), no_options: false, no_servers: false, resolved: true };
     let manifest = &mut here.manifest;
     if prefs.instances {
@@ -249,7 +253,7 @@ pub fn look(instance: &Instance, instance_dir: &Path, prefs: &SyncPrefs, cache: 
         }
     }
     // Deleted (or moved) while it was being looked at: what was seen may be half of it.
-    if !instance_dir.join("instance.json").is_file() {
+    if !instance_dir.join("instance.json").is_file() || crate::resting::is_resting(instance_dir) {
         return Err(SyncError::Changing);
     }
     Ok(here)

@@ -51,12 +51,13 @@ export function InstanceAvatar({ instance, className }: { instance: Pick<Instanc
     <span
       aria-hidden="true"
       className={cn(
-        "ghost-shape grid shrink-0 place-items-center bg-linear-to-br pb-[6%] pr-[6%] font-display font-extrabold shadow-[inset_0_-3px_0_rgba(0,0,0,0.25),inset_0_2px_0_rgba(255,255,255,0.18)]",
+        "ghost-shape block shrink-0 bg-linear-to-br font-display font-extrabold shadow-[inset_0_-3px_0_rgba(0,0,0,0.25),inset_0_2px_0_rgba(255,255,255,0.18)]",
         LOADER_STYLE[instance.loader],
         className,
       )}
     >
-      {letter}
+      {/* Centred on the ghost's body, which leaves room for its tail at the right and bottom. */}
+      <span className="grid size-[94%] place-items-center">{letter}</span>
     </span>
   );
 }

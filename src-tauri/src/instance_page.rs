@@ -6,7 +6,7 @@ use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 use wisp_core::content::InstalledContent;
 use wisp_core::curseforge;
@@ -17,6 +17,7 @@ use wisp_core::inventory::{self, Item, MovePlan, Moved, Removed, Update};
 use wisp_core::journal::{Event, JournalQuery};
 use wisp_core::modpack::{self, ExportOptions, Exported, PackUpdated, PackUpdates};
 use wisp_core::snapshots::{NewSnapshot, SnapshotReason, Snapshots};
+use wisp_core::resting::{self, Rested};
 use wisp_core::{loaders, worlds};
 
 use crate::library::{self, blocking, busy, note_event};
@@ -25,12 +26,12 @@ use crate::{Launches, Network, Paths, SettingsState, current_settings, now_ms};
 const GONE: &str = "That instance no longer exists.";
 const RUNNING: &str = "Close Minecraft first: the game is using this instance.";
 
-fn instance_and_dir(paths: &Paths, id: &str) -> Result<(Instance, PathBuf), String> {
+pub(crate) fn instance_and_dir(paths: &Paths, id: &str) -> Result<(Instance, PathBuf), String> {
     let instances = paths.instances();
     Ok((instances.get(id).ok_or(GONE)?, instances.dir_of(id).ok_or(GONE)?))
 }
 
-fn not_running(launches: &Launches, id: &str) -> Result<(), String> {
+pub(crate) fn not_running(launches: &Launches, id: &str) -> Result<(), String> {
     if busy(launches, id) { Err(RUNNING.into()) } else { Ok(()) }
 }
 
@@ -47,7 +48,50 @@ pub(crate) async fn scanned(network: &Network, dir: &Path) -> Result<inventory::
     Ok(scan)
 }
 
-fn named_items(paths: &Paths, instance: &Instance, dir: &Path, scan: &inventory::Scan) -> Vec<Item> {
+/// Gives a resting instance its mods back before something that needs them. Files that are gone
+/// from Modrinth since are told about, not waited for.
+pub(crate) async fn awake(app: &AppHandle, id: &str) -> Result<(), String> {
+    let paths = app.state::<Paths>();
+    let store = paths.instances();
+    if !store.dir_of(id).is_some_and(|dir| resting::is_resting(&dir)) {
+        return Ok(());
+    }
+    let concurrency = current_settings(&app.state::<SettingsState>()).concurrent_downloads as usize;
+    let lost = resting::wake(&app.state::<Network>().downloads, &store, id, concurrency, &Default::default()).await.map_err(|error| error.to_string())?;
+    crate::logs::info(wisp_core::applog::Category::System, "storage", &format!("Brought \"{id}\" back from resting"));
+    crate::tell_lost(app, id, &lost);
+    library::journal_changed(app);
+    Ok(())
+}
+
+/// Puts an instance's downloadable mods and packs away until it's played again.
+#[tauri::command]
+pub async fn rest_instance(id: String, app: AppHandle, paths: State<'_, Paths>, launches: State<'_, Launches>, network: State<'_, Network>) -> Result<Rested, String> {
+    not_running(&launches, &id)?;
+    let (instance, dir) = instance_and_dir(&paths, &id)?;
+    if let Some(server) = crate::hosting::running_on(&app, &id) {
+        return Err(format!("Stop {server} first: friends who join it get their mods from this instance."));
+    }
+    if resting::is_resting(&dir) {
+        return Err(format!("{} is already resting.", instance.name));
+    }
+    let scan = scanned(&network, &dir).await?;
+    // Asked again: that took a moment.
+    not_running(&launches, &id)?;
+    let rested = resting::rest(&network.client, &paths.instances(), &id, &scan, now_ms()).await.map_err(|error| error.to_string())?;
+    crate::logs::info(wisp_core::applog::Category::System, "storage", &format!("Put {} files of \"{}\" away ({} bytes freed)", rested.files, instance.name, rested.freed));
+    library::journal_changed(&app);
+    Ok(rested)
+}
+
+/// Brings a resting instance's files back without starting it.
+#[tauri::command]
+pub async fn wake_instance(id: String, app: AppHandle, launches: State<'_, Launches>) -> Result<(), String> {
+    not_running(&launches, &id)?;
+    awake(&app, &id).await
+}
+
+pub(crate) fn named_items(paths: &Paths, instance: &Instance, dir: &Path, scan: &inventory::Scan) -> Vec<Item> {
     let mrpack = mrpack_of(paths, instance);
     let pack = inventory::pack_files(dir, mrpack.as_deref());
     scan.items(instance, dir, pack.as_ref())
@@ -158,6 +202,7 @@ pub async fn install_item_version(
     network: State<'_, Network>,
     launches: State<'_, Launches>,
 ) -> Result<Vec<InstalledContent>, String> {
+    awake(&app, &id).await?;
     not_running(&launches, &id)?;
     let (instance, dir) = instance_and_dir(&paths, &id)?;
     let settings = current_settings(&settings);
@@ -187,6 +232,7 @@ pub async fn update_all_items(
     network: State<'_, Network>,
     launches: State<'_, Launches>,
 ) -> Result<UpdatedAll, String> {
+    awake(&app, &id).await?;
     not_running(&launches, &id)?;
     let (instance, dir) = instance_and_dir(&paths, &id)?;
     let settings = current_settings(&settings);
@@ -303,7 +349,8 @@ pub async fn set_instance_java(id: String, java_major: Option<u32>, paths: State
 
 /// What moving an instance to another Minecraft version or loader would do to its mods.
 #[tauri::command]
-pub async fn plan_instance_move(id: String, game_version: String, loader: Loader, paths: State<'_, Paths>, network: State<'_, Network>) -> Result<MovePlan, String> {
+pub async fn plan_instance_move(id: String, app: AppHandle, game_version: String, loader: Loader, paths: State<'_, Paths>, network: State<'_, Network>) -> Result<MovePlan, String> {
+    awake(&app, &id).await?;
     let (instance, dir) = instance_and_dir(&paths, &id)?;
     let scan = scanned(&network, &dir).await?;
     let items = named_items(&paths, &instance, &dir, &scan);
@@ -326,6 +373,13 @@ fn keep_worlds(app: &AppHandle, snapshots: &Snapshots, id: &str, game_dir: &Path
     kept
 }
 
+/// `keep_worlds` for an instance, off the main thread.
+pub(crate) async fn keep_every_world(app: &AppHandle, id: &str, dir: &Path, label: &str) -> Result<u32, String> {
+    let (app, id, game_dir, label) = (app.clone(), id.to_string(), dir.join(GAME_DIR), label.to_string());
+    let snapshots = app.state::<Paths>().snapshots();
+    blocking(move || Ok(keep_worlds(&app, &snapshots, &id, &game_dir, &label))).await
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MovedInstance {
@@ -336,8 +390,9 @@ pub struct MovedInstance {
 }
 
 /// Moves an instance to another Minecraft version or loader: its mods are swapped for their
-/// builds for it, and the ones without one are turned off. Moving to an older Minecraft keeps a
-/// restore point of every world first.
+/// builds for it, and the ones without one are turned off until there is one. Moving to another
+/// Minecraft keeps a restore point of every world first: a world opened in a newer one can't go
+/// back, and an older one may not open it at all.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn move_instance(
@@ -351,6 +406,7 @@ pub async fn move_instance(
     network: State<'_, Network>,
     launches: State<'_, Launches>,
 ) -> Result<MovedInstance, String> {
+    awake(&app, &id).await?;
     not_running(&launches, &id)?;
     let (before, dir) = instance_and_dir(&paths, &id)?;
     let loader_version = match (loader, loader_version) {
@@ -367,11 +423,8 @@ pub async fn move_instance(
     let items = named_items(&paths, &before, &dir, &scan);
     let plan = scan.plan_move(&network.client, &items, &game_version, loader).await.map_err(|error| error.to_string())?;
 
-    let older = loaders::compare_versions(&game_version, &before.game_version) == Ordering::Less;
-    let restore_points = if older {
-        let label = format!("Before moving to {game_version}");
-        let (app, game_dir, id, snapshots) = (app.clone(), dir.join(GAME_DIR), id.clone(), paths.snapshots());
-        blocking(move || Ok(keep_worlds(&app, &snapshots, &id, &game_dir, &label))).await?
+    let restore_points = if loaders::compare_versions(&game_version, &before.game_version) != Ordering::Equal {
+        keep_every_world(&app, &id, &dir, &format!("Before moving to {game_version}")).await?
     } else {
         0
     };
@@ -385,7 +438,8 @@ pub async fn move_instance(
         .map_err(|error| error.to_string())?;
     let settings = current_settings(&settings);
     let key = curseforge::api_key(&settings.curseforge_api_key);
-    let moved = inventory::apply_move(&network.downloads, &after, &dir, &plan, settings.concurrent_downloads as usize, key.as_deref(), now_ms()).await;
+    let mut moved = inventory::apply_move(&network.downloads, &after, &dir, &plan, settings.concurrent_downloads as usize, key.as_deref(), now_ms()).await;
+    moved.turned_on = crate::next_version::turn_back_on(&app, &after, &dir).await.unwrap_or_default();
     note_event(&app, Some(&id), None, Event::VersionChanged { from: instance_label(&before), to: instance_label(&after) });
     Ok(MovedInstance { instance: after, moved, restore_points })
 }
@@ -414,6 +468,7 @@ pub struct ExportedFile {
 /// Saves an instance as a Modrinth modpack (.mrpack), asking where.
 #[tauri::command]
 pub async fn export_instance(id: String, options: ExportOptions, app: AppHandle, paths: State<'_, Paths>, network: State<'_, Network>) -> Result<Option<ExportedFile>, String> {
+    awake(&app, &id).await?;
     let (instance, dir) = instance_and_dir(&paths, &id)?;
     let file_name: String = format!("{} {}", instance.name, options.version).chars().map(|c| if c.is_alphanumeric() || " -_.()".contains(c) { c } else { '_' }).collect();
     let picked = app
@@ -465,6 +520,7 @@ pub async fn update_instance_pack(
     network: State<'_, Network>,
     launches: State<'_, Launches>,
 ) -> Result<PackUpdated, String> {
+    awake(&app, &id).await?;
     not_running(&launches, &id)?;
     let (instance, dir) = instance_and_dir(&paths, &id)?;
     let title = instance.modpack.as_ref().map_or_else(|| instance.name.clone(), |origin| origin.title.clone());

@@ -45,6 +45,8 @@ pub enum Target {
     Requests,
     /// A server hosted here.
     HostedServer { server_id: String },
+    /// An instance's page.
+    Instance { instance_id: String },
     /// Any page by its id.
     Page { page: String },
 }
@@ -58,6 +60,8 @@ pub enum Action {
     JoinParty { party_id: String },
     JoinServer { code: String, server_id: String },
     OpenChat { conversation: String },
+    /// Makes an instance that follows a friend's.
+    GetSetup { code: String, setup_id: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
