@@ -8,7 +8,7 @@ export const DEFAULT_SETTINGS: Settings = {
   startPage: "home",
   whilePlaying: "hide",
   motion: "system",
-  look: "classic",
+  look: "modern",
   material: "moss",
   nativeView: "river",
   home: { worlds: true, quickActions: true, modpacks: true, news: true },

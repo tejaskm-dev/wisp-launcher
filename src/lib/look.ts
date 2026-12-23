@@ -1,7 +1,7 @@
 import { createContext, useContext } from "react";
 import type { Look } from "../data/types";
 
-/** Which interface Wisp wears (Settings > Appearance). Classic unless the app says otherwise. */
+/** Which interface Wisp wears (Settings > Appearance). The app always says which; Classic is only what stands here without it. */
 export const LookContext = createContext<Look>("classic");
 
 /**

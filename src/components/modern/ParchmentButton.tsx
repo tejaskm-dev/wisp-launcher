@@ -74,7 +74,7 @@ export function ParchmentButton({ children, icon, onClick, ariaLabel, disabled =
       )}
       <span className={cn("relative flex items-center", size === "lg" ? "gap-4" : "gap-3")}>
         {icon}
-        <span className={cn("font-pixel font-semibold leading-none tracking-[0.02em]", size === "lg" ? "text-[clamp(34px,4.9vh,46px)]" : "text-[27px]")}>{children}</span>
+        <span className={cn("font-pixel font-semibold leading-none tracking-[0.02em]", size === "lg" ? "text-[clamp(34px,min(4.9vh,3.2vw),46px)]" : "text-[27px]")}>{children}</span>
       </span>
       <AnimatePresence>
         {progress !== null && (

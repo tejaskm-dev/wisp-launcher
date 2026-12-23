@@ -48,14 +48,14 @@ pub enum Motion {
     Full,
 }
 
-/// Which interface Wisp wears. Classic is the dashboard; Modern ("Wisp" in the app) puts the world
+/// Which interface Wisp wears. Modern ("Wisp" in the app), the one it starts with, puts the world
 /// you're about to play front and centre over a living scene; Azure is the same shrine in cold
-/// moonlight; Native is chunky voxel materials over a wide world picture.
+/// moonlight; Native is chunky voxel materials over a wide world picture; Classic is the dashboard.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Look {
-    #[default]
     Classic,
+    #[default]
     Modern,
     Azure,
     Native,
@@ -292,7 +292,7 @@ impl Default for Settings {
             start_page: StartPage::Home,
             while_playing: WhilePlaying::Hide,
             motion: Motion::System,
-            look: Look::Classic,
+            look: Look::Modern,
             material: Material::Moss,
             native_view: NativeView::River,
             home: HomeSections::default(),
@@ -445,10 +445,11 @@ mod tests {
         );
         let partial: Settings = serde_json::from_str(r#"{ "intro": "off" }"#).unwrap();
         assert_eq!(partial.intro, IntroMode::Off);
-        assert_eq!(partial.look, Look::Classic);
+        assert_eq!(partial.look, Look::Modern);
         assert_eq!(partial.memory_mb, 4096);
-        let modern: Settings = serde_json::from_str(r#"{ "look": "modern" }"#).unwrap();
-        assert_eq!(modern.look, Look::Modern);
+        // A saved look stays, whatever Wisp starts with.
+        let classic: Settings = serde_json::from_str(r#"{ "look": "classic" }"#).unwrap();
+        assert_eq!(classic.look, Look::Classic);
         let native: Settings = serde_json::from_str(r#"{ "look": "native", "material": "deepslate" }"#).unwrap();
         assert_eq!((native.look, native.material, native.native_view), (Look::Native, Material::Deepslate, NativeView::River));
         assert!(partial.home.news);
