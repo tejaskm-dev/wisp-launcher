@@ -2077,12 +2077,18 @@ pub async fn check_server_address(id: String, app: AppHandle) -> Result<AddressC
     Ok(if status.online {
         AddressCheck { reachable: true, hint: None }
     } else {
+        let cut_off = match server.tunnel.is_some() || is_playit_address(&address) {
+            true => crate::playit::problem(&app).await,
+            false => None,
+        };
         AddressCheck {
             reachable: false,
-            hint: Some(format!(
-                "Nothing answered at {address}. If it's a playit address, check playit is running and its tunnel points at 127.0.0.1, port {}.",
-                store.port_of(&id).unwrap_or(core_hosting::DEFAULT_PORT)
-            )),
+            hint: Some(cut_off.unwrap_or_else(|| {
+                format!(
+                    "Nothing answered at {address}. If it's a playit address, check playit is running and its tunnel points at 127.0.0.1, port {}.",
+                    store.port_of(&id).unwrap_or(core_hosting::DEFAULT_PORT)
+                )
+            })),
         }
     })
 }

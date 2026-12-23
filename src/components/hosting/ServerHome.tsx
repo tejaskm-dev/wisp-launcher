@@ -96,10 +96,10 @@ export function JoinStrip({ server, onChange, onOpen }: { server: HostedView; on
           value={anywhere}
           hint={
             cutOff && server.address ? (
-              <span className="flex items-center gap-1.5">
+              <button type="button" onClick={() => onOpen("connections")} className="flex items-center gap-1.5 font-semibold text-amber-soft underline-offset-2 hover:underline">
                 <span aria-hidden="true" className="size-1.5 rounded-full bg-amber" />
                 Not working: link playit again
-              </span>
+              </button>
             ) : server.tunnel && managed && running ? (
               <span className="flex items-center gap-1.5">
                 <span aria-hidden="true" className={cn("size-1.5 rounded-full", playit?.connected ? "bg-moss" : "animate-pulse bg-amber")} />

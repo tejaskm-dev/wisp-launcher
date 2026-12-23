@@ -144,6 +144,8 @@ mod built_in {
         pub account: SyncMutex<(bool, bool)>,
         /// playit switched this computer off for having too many on the account.
         pub over_limit: std::sync::atomic::AtomicBool,
+        /// playit.gg forgot this computer, and the player was told (once per link).
+        forgotten: std::sync::atomic::AtomicBool,
     }
 
     #[derive(Clone, serde::Serialize)]
@@ -245,6 +247,7 @@ mod built_in {
             match note {
                 AgentNote::Connected => {
                     app.state::<Playit>().over_limit.store(false, std::sync::atomic::Ordering::SeqCst);
+                    app.state::<Playit>().forgotten.store(false, std::sync::atomic::Ordering::SeqCst);
                     log(Level::Info, "Connected to playit.gg: players can come in through the server's playit address.");
                 }
                 AgentNote::OverLimit => {
@@ -272,6 +275,8 @@ mod built_in {
                         log(Level::Problem, &format!("Lost playit.gg: {why}. Players can't come in through the playit address until it's back; trying again in {} s (and on its own after that).", retry_in.as_secs()));
                     }
                 }
+                // Told once: each start of a server tries the same key again.
+                AgentNote::NotLinked if app.state::<Playit>().forgotten.swap(true, std::sync::atomic::Ordering::SeqCst) => return,
                 AgentNote::NotLinked => {
                     log(Level::Problem, "playit.gg no longer takes this computer's key (it was removed there, or the guest account it was linked with ended). Link it again on a server's page.");
                     lock(&app.state::<Playit>().checked).take();
@@ -471,8 +476,19 @@ mod built_in {
         if agent.as_ref().is_some_and(Agent::running) {
             return Ok(());
         }
-        *agent = Some(Agent::start(&secret, notes(app)).await.map_err(|error| error.to_string())?);
-        Ok(())
+        match Agent::start(&secret, notes(app)).await {
+            Ok(started) => {
+                *agent = Some(started);
+                Ok(())
+            }
+            Err(error) => {
+                // Forgotten while Wisp was closed: said as plainly as when it happens while it's open.
+                if matches!(error, PlayitError::NotLinked) {
+                    notes(app)(playit::AgentNote::NotLinked);
+                }
+                Err(error.to_string())
+            }
+        }
     }
 
     pub async fn stop(app: &AppHandle) {
@@ -597,6 +613,17 @@ pub async fn drop_tunnel(app: &AppHandle, id: &str) -> Result<(), String> {
     {
         let _ = (app, id);
         Ok(())
+    }
+}
+
+/// Why playit's addresses here can't work at all, when playit.gg no longer knows this computer.
+pub async fn problem(app: &AppHandle) -> Option<String> {
+    #[cfg(feature = "playit")]
+    return built_in::problem(app).await;
+    #[cfg(not(feature = "playit"))]
+    {
+        let _ = app;
+        None
     }
 }
 

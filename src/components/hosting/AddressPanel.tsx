@@ -188,6 +188,24 @@ export function AddressPanel({ server, onChange }: { server: HostedView; onChang
           ? "This computer is linked to a playit guest account, which playit can end, taking every address with it. Link again signed in to playit to keep them."
           : null;
 
+  // playit.gg forgot this computer: an address it kept answers nobody until it's linked again.
+  const cutOff = playit?.builtIn === true && Boolean(playit.problem) && Boolean(server.tunnel || server.address?.endsWith(".ply.gg") || server.address?.endsWith(".joinmc.link"));
+  const approving = (
+    <div className="flex flex-col gap-2 rounded-xl bg-ember/8 p-3 text-xs leading-relaxed text-ember-soft">
+      <p className="flex items-center gap-2 font-bold">
+        <LoaderCircle size={13} className="animate-spin" aria-hidden="true" />
+        {claim?.step === "approved" ? "Approved. Finishing the link…" : claim?.step === "visit" ? "Open playit.gg's page in your browser to approve Wisp" : "Approve Wisp on playit.gg in your browser"}
+      </p>
+      <p className="text-cream-300">Sign in there (a playit account keeps the address for good; a guest link can end), or carry on as a guest. Wisp finishes the rest by itself.</p>
+      {claim?.step === "approve" && now - claim.since > 90_000 && (
+        <p className="text-cream-300">Still waiting? If playit.gg says your account has no room for another agent, remove an old one there (Agents), then open the page again.</p>
+      )}
+      <button type="button" onClick={() => void linkPlayit()} className="self-start font-bold text-cream underline-offset-2 hover:underline">
+        Open the page again
+      </button>
+    </div>
+  );
+
   return (
     <section className="wisp-surface flex flex-col gap-3 rounded-[24px] p-5">
       <h2 className="flex items-center gap-2 font-display text-lg font-bold">
@@ -207,9 +225,21 @@ export function AddressPanel({ server, onChange }: { server: HostedView; onChang
 
       {server.address && !editing ? (
         <>
-          <CopyLine label="From anywhere" value={server.address} hint="Works in any launcher. Only whitelisted players get in." />
+          <CopyLine label="From anywhere" value={server.address} hint={cutOff || step === "approving" ? "Not working until playit is linked again." : "Works in any launcher. Only whitelisted players get in."} />
+          {step === "approving" ? (
+            approving
+          ) : (
+            cutOff && (
+              <div className="flex flex-col items-start gap-2.5 rounded-xl bg-amber/8 p-3 text-xs leading-relaxed text-amber-soft">
+                <p>{playit?.problem}</p>
+                <Button icon={Globe2} className="h-9 px-4 text-xs" onClick={() => void linkAgain()}>
+                  Link playit again
+                </Button>
+              </div>
+            )
+          )}
           {accountNote && <p className="rounded-xl bg-amber/8 p-3 text-xs leading-relaxed text-amber-soft">{accountNote}</p>}
-          {kept && (
+          {kept && !cutOff && step !== "approving" && (
             <div className="flex flex-col gap-1 text-xs text-mute">
               {portOff ? (
                 <p className="flex items-center gap-2 text-amber-soft">
@@ -281,23 +311,7 @@ export function AddressPanel({ server, onChange }: { server: HostedView; onChang
             </div>
           )}
           {step === "approving" ? (
-            <div className="flex flex-col gap-2 rounded-xl bg-ember/8 p-3 text-xs leading-relaxed text-ember-soft">
-              <p className="flex items-center gap-2 font-bold">
-                <LoaderCircle size={13} className="animate-spin" aria-hidden="true" />
-                {claim?.step === "approved"
-                  ? "Approved. Finishing the link…"
-                  : claim?.step === "visit"
-                    ? "Open playit.gg's page in your browser to approve Wisp"
-                    : "Approve Wisp on playit.gg in your browser"}
-              </p>
-              <p className="text-cream-300">Sign in there (a playit account keeps the address for good; a guest link can end), or carry on as a guest. Wisp finishes the rest by itself.</p>
-              {claim?.step === "approve" && now - claim.since > 90_000 && (
-                <p className="text-cream-300">Still waiting? If playit.gg says your account has no room for another agent, remove an old one there (Agents), then open the page again.</p>
-              )}
-              <button type="button" onClick={() => void linkPlayit()} className="self-start font-bold text-cream underline-offset-2 hover:underline">
-                Open the page again
-              </button>
-            </div>
+            approving
           ) : (
             <Button variant={trouble && server.accountFull ? "secondary" : "primary"} onClick={() => void getAddress()} disabled={asking} icon={asking ? undefined : Globe2} className="self-start">
               {asking ? "Getting the address from playit…" : !playit.linked ? "Make it public" : trouble ? "Try again" : "Create the address"}
