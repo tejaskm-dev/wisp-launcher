@@ -19,7 +19,12 @@ const USER_AGENT: &str = concat!("wisp-launcher/", env!("CARGO_PKG_VERSION"), " 
 
 /// A client that says who it is.
 pub(crate) fn named() -> reqwest::ClientBuilder {
-    HttpClient::builder().user_agent(USER_AGENT)
+    let client = HttpClient::builder().user_agent(USER_AGENT);
+    // Android only checks certificates through Java code the app would have to carry, and without it
+    // every secure connection fails. So there Wisp brings the list of trusted roots itself.
+    #[cfg(target_os = "android")]
+    let client = client.tls_certs_only(webpki_root_certs::TLS_SERVER_ROOT_CERTS.iter().filter_map(|root| reqwest::Certificate::from_der(root).ok()));
+    client
 }
 
 /// One shared client for the API calls: reused connections, gzip, and a User-Agent that says who's

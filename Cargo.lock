@@ -7255,6 +7255,7 @@ dependencies = [
 name = "wisp-core"
 version = "0.3.4"
 dependencies = [
+ "aws-lc-rs",
  "base64 0.22.1",
  "flate2",
  "futures-core",
@@ -7288,9 +7289,22 @@ dependencies = [
  "tokio-util",
  "toml 1.2.1+spec-1.1.0",
  "uuid",
+ "webpki-root-certs",
  "whoami",
  "winapi-util",
  "zip",
+]
+
+[[package]]
+name = "wisp-phone"
+version = "0.3.4"
+dependencies = [
+ "jni 0.22.4",
+ "ndk-context",
+ "serde",
+ "serde_json",
+ "tokio",
+ "wisp-core",
 ]
 
 [[package]]

@@ -13,6 +13,12 @@
 //   node scripts/tester-updates.mjs pack <bundle folder> <out folder> <system> <run number>
 //       Locks each signed update file in the bundle folder with the key from WISP_TESTER_CODE, and
 //       writes what the feed needs to know about them to <out folder>/<system>.json.
+//   node scripts/tester-updates.mjs android-key
+//       Prints the key (PEM) the Android app is signed with, derived from the same secret. Android
+//       only updates an app with one signed by the same key. Its certificate, which is public, is
+//       phone/android/testers.crt.
+//   node scripts/tester-updates.mjs pack-android <apk> <out folder> <version> <run number>
+//       Locks the Android app the same way, for the feed's "phone" entry.
 //   node scripts/tester-updates.mjs feed <folder> <version> <base url> <notes file>
 //       Prints tester.json from the pieces pack wrote, with a check value (from WISP_TESTER_CODE)
 //       that lets Wisp turn away a wrong code before downloading anything.
@@ -20,7 +26,7 @@
 // A locked file is "WTU1", a 12-byte nonce, then AES-256-GCM ciphertext and its 16-byte tag, with
 // "WTU1" as the authenticated data.
 
-import { createCipheriv, hkdfSync, randomBytes } from "node:crypto";
+import { createCipheriv, createECDH, createPrivateKey, hkdfSync, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -72,6 +78,19 @@ function skinSeed() {
   const secret = (process.env.TAURI_SIGNING_PRIVATE_KEY ?? "").trim();
   if (!secret) fail("TAURI_SIGNING_PRIVATE_KEY isn't set");
   return Buffer.from(hkdfSync("sha256", secret, "wisp-launcher", "skin key v1", 32)).toString("hex");
+}
+
+/** The Android app's signing key: P-256, its private number from the signing secret. */
+function androidKey() {
+  const secret = (process.env.TAURI_SIGNING_PRIVATE_KEY ?? "").trim();
+  if (!secret) fail("TAURI_SIGNING_PRIVATE_KEY isn't set");
+  const number = Buffer.from(hkdfSync("sha256", secret, "wisp-launcher", "android signing key v1", 32));
+  const pair = createECDH("prime256v1");
+  pair.setPrivateKey(number);
+  const point = pair.getPublicKey();
+  const part = (bytes) => bytes.toString("base64url");
+  const jwk = { kty: "EC", crv: "P-256", d: part(number), x: part(point.subarray(1, 33)), y: part(point.subarray(33)) };
+  return createPrivateKey({ key: jwk, format: "jwk" }).export({ type: "pkcs8", format: "pem" });
 }
 
 /** WISP- and six groups of four. */
@@ -149,23 +168,40 @@ function pack(bundles, out, system, run) {
   console.log(`Locked ${entries.map((entry) => entry.file).join(", ")}`);
 }
 
+function packAndroid(apk, out, version, run) {
+  const secretKey = keyFor(codeFromEnv());
+  if (!/^\d+$/.test(run)) fail(`The run number should be a number, not ${run}`);
+  mkdirSync(out, { recursive: true });
+  const file = `tester-${run}-android.bin`;
+  const locked = lock(secretKey, readFileSync(apk));
+  writeFileSync(join(out, file), locked);
+  writeFileSync(join(out, "android.json"), `${JSON.stringify({ phone: { number: Number(run), version, file, size: locked.length } }, null, 2)}\n`);
+  console.log(`Locked ${file}`);
+}
+
 function feed(folder, version, base, notesFile) {
   const check = checkFor(codeFromEnv());
   const platforms = {};
+  const at = (file) => `${base.replace(/\/+$/, "")}/${file}`;
+  let phone;
   for (const name of readdirSync(folder).filter((file) => file.endsWith(".json"))) {
     for (const [platform, entry] of Object.entries(JSON.parse(readFileSync(join(folder, name), "utf8")))) {
-      platforms[platform] = { signature: entry.signature, url: `${base.replace(/\/+$/, "")}/${entry.file}` };
+      // The phone app isn't one of the updater's systems: it reads its own entry.
+      if (platform === "phone") phone = { number: entry.number, version: entry.version, url: at(entry.file), size: entry.size };
+      else platforms[platform] = { signature: entry.signature, url: at(entry.file) };
     }
   }
-  if (Object.keys(platforms).length === 0) fail(`Nothing packed in ${folder}`);
+  if (Object.keys(platforms).length === 0 && !phone) fail(`Nothing packed in ${folder}`);
   const notes = readFileSync(notesFile, "utf8").trim();
-  console.log(JSON.stringify({ version, notes, pub_date: new Date().toISOString(), check, platforms }, null, 2));
+  console.log(JSON.stringify({ version, notes, pub_date: new Date().toISOString(), check, platforms, phone }, null, 2));
 }
 
 const [command, ...rest] = process.argv.slice(2);
 if (command === "code") console.log(formatCode(codeFromSecret()));
 else if (command === "skin-seed") console.log(skinSeed());
 else if (command === "code-test") codeTest();
+else if (command === "android-key") process.stdout.write(androidKey());
+else if (command === "pack-android" && rest.length === 4) packAndroid(...rest);
 else if (command === "pack" && rest.length === 4) pack(...rest);
 else if (command === "feed" && rest.length === 4) feed(...rest);
-else fail("Use: code | skin-seed | pack <bundles> <out> <system> <run> | feed <folder> <version> <base url> <notes file>");
+else fail("Use: code | skin-seed | android-key | pack <bundles> <out> <system> <run> | pack-android <apk> <out> <version> <run> | feed <folder> <version> <base url> <notes file>");

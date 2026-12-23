@@ -1,0 +1,7 @@
+<resources>
+    <style name="Wisp" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/ink</item>
+        <item name="android:windowSplashScreenBackground">@color/ink</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_front</item>
+    </style>
+</resources>

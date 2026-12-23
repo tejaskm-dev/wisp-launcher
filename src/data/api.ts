@@ -124,6 +124,8 @@ import type {
   ServerChanges,
   ServerChatSummary,
   ServerPlayers,
+  CompanionCode,
+  CompanionView,
   PhoneCode,
   FenceView,
 } from "./types";
@@ -508,6 +510,17 @@ export const checkPhones = (id: string) => call<string[]>("check_phones", { id }
 /** Lets phones and tablets in, or not any more. */
 export const setPhones = (id: string, on: boolean) => call<HostedView>("set_phones", { id, on }, (p) => p.setPhones(id, on));
 /** The code that adds the server to Minecraft on a phone. */
+/** The Wisp phone app: which phones are linked, and the code that links one. */
+export const getCompanion = () => call<CompanionView>("get_companion", undefined, (p) => p.companion());
+export const newCompanionCode = () => call<CompanionCode>("new_companion_code", undefined, (p) => p.companionCode());
+export const forgetCompanionCode = () => call<void>("forget_companion_code", undefined, () => Promise.resolve());
+export const unlinkCompanion = (id: string) => call<CompanionView>("unlink_companion", { id }, (p) => p.unlinkCompanion(id));
+export function onCompanion(handler: () => void): () => void {
+  if (!isDesktop) return () => {};
+  const stop = listen("companion", handler);
+  return () => void stop.then((unlisten) => unlisten());
+}
+
 export const getPhoneCode = (id: string) => call<PhoneCode | null>("get_phone_code", { id }, (p) => p.phoneCode());
 /** Sets Simple Voice Chat up: its port, a playit address for it, its settings. */
 export const setUpVoiceChat = (id: string) => call<HostedView>("set_up_voice_chat", { id }, (p) => p.setUpVoiceChat(id));

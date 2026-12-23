@@ -1,0 +1,6 @@
+build/
+Wisp.xcodeproj/
+Local.xcconfig
+Wisp/Info.plist
+Widgets/Info.plist
+*.entitlements

@@ -112,6 +112,68 @@ impl Social {
     }
 }
 
+// ── A linked phone (see companion.rs) ──
+
+/// What a linked phone needs to be this player in Friends by itself, so it works while this
+/// computer is off: the friends key, everyone it knows, and what was said since `since`.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ForPhone {
+    enabled: bool,
+    data: Option<SocialData>,
+    chats: Vec<PhoneChat>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PhoneChat {
+    conversation: String,
+    read: i64,
+    messages: Vec<ChatMessage>,
+}
+
+pub(crate) fn for_phone(app: &AppHandle, since: i64) -> Result<ForPhone, String> {
+    let social = app.state::<Social>();
+    if !social.data().enabled {
+        return Ok(ForPhone { enabled: false, data: None, chats: Vec::new() });
+    }
+    let mut data = social.change(|data| {
+        data.keys();
+        data.clone()
+    });
+    data.profile = profile(app, &data);
+    let chats = social.read_chat(|log| {
+        log.conversations
+            .iter()
+            .map(|(conversation, messages)| PhoneChat {
+                conversation: conversation.clone(),
+                read: log.read.get(conversation).copied().unwrap_or(0),
+                // Ticks move on old messages too, so the last few always go.
+                messages: messages.iter().enumerate().filter(|(index, message)| message.at > since || index + 20 >= messages.len()).map(|(_, message)| message.clone()).collect(),
+            })
+            .collect()
+    });
+    Ok(ForPhone { enabled: true, data: Some(data), chats })
+}
+
+/// Something the player said from their phone (which sent it itself): kept here too.
+pub(crate) fn said_on_phone(app: &AppHandle, conversation: String, message: ChatMessage) -> Result<(), String> {
+    let social = app.state::<Social>();
+    let me = social.my_code();
+    recipients(&social, &conversation, &me)?;
+    let message = ChatMessage { from: me, text: social::clean_chat(&message.text), kind: ChatKind::Text, ..message };
+    let new = social.chat(|log| {
+        log.mark_read(&conversation, now_ms());
+        // One that failed here and went from the phone has gone.
+        let (id, waiting) = (message.id.clone(), log.get(&conversation, &message.id).is_some_and(|known| known.delivery != Some(Delivery::Sent)));
+        log.add(&conversation, message) || (waiting && log.set_delivery(&conversation, &id, Delivery::Sent))
+    });
+    if new {
+        chat_changed(app, &conversation);
+    }
+    Ok(())
+}
+
 fn changed(app: &AppHandle) {
     let _ = app.emit(SOCIAL_EVENT, ());
 }
@@ -628,10 +690,7 @@ async fn handle(app: &AppHandle, received: Received) {
                     let _ = send(&app, &from, &Message::Receipt { ids, party_id, read }).await;
                 });
             }
-            let (title, body) = match conversation.strip_prefix("party:") {
-                Some(_) => (social.data().party.as_ref().map_or_else(|| "Party".to_string(), |party| party.name.clone()), format!("{}: {text}", name_of(&from))),
-                None => (name_of(&from), text.clone()),
-            };
+            let (title, body) = headline(&social.data(), &conversation, &from, &text);
             notify_social(app, Notification::new(note_id("chat", &id), Category::Messages, title, at).body(body).actor(&from).target(Target::Conversation { conversation: conversation.clone() }).group(format!("chat:{conversation}")));
         }
         Applied::Receipt { from, conversation, ids, read } => {
@@ -654,6 +713,17 @@ async fn handle(app: &AppHandle, received: Received) {
         }
     }
     changed(app);
+}
+
+/// What a message's notification says: who wrote, or the party with who wrote in front. It's given
+/// the data rather than the lock on it: asking for that twice in one go would wait for itself forever.
+fn headline(data: &SocialData, conversation: &str, from: &str, text: &str) -> (String, String) {
+    let name = data.name_of(from);
+    if conversation.starts_with("party:") {
+        let party = data.party.as_ref().map_or_else(|| "Party".to_string(), |party| party.name.clone());
+        return (party, format!("{name}: {text}"));
+    }
+    (name, text.to_string())
 }
 
 /// Whether a conversation is on screen in a focused window.
@@ -1329,7 +1399,7 @@ fn recipients(social: &Social, conversation: &str, me: &str) -> Result<(Vec<Stri
 }
 
 /// Marks a conversation read, and tells whoever wrote that their messages were seen.
-fn read_conversation(app: &AppHandle, conversation: &str) {
+pub(crate) fn read_conversation(app: &AppHandle, conversation: &str) {
     let social = app.state::<Social>();
     let me = social.my_code();
     let unread: Vec<(String, String)> = social.read_chat(|log| log.unread_messages(conversation, &me).map(|message| (message.from.clone(), message.id.clone())).collect());
@@ -1478,4 +1548,19 @@ pub async fn send_typing(conversation: String, app: AppHandle, social: State<'_,
         }
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_message_says_who_wrote_and_where() {
+        let mut data = SocialData::default();
+        data.friends.push(Friend::new("fox", Profile { name: "MapleFox".into(), face: None }, 1, None));
+        assert_eq!(headline(&data, "friend:fox", "fox", "hi"), ("MapleFox".into(), "hi".into()));
+        assert_eq!(headline(&data, "party:p", "fox", "hi"), ("Party".into(), "MapleFox: hi".into()));
+        data.party = Some(Party { id: "p".into(), name: "Lantern crew".into(), leader: "fox".into(), members: vec!["fox".into()], created: 1 });
+        assert_eq!(headline(&data, "party:p", "fox", "hi"), ("Lantern crew".into(), "MapleFox: hi".into()));
+    }
 }

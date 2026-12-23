@@ -1,0 +1,10 @@
+<resources>
+    <color name="ink">#120E0C</color>
+    <string name="server_about">Lit up when it\'s on, and a button to wake it.</string>
+    <string name="friends_about">A lantern for each friend, lit when they\'re here.</string>
+    <style name="Wisp" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/ink</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+</resources>

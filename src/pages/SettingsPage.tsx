@@ -1,4 +1,4 @@
-import { Bell, Coffee, Gamepad2, HardDrive, Info, NotebookPen, Paintbrush, Plug, ScrollText, Settings2, ShieldCheck, SquareTerminal, type LucideIcon } from "lucide-react";
+import { Bell, Coffee, Gamepad2, HardDrive, Info, NotebookPen, Paintbrush, Plug, ScrollText, Settings2, ShieldCheck, Smartphone, SquareTerminal, type LucideIcon } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
 import { useState, type ComponentType } from "react";
 import { GameSection, HooksSection, JavaSection } from "../components/settings/GameSections";
@@ -7,6 +7,7 @@ import { JournalSection } from "../components/settings/JournalSection";
 import { LogsSection } from "../components/settings/LogsSection";
 import { NotificationsSection } from "../components/settings/NotificationsSection";
 import type { SectionProps } from "../components/settings/parts";
+import { PhoneSection, useCompanion } from "../components/settings/PhoneSection";
 import { SourcesSection } from "../components/settings/SourcesSection";
 import { AboutSection, PrivacySection } from "../components/settings/SystemSections";
 import { StorageSection } from "../components/settings/StorageSection";
@@ -20,7 +21,7 @@ import { useCurseforge } from "../state/curseforge";
 import { takeRequestedSettingsSection } from "../state/settingsSection";
 import { Sparkle } from "../components/brand/Sparkle";
 
-type SectionId = "general" | "appearance" | "notifications" | "game" | "java" | "hooks" | "journal" | "sources" | "storage" | "logs" | "privacy" | "about";
+type SectionId = "general" | "appearance" | "notifications" | "phone" | "game" | "java" | "hooks" | "journal" | "sources" | "storage" | "logs" | "privacy" | "about";
 
 interface Section {
   id: SectionId;
@@ -36,6 +37,7 @@ const GROUPS: { title: string; sections: Section[] }[] = [
       { id: "general", label: "General", icon: Settings2, view: GeneralSection },
       { id: "appearance", label: "Appearance", icon: Paintbrush, view: AppearanceSection },
       { id: "notifications", label: "Notifications", icon: Bell, view: NotificationsSection },
+      { id: "phone", label: "Phone", icon: Smartphone, view: PhoneSection },
     ],
   },
   {
@@ -76,7 +78,10 @@ export function SettingsPage() {
   // Without a CurseForge key there's nothing to set about mod sources (Modrinth needs nothing), so
   // that section only shows with a key, or when something asked for it.
   const curseforge = useCurseforge();
-  const groups = GROUPS.map((group) => ({ ...group, sections: group.sections.filter((entry) => entry.id !== "sources" || curseforge === true || requested === "sources") }));
+  // The phone app is still being tested: its section shows where the build has it.
+  const phones = useCompanion()?.available === true;
+  const shown: Partial<Record<SectionId, boolean>> = { sources: curseforge === true || requested === "sources", phone: phones };
+  const groups = GROUPS.map((group) => ({ ...group, sections: group.sections.filter((entry) => shown[entry.id] ?? true) }));
   const sections = groups.flatMap((group) => group.sections);
   const open = (id: SectionId) => {
     rememberedSection = id;

@@ -17,6 +17,9 @@ name: Release
 # so their owner can invite people; pasting it into any other copy of Wisp switches that copy to
 # tester builds); see scripts/tester-updates.mjs. Each tester build is numbered by its run, as in
 # 0.1.8+145.
+#
+# A tester run also builds the Android phone app (its name here is "android"), which updates itself
+# from the same feed. The iPhone app is only ever built and installed from a Mac.
 
 on:
   push:
@@ -24,7 +27,7 @@ on:
   workflow_dispatch:
     inputs:
       builds:
-        description: "Builds to make, separated by spaces (blank for all): macos-arm64 macos-x64 windows-x64 windows-arm64 linux-x64 linux-arm64"
+        description: "Builds to make, separated by spaces (blank for all): macos-arm64 macos-x64 windows-x64 windows-arm64 linux-x64 linux-arm64 android (tester builds only)"
         required: false
         default: ""
       tester:
@@ -63,7 +66,7 @@ jobs:
             {"name": "linux-arm64", "os": "ubuntu-22.04-arm", "target": "aarch64-unknown-linux-gnu", "args": "--target aarch64-unknown-linux-gnu"}
           ]'
           picked=$(jq -c --arg only "$ONLY" '[.[] | . as $build | select($only == "" or ($only | split(" ") | any(. == $build.name)))]' <<< "$all")
-          if [ "$picked" = "[]" ]; then
+          if [ "$picked" = "[]" ] && [[ " $ONLY " != *" android "* ]]; then
             echo "No build is called any of: $ONLY" >&2
             exit 1
           fi
@@ -92,6 +95,7 @@ jobs:
   build:
     name: Build (${{ matrix.name }})
     needs: plan
+    if: needs.plan.outputs.matrix != '{"include":[]}'
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
@@ -228,12 +232,107 @@ jobs:
           retention-days: 1
           path: tester-update/
 
+  # The Android app, for testers only until it's in the store.
+  phone:
+    name: Build (android)
+    if: inputs.tester && (inputs.builds == '' || contains(inputs.builds, 'android')) && vars.WISP_UPDATES_URL != ''
+    runs-on: ubuntu-latest
+    env:
+      KINDS: arm64-v8a armeabi-v7a
+      NDK: 28.2.13676358
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Android's tools
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK" "platforms;android-37.0" "build-tools;36.0.0" > /dev/null
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK" >> "$GITHUB_ENV"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android armv7-linux-androideabi
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: android
+
+      # The tester code and feed go into the app, and the key it's signed with comes from the same
+      # secret as the rest (all masked: the logs are public).
+      - name: Keys
+        env:
+          URL: ${{ vars.WISP_UPDATES_URL }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          URL=$(printf '%s' "$URL" | tr -d '[:space:]')
+          CODE=$(node scripts/tester-updates.mjs code)
+          echo "::add-mask::$CODE"
+          PASSWORD=$(openssl rand -hex 24)
+          echo "::add-mask::$PASSWORD"
+          umask 077
+          node scripts/tester-updates.mjs android-key > "$RUNNER_TEMP/android.pem"
+          CERT=phone/android/testers.crt
+          if [ ! -f "$CERT" ]; then
+            # The first time only: it's public, and has to stay the same, so it's kept in the repository.
+            openssl req -new -x509 -sha256 -days 10950 -key "$RUNNER_TEMP/android.pem" -subj "/CN=Wisp tester builds" -out "$CERT"
+            echo "NEW_CERT=1" >> "$GITHUB_ENV"
+          fi
+          openssl pkcs12 -export -name wisp -inkey "$RUNNER_TEMP/android.pem" -in "$CERT" -passout "pass:$PASSWORD" -out "$RUNNER_TEMP/android.p12"
+          rm "$RUNNER_TEMP/android.pem"
+          {
+            echo "WISP_TESTER_CODE=$CODE"
+            echo "WISP_TESTER_FEED=${URL%/*}/tester.json"
+            echo "WISP_ANDROID_KEYS=$RUNNER_TEMP/android.p12"
+            echo "WISP_ANDROID_PASSWORD=$PASSWORD"
+          } >> "$GITHUB_ENV"
+
+      - name: Keep the new certificate
+        if: env.NEW_CERT == '1'
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-certificate
+          path: phone/android/testers.crt
+          retention-days: 1
+
+      - name: Build
+        working-directory: phone/android
+        run: |
+          ./gradlew --console=plain :app:assembleRelease -Pkinds="$KINDS" -Pnumber="${{ github.run_number }}"
+          cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/Wisp.apk"
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$RUNNER_TEMP/Wisp.apk"
+
+      - name: Lock the tester update
+        run: node scripts/tester-updates.mjs pack-android "$RUNNER_TEMP/Wisp.apk" tester-update "$(node -p "require('./package.json').version")+${{ github.run_number }}" "${{ github.run_number }}"
+
+      # For a day, like the other testers' installers, for a first install.
+      - name: Keep the app
+        uses: actions/upload-artifact@v4
+        with:
+          name: wisp-android-tester
+          path: ${{ runner.temp }}/Wisp.apk
+          retention-days: 1
+
+      - name: Keep the tester update for the feed
+        uses: actions/upload-artifact@v4
+        with:
+          name: tester-update-android
+          if-no-files-found: error
+          retention-days: 1
+          path: tester-update/
+
   # Installed tester builds look in releases/download/updater/tester.json. Only locked files go
   # there; the previous tester build's files are removed once the new feed is up. Only a run that
   # built every system replaces the feed, so no tester is left without an update for theirs.
   tester-feed:
     name: Publish the tester update
-    needs: build
+    needs: [build, phone]
     if: inputs.tester && inputs.builds == '' && vars.WISP_UPDATER_PUBKEY != '' && vars.WISP_UPDATES_URL != ''
     runs-on: ubuntu-latest
     steps:

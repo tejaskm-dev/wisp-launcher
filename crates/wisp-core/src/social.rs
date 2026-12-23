@@ -1405,11 +1405,16 @@ pub fn lifetime(message: &Message) -> Duration {
 /// Wraps a message for one friend (see `lifetime` for how long relays keep it).
 pub fn wrap(keys: &Keys, to: &PublicKey, message: &Message) -> Result<Event, SocialError> {
     let content = serde_json::to_string(message).map_err(|error| SocialError::Other(error.to_string()))?;
-    let rumor = EventBuilder::new(Kind::Custom(RUMOR_KIND), content).finalize_unsigned(keys.public_key());
+    wrap_text(keys, to, RUMOR_KIND, content, lifetime(message))
+}
+
+/// Wraps text of one of Wisp's inner kinds for one reader; relays drop it after `lasts`.
+pub fn wrap_text(keys: &Keys, to: &PublicKey, kind: u16, content: String, lasts: Duration) -> Result<Event, SocialError> {
+    let rumor = EventBuilder::new(Kind::Custom(kind), content).finalize_unsigned(keys.public_key());
     // The wrap's own time is backdated at random (up to two days) to hide when it was sent, and
     // the builder counts expiry from that, which would expire presence before it's sent. So the
     // expiry is set here, from now.
-    let expires = Timestamp::from_secs(Timestamp::now().as_secs() + lifetime(message).as_secs());
+    let expires = Timestamp::from_secs(Timestamp::now().as_secs() + lasts.as_secs());
     GiftWrapBuilder::new(*to, rumor)
         .extra_tags([Tag::expiration(expires)])
         .finalize(keys)
@@ -1432,16 +1437,30 @@ pub fn chat_time(wrap_at: i64, sent: Option<i64>) -> i64 {
 
 /// Opens a gift wrap meant for us. None if it isn't one of Wisp's.
 pub fn unwrap(keys: &Keys, event: &Event) -> Option<Received> {
+    let opened = unwrap_text(keys, event, RUMOR_KIND)?;
+    let message: Message = serde_json::from_str(&opened.content).ok()?;
+    Some(Received { id: opened.id, from: opened.from, at: opened.at, message })
+}
+
+/// A wrap opened: its id, who sent it (verified), when they wrote it (Unix ms), and its text.
+pub struct Opened {
+    pub id: String,
+    pub from: PublicKey,
+    pub at: i64,
+    pub content: String,
+}
+
+/// Opens a gift wrap meant for us that holds `kind`.
+pub fn unwrap_text(keys: &Keys, event: &Event, kind: u16) -> Option<Opened> {
     if event.kind != Kind::GiftWrap {
         return None;
     }
     let UnwrappedGift { sender, rumor } = UnwrappedGift::from_gift_wrap(keys, event).ok()?;
-    if rumor.kind != Kind::Custom(RUMOR_KIND) {
+    if rumor.kind != Kind::Custom(kind) {
         return None;
     }
-    let message: Message = serde_json::from_str(&rumor.content).ok()?;
     let id = rumor.id.map(|id| id.to_hex()).unwrap_or_else(|| format!("{}:{}", sender.to_hex(), rumor.created_at.as_secs()));
-    Some(Received { id, from: sender, at: rumor.created_at.as_secs() as i64 * 1000, message })
+    Some(Opened { id, from: sender, at: rumor.created_at.as_secs() as i64 * 1000, content: rumor.content })
 }
 
 /// What sending something came to.

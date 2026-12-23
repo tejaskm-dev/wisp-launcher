@@ -98,7 +98,7 @@ pub async fn install(update: Update, key: Option<[u8; 32]>, on_progress: Channel
     .map_err(|error| format!("Couldn't download the update: {error}. Try again in a moment."))?;
     tauri::async_runtime::spawn_blocking(move || {
         let bundle = match key {
-            Some(key) => tester_updates::open(&key, bundle)?,
+            Some(key) => wisp_core::tester::open(&key, bundle)?,
             None => bundle,
         };
         // This checks the bundle against the update's signature before anything is replaced.

@@ -3,6 +3,7 @@
 
 mod app_icon;
 mod away;
+mod companion;
 mod connections;
 mod fixes;
 mod fence;
@@ -2182,11 +2183,13 @@ fn main() {
             app_icon::show(app.handle());
             logs::detail(wisp_core::applog::Category::Startup, "setup", "App icon configured");
             playit::manage(app);
+            companion::manage(app, &app.state::<Paths>().data.clone());
             logs::detail(wisp_core::applog::Category::Startup, "setup", "Starting background subsystems (hosting, friends, chat, sync, game_fixes)");
             wisp_core::sync::finish_cut_off_servers(&app.state::<Paths>().data.join("servers"));
             hosting::start_with_wisp(app.handle());
             social::start_if_enabled(app.handle());
             server_chat::start(app.handle());
+            companion::start(app.handle());
             sync::start(app.handle());
             game_fixes::start(app.handle().clone());
             next_version::start(app.handle().clone());
@@ -2395,6 +2398,10 @@ fn main() {
             hosting::roles::set_server_roles,
             hosting::moderation::get_moderated_servers,
             hosting::moderation::moderate_server,
+            companion::get_companion,
+            companion::new_companion_code,
+            companion::forget_companion_code,
+            companion::unlink_companion,
             fence::get_fence,
             fence::set_fence,
             fence::let_fence_link,

@@ -133,6 +133,20 @@ impl Keys {
         Ok(Self { identity: Arc::new(identity()?), allowed: Arc::new(RwLock::new(HashSet::new())) })
     }
 
+    /// The same side as before: the certificate and key `saved` gave (a phone and its computer
+    /// know each other by them from one day to the next).
+    pub fn restored(cert: &[u8], key: &[u8]) -> Self {
+        let cert = CertificateDer::from(cert.to_vec());
+        let fingerprint = fingerprint_of(&cert);
+        let identity = Identity { cert, key: PrivatePkcs8KeyDer::from(key.to_vec()), fingerprint };
+        Self { identity: Arc::new(identity), allowed: Arc::new(RwLock::new(HashSet::new())) }
+    }
+
+    /// The certificate and key (DER), to be this side again later.
+    pub fn saved(&self) -> (Vec<u8>, Vec<u8>) {
+        (self.identity.cert.to_vec(), self.identity.key.secret_pkcs8_der().to_vec())
+    }
+
     pub fn fingerprint(&self) -> &str {
         &self.identity.fingerprint
     }
@@ -384,8 +398,16 @@ impl Endpoint {
 
     /// The same, as `keys` (a server's door shares them, so a friend let in can use either).
     pub async fn open_with(options: OpenOptions, keys: Keys) -> Result<Self, TunnelError> {
+        Self::open_at(options, keys, 0).await
+    }
+
+    /// The same, at `port` when it's free, so an address handed out before still works.
+    pub async fn open_at(options: OpenOptions, keys: Keys, port: u16) -> Result<Self, TunnelError> {
         let provider = provider();
-        let std_socket = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
+        let std_socket = match std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port)) {
+            Ok(socket) => socket,
+            Err(_) => std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?,
+        };
         std_socket.set_nonblocking(true)?;
         let port = std_socket.local_addr()?.port();
         let socket = tokio::net::UdpSocket::from_std(std_socket)?;
@@ -434,6 +456,25 @@ impl Endpoint {
 
     pub fn reach(&self) -> Reach {
         self.reach.clone()
+    }
+
+    /// The port it listens on.
+    pub fn port(&self) -> u16 {
+        self.punch.local_addr().map_or(0, |address| address.port())
+    }
+
+    /// Sends one small packet out, so the router keeps the outside address this side found when it
+    /// opened (routers forget one nobody has used for half a minute).
+    pub fn keep_address(&self) {
+        let Ok(socket) = self.punch.try_clone() else {
+            return;
+        };
+        std::thread::spawn(move || {
+            use std::net::ToSocketAddrs as _;
+            if let Some(target) = stun::SERVERS[1].to_socket_addrs().ok().and_then(|mut found| found.find(SocketAddr::is_ipv4)) {
+                let _ = socket.send_to(&[0x57], target);
+            }
+        });
     }
 
     /// Lets the holder of this certificate connect (the host does this for each friend it lets in).
@@ -650,6 +691,7 @@ impl Endpoint {
     /// Closes the link's socket and takes the router's opening away.
     pub async fn close(&self) {
         self.endpoint.close(0u32.into(), b"bye");
+        let _ = tokio::time::timeout(Duration::from_secs(1), self.endpoint.wait_idle()).await;
         if let Some(mapping) = &self.mapping {
             mapping.remove().await;
         }
@@ -663,7 +705,7 @@ impl Endpoint {
     }
 }
 
-const HELLO: u8 = 0;
+pub(crate) const HELLO: u8 = 0;
 const PLAY: u8 = 1;
 const MANIFEST: u8 = 2;
 const FILE: u8 = 3;
@@ -675,7 +717,7 @@ const MAX_ASK: usize = 4 * 1024;
 /// The largest player (name, UUID, skin) a friend may hand in.
 const MAX_UPLOAD: usize = 128 * 1024;
 /// What the host says to a hello: the link's version.
-const VERSION: u8 = 1;
+pub(crate) const VERSION: u8 = 1;
 
 /// A player a friend hands in to the host: who they are in the game, and the skin they wear.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -793,8 +835,8 @@ struct Doorway {
     done: tokio::sync::watch::Sender<bool>,
 }
 
-type Reader = Box<dyn AsyncRead + Unpin + Send>;
-type Writer = Box<dyn AsyncWrite + Unpin + Send>;
+pub(crate) type Reader = Box<dyn AsyncRead + Unpin + Send>;
+pub(crate) type Writer = Box<dyn AsyncWrite + Unpin + Send>;
 
 /// Asks over a fresh connection whether the host let this side in.
 async fn hello_over<S: AsyncRead + AsyncWrite + Unpin>(mut stream: S) -> Result<(), TunnelError> {
@@ -866,13 +908,22 @@ impl Link {
     }
 
     /// The fingerprint of the other side's certificate.
-    fn peer_fingerprint(&self) -> Option<String> {
+    pub(crate) fn peer_fingerprint(&self) -> Option<String> {
         let Way::Direct(connection) = &self.way else {
             return None;
         };
         let identity = connection.peer_identity()?;
         let certificates = identity.downcast::<Vec<CertificateDer<'static>>>().ok()?;
         certificates.first().map(|certificate| fingerprint_of(certificate))
+    }
+
+    /// The next stream the other side opens on a direct link; none once it's closed.
+    pub(crate) async fn next_stream(&self) -> Option<(Writer, Reader)> {
+        let Way::Direct(connection) = &self.way else {
+            return None;
+        };
+        let (send, recv) = connection.accept_bi().await.ok()?;
+        Some((Box::new(send), Box::new(recv)))
     }
 
     /// Host side: answers the friend's streams until the link closes. (Through a door, the door
@@ -1010,7 +1061,7 @@ impl Link {
         Ok((port, task))
     }
 
-    async fn open(&self) -> Result<(Writer, Reader), TunnelError> {
+    pub(crate) async fn open(&self) -> Result<(Writer, Reader), TunnelError> {
         match &self.way {
             Way::Direct(connection) => {
                 let (send, recv) = connection.open_bi().await.map_err(|error| TunnelError::Lost(error.to_string()))?;

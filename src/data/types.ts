@@ -1028,6 +1028,32 @@ export interface PhonePlay {
 }
 
 /** A code to scan: an SVG path of its dark squares, `size` across. */
+/** A phone with the Wisp app, linked to this computer. */
+export interface LinkedPhone {
+  id: string;
+  name: string;
+  model: string;
+  linkedAt: number;
+  lastSeen: number;
+  /** Wisp is open on it now. */
+  here: boolean;
+  direct: boolean;
+}
+
+export interface CompanionView {
+  /** This build has the phone app's side at all (it's still being tested). */
+  available: boolean;
+  phones: LinkedPhone[];
+}
+
+/** What a phone scans to link: works once. */
+export interface CompanionCode {
+  link: string;
+  size: number;
+  path: string;
+  worksUntil: number;
+}
+
 export interface PhoneCode {
   size: number;
   path: string;
