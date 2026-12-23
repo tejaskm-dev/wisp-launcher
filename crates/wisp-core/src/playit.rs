@@ -22,7 +22,31 @@ use playit_api_client::api::{
     AgentRunDataV1, AgentTunnelV1, ApiError, ApiResult, ClaimAgentType, ClaimExchangeError, ClaimSetupError, ClaimSetupResponse, ObjectId, PlayitHttpClient, ReqClaimExchange, ReqClaimSetup, ReqTunnelsUpdate,
 };
 
-const API: &str = "https://api.playit.gg";
+mod account;
+#[cfg(test)]
+mod stand_in;
+
+pub use account::{Account, Kind, OnAccount, account, agent_id, agent_name, name_agent};
+
+/// playit's API. Development builds can be pointed at a stand-in (`WISP_PLAYIT_API`), so what
+/// Wisp does when an account is full or a link is lost is tried without anyone's account.
+fn api_url() -> String {
+    #[cfg(test)]
+    return stand_in::url();
+    #[cfg(all(debug_assertions, not(test)))]
+    if let Ok(stand_in) = std::env::var("WISP_PLAYIT_API") {
+        return stand_in;
+    }
+    #[cfg(not(test))]
+    "https://api.playit.gg".into()
+}
+
+/// How often playit is asked whether something it was told to do is done.
+const LOOK_EVERY: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 3000 });
+/// A tunnel playit still says there's no room for, this long after it was asked for, when the
+/// account does have room: playit looks at waiting ones again only every few minutes, but gives
+/// a new one its address at once.
+const OVERLOOKED_AFTER_MS: i64 = if cfg!(test) { 0 } else { 20_000 };
 /// How long the player has to approve Wisp on playit's page.
 const CLAIM_WITHIN: Duration = Duration::from_secs(15 * 60);
 /// How often the agent rereads which tunnels it carries.
@@ -35,12 +59,12 @@ const KEY_WITHIN: Duration = Duration::from_secs(60);
 
 /// `future`, or Unreachable if playit.gg takes too long to answer.
 async fn within<T>(future: impl Future<Output = T>) -> Result<T, PlayitError> {
-    tokio::time::timeout(ANSWER_WITHIN, future).await.map_err(|_| PlayitError::Unreachable("it took too long to answer".into()))
+    tokio::time::timeout(ANSWER_WITHIN, future).await.map_err(|_| PlayitError::silent("it took too long"))
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum PlayitError {
-    #[error("playit.gg didn't answer ({0}). Check the internet connection and try again.")]
+    #[error("{0}")]
     Unreachable(String),
     #[error("Linking was turned down on playit.gg.")]
     Rejected,
@@ -50,13 +74,8 @@ pub enum PlayitError {
     Tunnel(String),
     #[error("playit.gg approved Wisp but didn't hand over its key. If your playit account has no room for another agent, remove an old one on playit.gg (Agents), then link again.")]
     NoKey,
-    #[error("{}", full_text(*.allowed, *.here))]
-    Full {
-        /// How many the account may have, when playit says.
-        allowed: Option<u32>,
-        /// How many of them are this Wisp's own.
-        here: usize,
-    },
+    #[error("{}", full_text(.0.as_deref()))]
+    Full(Option<Box<Taking>>),
     #[error("playit.gg wants your account verified before it makes tunnels. Confirm your email on playit.gg, then try again.")]
     Unverified,
     #[error("playit.gg says this copy of its agent is too old. Update Wisp, then try again.")]
@@ -71,18 +90,44 @@ pub enum PlayitError {
     Agent(String),
 }
 
-/// A full account, in words: what takes the room, and what makes some.
-fn full_text(allowed: Option<u32>, here: usize) -> String {
-    let room = match allowed {
-        Some(allowed) => format!("Your playit account has room for {allowed} addresses, and they're all in use"),
-        None => "Your playit account has no room for another address".to_string(),
+impl PlayitError {
+    /// No answer from playit.gg, and what came instead.
+    pub(crate) fn silent(what: impl std::fmt::Display) -> Self {
+        PlayitError::Unreachable(format!("playit.gg didn't answer ({what}). Check the internet connection and try again."))
+    }
+}
+
+/// What takes the room on a full account.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Taking {
+    pub allowed: u32,
+    pub used: u32,
+    /// The names of the Minecraft tunnels that have an address.
+    pub names: Vec<String>,
+}
+
+impl Taking {
+    fn on(account: &Account) -> Taking {
+        let names = account.tunnels.iter().filter(|tunnel| tunnel.kind == Kind::Minecraft && tunnel.address.is_some()).map(|tunnel| tunnel.name.clone()).collect();
+        Taking { allowed: account.allowed, used: account.used, names }
+    }
+}
+
+/// A full account, in words: what takes the room, from what playit has right now.
+fn full_text(taking: Option<&Taking>) -> String {
+    let Some(taking) = taking.filter(|taking| taking.allowed > 0) else {
+        return "Your playit account has no room for another address. Remove one you don't need, and this server gets its address by itself.".into();
     };
-    let make = match here {
-        0 => "by tunnels made outside this Wisp (by hand, or before playit was linked again). Delete one you don't need on playit.gg, under Tunnels".to_string(),
-        _ => format!("{here} of them by servers here. Stop one of those (its address comes to this server), or delete a tunnel you don't need on playit.gg, under Tunnels"),
+    let (allowed, used) = (taking.allowed, taking.used);
+    if used < allowed {
+        return format!("playit hasn't noticed there's room again ({used} of {allowed} addresses are used). Wisp keeps asking for this server's.");
+    }
+    let names = match taking.names.as_slice() {
+        [] => String::new(),
+        [one] => format!(": {one}"),
+        [most @ .., last] => format!(": {} and {last}", most.join(", ")),
     };
-    let join = if here == 0 && allowed.is_none() { ". They're used " } else if here == 0 { " " } else { ", " };
-    format!("{room}{join}{make}. This server then gets its address by itself.")
+    format!("All {allowed} addresses on your playit account are in use{names}. Remove one you don't need, and this server gets its address by itself.")
 }
 
 /// A code for playit's claim page: 10 hex digits, as playit's own agent makes them.
@@ -111,7 +156,7 @@ pub enum ClaimStep {
 /// Waits for the player to approve this Wisp on playit's claim page, and returns the agent's
 /// secret. `version` is how the agent is listed on their account.
 pub async fn claim(code: &str, version: &str, step: &(dyn Fn(ClaimStep) + Send + Sync)) -> Result<String, PlayitError> {
-    let api = PlayitApi::create(API.into(), None);
+    let api = PlayitApi::create(api_url(), None);
     let deadline = Instant::now() + CLAIM_WITHIN;
     let mut said = None;
     loop {
@@ -227,7 +272,7 @@ fn phone_tunnels_in(data: &AgentRunDataV1) -> Vec<Tunnel> {
 async fn run_data(api: &PlayitApi) -> Result<AgentRunDataV1, PlayitError> {
     within(api.v1_agents_rundata()).await?.map_err(|error| match error {
         playit_api_client::api::ApiErrorNoFail::ApiError(answer) => turned_down(&answer),
-        other => PlayitError::Unreachable(other.to_string()),
+        other => PlayitError::silent(other),
     })
 }
 
@@ -238,7 +283,7 @@ fn turned_down(answer: &playit_api_client::api::ApiResponseError) -> PlayitError
     use playit_api_client::api::{ApiResponseError, AuthError};
     match answer {
         ApiResponseError::Auth(AuthError::InvalidAgentKey | AuthError::InvalidApiKey | AuthError::SessionExpired | AuthError::AuthRequired) => PlayitError::NotLinked,
-        ApiResponseError::Internal(_) => PlayitError::Unreachable("playit.gg had a problem of its own".into()),
+        ApiResponseError::Internal(_) => PlayitError::Unreachable("playit.gg has a problem of its own right now. It's not your server or your internet; it usually passes in a few minutes.".into()),
         other => PlayitError::Changed(format!("{other:?}")),
     }
 }
@@ -246,14 +291,14 @@ fn turned_down(answer: &playit_api_client::api::ApiResponseError) -> PlayitError
 /// Whether playit.gg still knows this computer's agent (it may have been removed there, or a
 /// guest account ended). Unreachable when it can't be asked.
 pub async fn check(secret: &str) -> Result<(), PlayitError> {
-    run_data(&PlayitApi::create(API.into(), Some(secret.to_string()))).await.map(|_| ())
+    run_data(&PlayitApi::create(api_url(), Some(secret.to_string()))).await.map(|_| ())
 }
 
 /// What a refusal to make a tunnel means for the player. By name, not by the client's own list of
 /// them: playit adds new ones, and one the list doesn't have would read as no answer at all.
 fn refused(reason: &str) -> PlayitError {
     match reason {
-        "RequiresPlayitPremium" | "PublicPortRequiresPlayitPremium" | "RegionRequiresPlayitPremium" => PlayitError::Full { allowed: None, here: 0 },
+        "RequiresPlayitPremium" | "PublicPortRequiresPlayitPremium" | "RegionRequiresPlayitPremium" => PlayitError::Full(None),
         "RequiresVerifiedAccount" => PlayitError::Unverified,
         "AgentNotFound" | "InvalidAgentId" => PlayitError::NotLinked,
         "AgentVersionTooOld" => PlayitError::TooOld,
@@ -274,7 +319,7 @@ fn pick_spare(tunnels: &[Tunnel], taken: &Taken) -> Option<(String, bool)> {
 
 /// The Minecraft tunnels this computer's agent carries.
 pub async fn tunnels(secret: &str) -> Result<Vec<Tunnel>, PlayitError> {
-    let api = PlayitApi::create(API.into(), Some(secret.to_string()));
+    let api = PlayitApi::create(api_url(), Some(secret.to_string()));
     Ok(tunnels_in(&run_data(&api).await?))
 }
 
@@ -308,7 +353,7 @@ fn update_failed<E: std::fmt::Debug>(error: ApiError<playit_api_client::api::Upd
     match error {
         ApiError::Fail(reason) => PlayitError::Tunnel(format!("{reason:?}")),
         ApiError::ApiError(answer) => turned_down(&answer),
-        ApiError::ClientError(error) => PlayitError::Unreachable(format!("{error:?}")),
+        ApiError::ClientError(error) => PlayitError::silent(format!("{error:?}")),
     }
 }
 
@@ -373,7 +418,7 @@ async fn appeared_in(api: &PlayitApi, within: Duration, list: fn(&AgentRunDataV1
         if Instant::now() >= deadline {
             return Err(PlayitError::Slow);
         }
-        tokio::time::sleep(Duration::from_secs(3)).await;
+        tokio::time::sleep(LOOK_EVERY).await;
     }
 }
 
@@ -437,9 +482,9 @@ fn new_tunnel_older(agent: uuid::Uuid, carries: Carries, name: &str, local_port:
 /// the one (or turns it down for a reason that isn't about the account), nothing was made, and
 /// Wisp asks the other way.
 async fn create(secret: &str, data: &AgentRunDataV1, carries: Carries, name: &str, local_port: u16) -> Result<String, PlayitError> {
-    let client = playit_api_client::http_client::HttpClient::new(API.into(), Some(format!("Agent-Key {}", secret.trim())));
+    let client = playit_api_client::http_client::HttpClient::new(api_url(), Some(format!("Agent-Key {}", secret.trim())));
     let ask = async |path: &str, body: serde_json::Value| -> Result<String, PlayitError> {
-        let answer: ApiResult<ObjectId, String> = within(client.call(std::panic::Location::caller(), path, body)).await?.map_err(|error| PlayitError::Unreachable(format!("{error:?}")))?;
+        let answer: ApiResult<ObjectId, String> = within(client.call(std::panic::Location::caller(), path, body)).await?.map_err(|error| PlayitError::silent(format!("{error:?}")))?;
         match answer {
             ApiResult::Success(made) => Ok(made.id.to_string()),
             ApiResult::Fail(reason) => Err(refused(&reason)),
@@ -466,8 +511,23 @@ fn tunnel_name(name: &str) -> String {
 ///
 /// `address` is the server's address, which finds its tunnel when Wisp has no id on record for
 /// it (servers from before Wisp kept track).
-pub async fn keep_tunnel(secret: &str, tunnel_id: Option<&str>, address: Option<&str>, name: &str, local_port: u16, taken: &Taken) -> Result<Kept, PlayitError> {
-    let api = PlayitApi::create(API.into(), Some(secret.to_string()));
+pub async fn keep_tunnel(secret: &str, tunnel_id: Option<&str>, address: Option<&str>, name: &str, local_port: u16, taken: &Taken) -> Result<Kept, NotKept> {
+    let mut old_gone = false;
+    let kept = keep(secret, tunnel_id, address, name, local_port, taken, &mut old_gone).await;
+    kept.map_err(|why| NotKept { why, old_gone })
+}
+
+/// Why a server has no tunnel right now.
+#[derive(Debug)]
+pub struct NotKept {
+    pub why: PlayitError,
+    /// The address it had reaches nothing any more, so it needs a new one (rather than its own
+    /// one checked again later).
+    pub old_gone: bool,
+}
+
+async fn keep(secret: &str, tunnel_id: Option<&str>, address: Option<&str>, name: &str, local_port: u16, taken: &Taken, old_gone: &mut bool) -> Result<Kept, PlayitError> {
+    let api = PlayitApi::create(api_url(), Some(secret.to_string()));
     let data = run_data(&api).await?;
     let id_of = |id: &str| id.parse::<uuid::Uuid>().map_err(|_| PlayitError::Changed(format!("a tunnel id that isn't one: {id}")));
     let named = tunnel_name(&format!("Wisp {name}"));
@@ -483,17 +543,34 @@ pub async fn keep_tunnel(secret: &str, tunnel_id: Option<&str>, address: Option<
         // here, which keeps its address; when it doesn't, a new one follows below.
         Plan::Recover(_) if waiting.is_some() => {}
         Plan::Recover(id) => {
-            if let Ok(uuid) = id.parse::<uuid::Uuid>()
-                && point(&api, &data, uuid, local_port).await.is_ok()
-                && let Ok(tunnel) = appeared(&api, Duration::from_secs(30), |tunnel| tunnel.id == id).await
-            {
-                return Ok(Kept { tunnel, moved_from: None, made: false, taken_from: None });
+            let brought = match id.parse::<uuid::Uuid>() {
+                Ok(uuid) => point(&api, &data, uuid, local_port).await,
+                Err(_) => Err(PlayitError::NotLinked),
+            };
+            match brought {
+                Ok(()) => {
+                    if let Ok(tunnel) = appeared(&api, Duration::from_secs(30), |tunnel| tunnel.id == id).await {
+                        return Ok(Kept { tunnel, moved_from: None, made: false, taken_from: None });
+                    }
+                }
+                // No answer says nothing about the tunnel: never give an address up for that.
+                Err(error @ PlayitError::Unreachable(_)) => return Err(error),
+                Err(_) => {}
             }
         }
         Plan::Make => {}
     }
+    *old_gone = address.is_some();
 
     // One Wisp asked for before, still waiting for room, is the one to wait for: never a second.
+    // Unless there is room now, and playit hasn't looked again: a new one takes its place.
+    let waiting = match waiting {
+        Some(id) if overlooked(secret, &data, &id).await => {
+            drop_tunnel(secret, &id).await?;
+            None
+        }
+        waiting => waiting,
+    };
     let asked = match waiting {
         Some(id) => Ok(id),
         None => create(secret, &data, Carries::Minecraft, &named, local_port).await,
@@ -506,7 +583,7 @@ pub async fn keep_tunnel(secret: &str, tunnel_id: Option<&str>, address: Option<
         Ok(tunnel) => return Ok(Kept { tunnel, moved_from: None, made: true, taken_from: None }),
         Err(failed) => failed,
     };
-    let PlayitError::Full { .. } = error else {
+    let PlayitError::Full(_) = error else {
         return Err(error);
     };
     // No room: one of Wisp's own that isn't needed right now is pointed here instead.
@@ -518,11 +595,16 @@ pub async fn keep_tunnel(secret: &str, tunnel_id: Option<&str>, address: Option<
         let _ = drop_tunnel(secret, pending).await;
     }
     let Some((spare, was_givable)) = spare else {
-        return Err(PlayitError::Full { allowed: room(&api).await, here: tunnels.len() });
+        // Read again: the player may have made room while this was going.
+        return Err(PlayitError::Full(account::account(secret).await.ok().map(|account| Box::new(Taking::on(&account)))));
     };
     point(&api, &data, id_of(&spare)?, local_port).await?;
     let tunnel = appeared(&api, Duration::from_secs(90), |tunnel| tunnel.id == spare && tunnel.local_port == local_port).await?;
     Ok(Kept { tunnel, moved_from: None, made: true, taken_from: was_givable.then_some(spare) })
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |now| now.as_millis() as i64)
 }
 
 /// The tunnel already asked for that playit hasn't given an address yet: the one on record, or
@@ -538,10 +620,16 @@ fn no_room(status: &str) -> bool {
     status.to_ascii_lowercase().contains("limit")
 }
 
-/// How many Minecraft tunnels the account may have (all its computers' together).
-async fn room(api: &PlayitApi) -> Option<u32> {
-    let list = within(api.tunnels_list(playit_api_client::api::ReqTunnelsList { tunnel_id: None, agent_id: None })).await.ok()?.ok()?;
-    Some(list.tcp_alloc.allowed)
+/// Whether playit left the waiting tunnel `id` behind: it says there's no room, but there is.
+async fn overlooked(secret: &str, data: &AgentRunDataV1, id: &str) -> bool {
+    if !data.pending.iter().any(|pending| pending.id.to_string() == id && no_room(&pending.status_msg)) {
+        return false;
+    }
+    let Ok(account) = account::account(secret).await else {
+        return false;
+    };
+    let made = account.tunnels.iter().find(|tunnel| tunnel.id == id).map_or(0, |tunnel| tunnel.made);
+    account.has_room() && now_ms() - made >= OVERLOOKED_AFTER_MS
 }
 
 /// Waits for the tunnel `id` to have its address, pointed at `local_port`. Full when playit
@@ -562,13 +650,13 @@ async fn settle(api: &PlayitApi, data: &AgentRunDataV1, id: &str, local_port: u1
                     point(api, data, uuid, local_port).await?;
                 }
             } else if now.pending.iter().any(|pending| pending.id.to_string() == id && no_room(&pending.status_msg)) {
-                return Err(PlayitError::Full { allowed: None, here: 0 });
+                return Err(PlayitError::Full(None));
             }
         }
         if Instant::now() >= deadline {
             return Err(PlayitError::Slow);
         }
-        tokio::time::sleep(Duration::from_secs(3)).await;
+        tokio::time::sleep(LOOK_EVERY).await;
     }
 }
 
@@ -576,7 +664,7 @@ async fn settle(api: &PlayitApi, data: &AgentRunDataV1, id: &str, local_port: u1
 /// pointed back if it moved, made if there's none. For a server mod that players reach on a port
 /// of its own, like Simple Voice Chat. `name` names it on playit.gg.
 pub async fn keep_udp_tunnel(secret: &str, tunnel_id: Option<&str>, name: &str, local_port: u16) -> Result<Tunnel, PlayitError> {
-    let api = PlayitApi::create(API.into(), Some(secret.to_string()));
+    let api = PlayitApi::create(api_url(), Some(secret.to_string()));
     let data = run_data(&api).await?;
     let tunnels = udp_tunnels_in(&data);
     if let Some(id) = tunnel_id
@@ -598,7 +686,7 @@ pub async fn keep_udp_tunnel(secret: &str, tunnel_id: Option<&str>, name: &str, 
         None => create(secret, &data, Carries::Udp, &named, local_port).await?,
     };
     match settle(&api, &data, &id, local_port, udp_tunnels_in).await {
-        Err(PlayitError::Full { .. }) => {
+        Err(PlayitError::Full(_)) => {
             let _ = drop_tunnel(secret, &id).await;
             Err(PlayitError::Tunnel("your playit account has no room for another UDP tunnel: delete one you don't need on playit.gg, under Tunnels".into()))
         }
@@ -622,7 +710,7 @@ pub struct PhoneTunnel {
 /// `local_port`, where Geyser listens: the one made before, or a new one. The token and the name
 /// come from playit's list of tunnels, a moment after the tunnel is there.
 pub async fn keep_phone_tunnel(secret: &str, tunnel_id: Option<&str>, name: &str, local_port: u16) -> Result<PhoneTunnel, PlayitError> {
-    let api = PlayitApi::create(API.into(), Some(secret.to_string()));
+    let api = PlayitApi::create(api_url(), Some(secret.to_string()));
     let data = run_data(&api).await?;
     let tunnels = phone_tunnels_in(&data);
     let mine = tunnels.iter().find(|tunnel| tunnel_id == Some(tunnel.id.as_str())).or_else(|| tunnels.iter().find(|tunnel| tunnel.local_port == local_port && tunnel.here));
@@ -639,11 +727,11 @@ pub async fn keep_phone_tunnel(secret: &str, tunnel_id: Option<&str>, name: &str
             let no_room = || PlayitError::Tunnel("your playit account has no room for a tunnel for phones: delete one you don't need on playit.gg, under Tunnels".into());
             let id = match waiting_for(&data, tunnel_id, &named, &Taken::default()) {
                 Some(id) => id,
-                None => create(secret, &data, Carries::Phones, &named, local_port).await.map_err(|error| if matches!(error, PlayitError::Full { .. }) { no_room() } else { error })?,
+                None => create(secret, &data, Carries::Phones, &named, local_port).await.map_err(|error| if matches!(error, PlayitError::Full(_)) { no_room() } else { error })?,
             };
             match settle(&api, &data, &id, local_port, phone_tunnels_in).await {
                 Ok(tunnel) => tunnel.id,
-                Err(PlayitError::Full { .. }) => {
+                Err(PlayitError::Full(_)) => {
                     let _ = drop_tunnel(secret, &id).await;
                     return Err(no_room());
                 }
@@ -659,16 +747,16 @@ pub async fn keep_phone_tunnel(secret: &str, tunnel_id: Option<&str>, name: &str
         if Instant::now() >= deadline {
             return Err(PlayitError::Slow);
         }
-        tokio::time::sleep(Duration::from_secs(3)).await;
+        tokio::time::sleep(LOOK_EVERY).await;
     }
 }
 
 /// A phone tunnel's name and token, from playit's list. (Asked for as plain JSON: playit's
 /// published client doesn't know the token yet.)
 async fn phone_details(secret: &str, id: &str) -> Result<Option<(String, String)>, PlayitError> {
-    let client = playit_api_client::http_client::HttpClient::new(API.into(), Some(format!("Agent-Key {}", secret.trim())));
+    let client = playit_api_client::http_client::HttpClient::new(api_url(), Some(format!("Agent-Key {}", secret.trim())));
     let answer: ApiResult<serde_json::Value, ()> =
-        within(client.call(std::panic::Location::caller(), "/v1/tunnels/list", serde_json::json!({}))).await?.map_err(|error| PlayitError::Unreachable(format!("{error:?}")))?;
+        within(client.call(std::panic::Location::caller(), "/v1/tunnels/list", serde_json::json!({}))).await?.map_err(|error| PlayitError::silent(format!("{error:?}")))?;
     match answer {
         ApiResult::Success(list) => Ok(phone_details_in(&list, id)),
         ApiResult::Fail(()) => Err(PlayitError::Changed("playit wouldn't list this computer's tunnels".into())),
@@ -690,12 +778,12 @@ fn phone_details_in(list: &serde_json::Value, id: &str) -> Option<(String, Strin
 /// Deletes one of this computer's tunnels on playit.gg (its server was deleted, or doesn't want
 /// an address any more), so the account has room for another. Gone already counts as done.
 pub async fn drop_tunnel(secret: &str, id: &str) -> Result<(), PlayitError> {
-    let api = PlayitApi::create(API.into(), Some(secret.to_string()));
+    let api = PlayitApi::create(api_url(), Some(secret.to_string()));
     let id = id.parse::<uuid::Uuid>().map_err(|_| PlayitError::Changed(format!("a tunnel id that isn't one: {id}")))?;
     match within(api.tunnels_delete(playit_api_client::api::ReqTunnelsDelete { tunnel_id: id })).await? {
         Ok(()) | Err(ApiError::Fail(playit_api_client::api::DeleteError::TunnelNotFound)) => Ok(()),
         Err(ApiError::ApiError(answer)) => Err(turned_down(&answer)),
-        Err(ApiError::ClientError(error)) => Err(PlayitError::Unreachable(format!("{error:?}"))),
+        Err(ApiError::ClientError(error)) => Err(PlayitError::silent(format!("{error:?}"))),
     }
 }
 
@@ -756,7 +844,7 @@ impl Agent {
     /// Starts the agent with this computer's secret. Fails only when playit.gg turns the secret
     /// down or can't be reached at all; a connection that drops later is made again.
     pub async fn start(secret: &str, notes: Notes) -> Result<Self, PlayitError> {
-        let api = PlayitApi::create(API.into(), Some(secret.to_string()));
+        let api = PlayitApi::create(api_url(), Some(secret.to_string()));
         let lookup = Arc::new(OriginLookup::default());
         let data = run_data(&api).await?;
         lookup.update_from_run_data(&data).await;
@@ -798,7 +886,7 @@ async fn keep_running(secret: String, lookup: Arc<OriginLookup>, cancel: tokio_u
     use std::sync::atomic::Ordering;
     let mut wait = FIRST_RETRY;
     loop {
-        let settings = PlayitAgentSettings { api_url: API.to_string(), secret_key: secret.clone(), tcp_settings: TcpSettings::default(), udp_settings: UdpSettings::default() };
+        let settings = PlayitAgentSettings { api_url: api_url(), secret_key: secret.clone(), tcp_settings: TcpSettings::default(), udp_settings: UdpSettings::default() };
         let made = tokio::select! {
             _ = cancel.cancelled() => return,
             made = tokio::time::timeout(Duration::from_secs(30), PlayitAgent::new(settings, lookup.clone())) => made,
@@ -1014,17 +1102,97 @@ mod tests {
     }
 
     #[test]
-    fn a_full_account_says_what_makes_room() {
+    fn a_full_account_says_what_takes_the_room() {
         // As playit words it.
         assert!(no_room("account over port limit"));
         assert!(!no_room("waiting for allocation"));
-        let elsewhere = PlayitError::Full { allowed: Some(4), here: 0 }.to_string();
-        assert!(elsewhere.starts_with("Your playit account has room for 4 addresses, and they're all in use by tunnels made outside this Wisp"), "{elsewhere}");
-        assert!(!elsewhere.contains("Stop one"));
-        let here = PlayitError::Full { allowed: Some(4), here: 2 }.to_string();
-        assert!(here.contains("all in use, 2 of them by servers here. Stop one of those"), "{here}");
-        let unsaid = PlayitError::Full { allowed: None, here: 0 }.to_string();
-        assert!(unsaid.starts_with("Your playit account has no room for another address. They're used by tunnels"), "{unsaid}");
+        let full = |used, names: &[&str]| PlayitError::Full(Some(Box::new(Taking { allowed: 4, used, names: names.iter().map(|name| name.to_string()).collect() }))).to_string();
+        assert_eq!(full(4, &["Wisp Home", "Old", "Test"]), "All 4 addresses on your playit account are in use: Wisp Home, Old and Test. Remove one you don't need, and this server gets its address by itself.");
+        // Never "all in use" when they aren't.
+        assert_eq!(full(1, &["Wisp Home"]), "playit hasn't noticed there's room again (1 of 4 addresses are used). Wisp keeps asking for this server's.");
+        assert!(PlayitError::Full(None).to_string().starts_with("Your playit account has no room"));
+    }
+
+    use stand_in::{Stand, stands};
+
+    const ELSEWHERE: &str = "00000000-0000-4000-9000-000000000001";
+
+    /// An account of its own for a test, and its key.
+    fn account_with(key: &str, stand: Stand) -> &str {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        stands().insert(key.into(), stand);
+        key
+    }
+
+    fn wait() -> Taken {
+        Taken { waits: true, ..Taken::default() }
+    }
+
+    #[tokio::test]
+    async fn room_made_on_playit_is_used_at_once() {
+        let full = Stand::default().with("A", 1, ELSEWHERE).with("B", 2, ELSEWHERE).with("C", 3, ELSEWHERE).with("D", 4, ELSEWHERE);
+        let key = account_with("room", full);
+        // Full: it says by what, and leaves one tunnel waiting however often it's asked.
+        for _ in 0..3 {
+            let failed = keep_tunnel(key, None, None, "Afterworld", 25570, &wait()).await.unwrap_err();
+            assert!(matches!(&failed.why, PlayitError::Full(Some(taking)) if taking.used == 4 && taking.names == ["A", "B", "C", "D"]), "{:?}", failed.why);
+            assert_eq!(stands()[key].tunnels.len(), 5);
+        }
+        // The player deletes two there. playit leaves the waiting one waiting, so Wisp asks for
+        // another in its place, and doesn't leave the old one behind.
+        stands().get_mut(key).unwrap().tunnels.retain(|tunnel| tunnel.name != "A" && tunnel.name != "B");
+        let kept = keep_tunnel(key, None, None, "Afterworld", 25570, &wait()).await.unwrap();
+        assert_eq!((kept.tunnel.local_port, kept.made), (25570, true));
+        assert_eq!(stands()[key].tunnels.iter().filter(|tunnel| tunnel.name == "Wisp Afterworld").count(), 1);
+        // Asked again, it's simply kept.
+        let again = keep_tunnel(key, Some(&kept.tunnel.id), Some(&kept.tunnel.address), "Afterworld", 25570, &wait()).await.unwrap();
+        assert_eq!(again.tunnel, kept.tunnel);
+        assert!(!again.made);
+    }
+
+    #[tokio::test]
+    async fn a_new_link_keeps_the_old_address_when_playit_lets_it() {
+        let key = account_with("relinked", Stand::default().with("Wisp Home", 25565, ELSEWHERE));
+        let (id, address) = { let stands = stands(); let one = &stands[key].tunnels[0]; (one.id.clone(), one.address.clone().unwrap()) };
+        let kept = keep_tunnel(key, Some(&id), Some(&address), "Home", 25565, &wait()).await.unwrap();
+        assert_eq!((kept.tunnel.address, kept.made), (address.clone(), false));
+
+        // When playit won't, the server gets another, and Wisp knows the old one is dead.
+        let mut stand = Stand::default().with("Wisp Home", 25565, ELSEWHERE);
+        (stand.keeps_others, stand.allowed) = (true, 1);
+        let key = account_with("relinked-strict", stand);
+        let failed = keep_tunnel(key, Some(&id), Some(&address), "Home", 25565, &wait()).await.unwrap_err();
+        assert!(failed.old_gone && matches!(failed.why, PlayitError::Full(_)), "{failed:?}");
+        stands().get_mut(key).unwrap().allowed = 2;
+        let kept = keep_tunnel(key, Some(&id), Some(&address), "Home", 25565, &wait()).await.unwrap();
+        assert!(kept.made && kept.tunnel.address != address);
+    }
+
+    #[tokio::test]
+    async fn an_address_is_never_given_up_because_playit_is_down() {
+        let key = account_with("down", Stand { down: true, ..Stand::default().with("Wisp Home", 25565, ELSEWHERE) });
+        let failed = keep_tunnel(key, Some("00000000-0000-4000-8000-000000000001"), Some("edu-1.tun.ply.gg"), "Home", 25565, &wait()).await.unwrap_err();
+        assert!(!failed.old_gone && matches!(failed.why, PlayitError::Unreachable(_)), "{failed:?}");
+        assert_eq!(stands()[key].tunnels.len(), 1);
+        let key = account_with("forgotten", Stand { forgotten: true, ..Stand::default() });
+        assert!(matches!(keep_tunnel(key, None, None, "Home", 25565, &wait()).await.unwrap_err().why, PlayitError::NotLinked));
+        let key = account_with("too-old", Stand { too_old: true, ..Stand::default() });
+        assert!(matches!(keep_tunnel(key, None, None, "Home", 25565, &wait()).await.unwrap_err().why, PlayitError::TooOld));
+    }
+
+    #[tokio::test]
+    async fn the_account_shows_what_takes_its_room() {
+        let key = account_with("list", Stand::default().with("Wisp Home", 25565, "a1b20000-0000-4000-9000-000000000000").with("Old", 25566, ELSEWHERE));
+        let voice = keep_udp_tunnel(key, None, "Home", 24454).await.unwrap();
+        let now = account(key).await.unwrap();
+        assert_eq!((now.allowed, now.used, now.has_room()), (4, 2, true), "voice chat has room of its own");
+        assert_eq!(now.tunnels[1].agent.as_deref(), Some(ELSEWHERE));
+        assert_eq!(now.tunnels[0].address.as_deref(), Some("edu-1.tun.ply.gg"));
+        assert_eq!((now.tunnels[2].kind, now.tunnels[2].id.clone()), (Kind::Voice, voice.id));
+        assert_eq!(now.tunnels[0].made, 1_798_050_344_878);
+        // Named so it can be told from old links on playit.gg.
+        assert_eq!(name_agent(key).await.unwrap(), agent_name("a1b242e7-f879"));
+        assert!(stands()[key].agent_name.starts_with("Wisp ") && stands()[key].agent_name.ends_with(" a1b2"));
     }
 
     #[test]
@@ -1133,11 +1301,11 @@ mod tests {
             { "id": "other", "nethernet_token": "pnx1.1.no", "connect_addresses": [{ "type": "auto", "value": { "address": "other.tun.ply.gg:1" } }] },
             { "id": "mine", "nethernet_token": "pnx1.7.yes", "connect_addresses": [
                 { "type": "addr4", "value": { "address": "203.0.113.5:63168" } },
-                { "type": "auto", "value": { "address": "malls-retriever.tun.ply.gg:63168" } },
+                { "type": "auto", "value": { "address": "paper-lantern.tun.ply.gg:63168" } },
             ] },
             { "id": "waiting", "nethernet_token": null, "connect_addresses": [{ "type": "auto", "value": { "address": "soon.tun.ply.gg" } }] },
         ] });
-        assert_eq!(phone_details_in(&list, "mine"), Some(("malls-retriever.tun.ply.gg".into(), "pnx1.7.yes".into())));
+        assert_eq!(phone_details_in(&list, "mine"), Some(("paper-lantern.tun.ply.gg".into(), "pnx1.7.yes".into())));
         assert_eq!(phone_details_in(&list, "waiting"), None, "no token yet");
         assert_eq!(phone_details_in(&list, "gone"), None);
     }

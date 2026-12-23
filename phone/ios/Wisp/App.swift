@@ -18,7 +18,10 @@ struct WispApp: App {
         .onChange(of: phase) { was, now in
             // Links are dropped when the app leaves the screen, and found again when it's back.
             if now == .active, was != .active { Task { await wisp.wake() } }
-            if now == .background { Task { await wisp.rest() } }
+            if now == .background {
+                wisp.left()
+                Task { await wisp.rest() }
+            }
         }
         .backgroundTask(.appRefresh(Wisp.look)) {
             await Wisp.shared.quietly()

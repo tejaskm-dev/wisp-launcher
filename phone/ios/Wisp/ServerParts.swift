@@ -451,15 +451,17 @@ struct Connections: View {
                 if let code = server.code.some { Copy(label: "Wisp code", value: code) }
                 if let lan = server.lanAddress.some { Copy(label: "On your Wi-Fi", value: lan) }
             }
-            if let problem = playit.problem.some { Small("\(problem) Open Wisp on \(place) to link it: playit asks you to sign in there.").foregroundStyle(Color.amber) } else if let problem = server.addressProblem.some { Small(problem) }
+            if let problem = playit.problem.some { Small("\(problem) Open Wisp on \(place) to link it: playit asks you to sign in there.", color: .amber) }
             HStack(spacing: 10) {
                 if server.address.some == nil {
-                    Button(busy == "address" ? "Getting it" : "Get an address") { run("address") { await wisp.act(id, "set_up_server_address", done: "It has an address now") } }.buttonStyle(.shrine(.paper, wide: true))
+                    // While Wisp tries by itself, the countdown has the button.
+                    if server.addressProblem.some == nil { Button(busy == "address" ? "Getting it" : "Get an address") { run("address") { await wisp.act(id, "set_up_server_address", done: "It has an address now") } }.buttonStyle(.shrine(.paper, wide: true)) }
                 } else {
                     Button(busy == "check" ? "Checking" : "Check it") { run("check") { await wisp.attempt { check = try await wisp.ask(id, "check_server_address") } } }.buttonStyle(.shrine(.wood, wide: true))
                 }
             }
             .disabled(!busy.isEmpty).padding(.top, 12)
+            if playit.builtIn.on, playit.linked.on, playit.problem.some == nil { Playit(id: id, playit: playit) }
             if check.exists { Small(check.reachable.on ? "It answers from the internet, as a game would see it." : check.hint.text) }
 
             Heading("Phones and consoles")

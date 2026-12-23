@@ -62,7 +62,7 @@ fun Home() {
 @Composable
 private fun Lately() {
     val chats = Talk.list(Wisp.friends).filter { it.unread > 0 }
-    val news = Wisp.news.filter { !it["read"].on && it["category"].text != "messages" }.take(4)
+    val news = Wisp.lately.take(4)
     if (chats.isEmpty() && news.isEmpty()) return
     Heading("Since you left")
     Frame {
@@ -210,9 +210,9 @@ fun Waiters() {
                 }
             }
         }
-        friends["serverInvites"].all.forEach { invite ->
+        Wisp.serverInvites.forEach { invite ->
             val from = invite["from"].text
-            key("server ${invite["at"]}") { WaitCard(name(from), known(from)["profile"]["face"].some, "${name(from)} invites you to ${invite["server"]["name"].text}", "Join it from Wisp on your computer.") }
+            key("server ${invite["at"]}") { WaitCard(name(from), known(from)["profile"]["face"].some, "${name(from)} invites you to ${invite["server"]["name"].text}", "Join it from Wisp on your computer.", no = "Got it") { Wisp.putAway(invite) } }
         }
         friends["invites"].all.forEach { invite ->
             val from = invite["from"].text
@@ -238,9 +238,9 @@ private fun WaitCard(name: String, face: String?, title: String, sub: String, ye
                 if (sub.isNotEmpty()) Text(sub, style = fig(14.5, color = Ink.soft))
             }
         }
-        if (yes != null && no != null) Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Press(yes, modifier = Modifier.weight(1f), small = true, enabled = !busy) { reply(true) }
-            Press(no, Kind.Wood, Modifier.weight(1f), small = true, enabled = !busy) { reply(false) }
+        if (yes != null || no != null) Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (yes != null) Press(yes, modifier = Modifier.weight(1f), small = true, enabled = !busy) { reply(true) }
+            if (no != null) Press(no, Kind.Wood, Modifier.weight(1f), small = true, enabled = !busy) { reply(false) }
         }
     }
 }

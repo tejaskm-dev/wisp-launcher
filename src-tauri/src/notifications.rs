@@ -110,6 +110,16 @@ pub fn read_for(app: &AppHandle, target: &Target) {
     }
 }
 
+/// Marks read what a linked phone showed, up to a moment.
+pub fn seen_on_phone(app: &AppHandle, until: i64) {
+    let Some(state) = app.try_state::<Notifications>() else {
+        return;
+    };
+    if state.change(|log| log.mark_seen(until)) > 0 {
+        emit(app, None, Alert::Quiet);
+    }
+}
+
 /// Takes away notifications whose buttons are all done with (a request answered elsewhere).
 pub fn settle(app: &AppHandle, done: impl Fn(&wisp_core::notifications::Action) -> bool) {
     let Some(state) = app.try_state::<Notifications>() else {

@@ -492,9 +492,11 @@ fun Connections(id: ServerID) {
             server["lanAddress"].some?.let { Copy("On your Wi-Fi", it) }
         }
         val trouble = playit["problem"].some
-        if (trouble != null) Small("$trouble Open Wisp on ${Wisp.computer(id.computer)?.name ?: "your computer"} to link it: playit asks you to sign in there.", color = Ink.amber) else server["addressProblem"].some?.let { Small(it) }
-        if (server["address"].some == null) Press(if (busy == "address") "Getting it" else "Get an address", modifier = Modifier.padding(top = 12.dp).fillMaxWidth(), enabled = busy.isEmpty()) { run("address") { Wisp.act(id, "set_up_server_address", done = "It has an address now") } }
-        else Press(if (busy == "check") "Checking" else "Check it", Kind.Wood, Modifier.padding(top = 12.dp).fillMaxWidth(), enabled = busy.isEmpty()) { run("check") { Wisp.attempt { check = Wisp.ask(id, "check_server_address") } } }
+        if (trouble != null) Small("$trouble Open Wisp on ${Wisp.computer(id.computer)?.name ?: "your computer"} to link it: playit asks you to sign in there.", color = Ink.amber)
+        // While Wisp tries by itself, the countdown has the button.
+        if (server["address"].some == null && server["addressProblem"].some == null) Press(if (busy == "address") "Getting it" else "Get an address", modifier = Modifier.padding(top = 12.dp).fillMaxWidth(), enabled = busy.isEmpty()) { run("address") { Wisp.act(id, "set_up_server_address", done = "It has an address now") } }
+        else if (server["address"].some != null) Press(if (busy == "check") "Checking" else "Check it", Kind.Wood, Modifier.padding(top = 12.dp).fillMaxWidth(), enabled = busy.isEmpty()) { run("check") { Wisp.attempt { check = Wisp.ask(id, "check_server_address") } } }
+        if (playit["builtIn"].on && playit["linked"].on && trouble == null) Playit(id)
         if (check.exists) Small(if (check["reachable"].on) "It answers from the internet, as a game would see it." else check["hint"].text)
 
         Heading("Phones and consoles")

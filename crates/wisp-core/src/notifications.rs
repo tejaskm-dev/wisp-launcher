@@ -271,6 +271,17 @@ impl NotificationLog {
         changed
     }
 
+    /// Marks read what a phone showed: everything up to a moment but messages, which are read in
+    /// their chats.
+    pub fn mark_seen(&mut self, until: i64) -> usize {
+        let mut changed = 0;
+        for item in self.items.iter_mut().filter(|item| !item.read && item.at <= until && item.category != Category::Messages) {
+            item.read = true;
+            changed += 1;
+        }
+        changed
+    }
+
     /// Marks read whatever leads to `target` (opening a conversation reads its messages).
     pub fn mark_read_for(&mut self, target: &Target) -> usize {
         let mut changed = 0;
@@ -349,6 +360,17 @@ mod tests {
         log.push(message("c", 3));
         assert_eq!(log.items.iter().map(|item| item.id.as_str()).collect::<Vec<_>>(), ["c", "a"]);
         assert_eq!(log.unread(), 1);
+    }
+
+    #[test]
+    fn what_a_phone_showed_is_read_but_messages_and_newer_ones_arent() {
+        let mut log = NotificationLog::default();
+        log.push(Notification::new("old", Category::Servers, "Server up", 1));
+        log.push(message("chat", 2));
+        log.push(Notification::new("shown", Category::System, "Linked", 3));
+        log.push(Notification::new("later", Category::Servers, "Server down", 4));
+        assert_eq!((log.mark_seen(3), log.mark_seen(3)), (2, 0));
+        assert_eq!(log.items.iter().filter(|item| !item.read).map(|item| item.id.as_str()).collect::<Vec<_>>(), ["later", "chat"]);
     }
 
     #[test]

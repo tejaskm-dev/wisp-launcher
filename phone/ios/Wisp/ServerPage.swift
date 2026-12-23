@@ -33,7 +33,7 @@ struct ServerPage: View {
                         Button("Invite") { inviting = true }.buttonStyle(.wood)
                     }
                     .padding(.top, 18)
-                    if let failure = server.failure.some, !doing.awake { Small(failure).foregroundStyle(Color.emberSoft) }
+                    if let failure = server.failure.some, !doing.awake { Small(failure, color: .emberSoft) }
                     if doing.on, here { on(server, doing) }
                     Heading("Everything on it")
                     doors(server, doing)

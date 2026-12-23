@@ -1,6 +1,6 @@
 import { AlertTriangle, AudioLines, Ban, Crown, Globe2, LoaderCircle, MoreHorizontal, PackageMinus, Send, Settings2, Undo2, UserMinus, UserPlus, Users } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { dismissVoiceChat, getPlayit, getReceivedReports, getServerProperties, getSocial, inviteToServer, linkPlayit, onConnectionEntry, onPlayit, openExternal, putBackServerMod, sendServerCommand, setServerPlayer, setServerProperties, setUpServerAddress, setUpVoiceChat } from "../../data/api";
+import { dismissVoiceChat, getPlayit, getReceivedReports, getServerProperties, getSocial, inviteToServer, linkPlayit, onConnectionEntry, onPlayit, putBackServerMod, sendServerCommand, setServerPlayer, setServerProperties, setUpServerAddress, setUpVoiceChat } from "../../data/api";
 import type { HostedView, PlayitView, ReceivedReport, SocialView } from "../../data/types";
 import { cn } from "../../lib/cn";
 import { timeAgo } from "../../lib/format";
@@ -12,7 +12,8 @@ import { Panel } from "../ui/Page";
 import { Skeleton } from "../ui/Skeleton";
 import { Toggle } from "../ui/Toggle";
 import { CopyLine } from "./AddressPanel";
-import { missingAddress, PLAYIT_TUNNELS, playitWorks } from "./describe";
+import { missingAddress, playitWorks } from "./describe";
+import { RetryLine } from "./PlayitControls";
 import { PhonesSwitch, PhonesTile } from "./Phones";
 
 const message = (failure: unknown) => (failure instanceof Error ? failure.message : String(failure));
@@ -65,7 +66,7 @@ function useMakeAddress(server: HostedView, onChange: (server: HostedView) => vo
 const MISSING: Record<ReturnType<typeof missingAddress>, { says: string; stopped?: string; action: string }> = {
   asking: { says: "Getting the address…", action: "Details" },
   full: { says: "Your playit account is full", action: "Make room" },
-  stuck: { says: "playit didn't make it yet", action: "Try again" },
+  stuck: { says: "playit didn't make it yet", action: "Try now" },
   missing: { says: "No address yet", stopped: "Gets its address when it starts", action: "Create it" },
   given: { says: "Gets one again when it starts", action: "Details" },
   setup: { says: "Not public yet", action: "Make it public" },
@@ -113,7 +114,7 @@ export function JoinStrip({ server, onChange, onOpen }: { server: HostedView; on
       ) : (
         <button
           type="button"
-          onClick={() => (without === "full" ? void openExternal(PLAYIT_TUNNELS) : makes ? void make() : onOpen("connections"))}
+          onClick={() => (makes ? void make() : onOpen("connections"))}
           className="ui-well group flex items-center gap-3 rounded-xl bg-ink-900/60 py-2 pl-3.5 pr-3 text-left transition-colors hover:bg-ink-900/80"
         >
           <div className="min-w-0 flex-1">
@@ -369,20 +370,15 @@ function NeedsALook({ server, onChange, onOpen }: { server: HostedView; onChange
             <li className="flex flex-col gap-2.5 py-2.5">
               <p className="text-sm leading-relaxed">
                 {server.accountFull ? server.addressProblem : `playit hasn't given this server its public address: ${server.addressProblem}`}
-                {server.state === "running" && !server.accountFull && " Wisp keeps trying while the server runs."}
               </p>
+              <RetryLine at={server.addressRetryAt} asking={making || server.addressAsking} onNow={() => void make()} />
               <div className="flex flex-wrap gap-2">
-                {server.accountFull && (
-                  <Button className="h-8 px-3.5 text-xs" onClick={() => void openExternal(PLAYIT_TUNNELS)}>
-                    Open playit.gg
-                  </Button>
-                )}
-                <Button variant={server.accountFull ? "secondary" : "primary"} className="h-8 px-3.5 text-xs" disabled={making} onClick={() => void make()}>
-                  {making ? "Trying…" : "Try again now"}
+                <Button variant={server.accountFull ? "primary" : "secondary"} className="h-8 px-3.5 text-xs" onClick={() => onOpen("connections")}>
+                  {server.accountFull ? "Make room" : "Details"}
                 </Button>
-                {!server.accountFull && (
-                  <Button variant="secondary" className="h-8 px-3.5 text-xs" onClick={() => onOpen("connections")}>
-                    Details
+                {server.addressRetryAt === null && !making && !server.addressAsking && (
+                  <Button variant="secondary" className="h-8 px-3.5 text-xs" onClick={() => void make()}>
+                    Try now
                   </Button>
                 )}
               </div>

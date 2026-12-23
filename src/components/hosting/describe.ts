@@ -80,8 +80,16 @@ export function playitWorks(playit: Pick<PlayitView, "builtIn" | "linked" | "pro
   return playit?.builtIn === true && playit.linked && !playit.problem;
 }
 
-/** Where a playit account's tunnels are deleted, to make room for another. */
-export const PLAYIT_TUNNELS = "https://playit.gg/account/tunnels";
+/** Where a playit account's computers are, to remove an old one. */
+export const PLAYIT_AGENTS = "https://playit.gg/account/agents";
+
+/** When Wisp tries again, in words that count down. */
+export function retryIn(at: number, now: number): string {
+  const seconds = Math.ceil((at - now) / 1000);
+  if (seconds <= 0) return "Trying again now…";
+  if (seconds < 90) return `Trying again in ${seconds} second${seconds === 1 ? "" : "s"}`;
+  return `Trying again in ${Math.round(seconds / 60)} minutes`;
+}
 
 /**
  * Where a server without a public address stands, and what a click does about it: "asking"

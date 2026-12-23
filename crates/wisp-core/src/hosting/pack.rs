@@ -325,6 +325,7 @@ mod tests {
             tunnel: None,
             playit_off: false,
             address_went_to: None,
+            lost_address: None,
             roles: Default::default(),
             voice: None,
             phones: None,

@@ -110,6 +110,7 @@ import type {
   AddressJoin,
   CodeLookup,
   PlayitEvent,
+  PlayitAccount,
   PlayitView,
   ServerContentUpdate,
   ServerContentView,
@@ -582,7 +583,16 @@ export const checkServerAddress = (id: string) => call<AddressCheck>("check_serv
 // ── playit.gg (src-tauri/src/playit.rs) ──
 
 export const getPlayit = () => call<PlayitView>("get_playit", undefined, (p) => p.playit());
-/** Opens playit's page to link this computer; resolves with the page's address. */
+/** Everything on the linked playit account. */
+export const getPlayitAccount = () => call<PlayitAccount>("get_playit_account", undefined, (p) => p.playitAccount());
+/** Removes an address from the account, to make room. */
+export const removePlayitTunnel = (id: string) => call<void>("remove_playit_tunnel", { id }, (p) => p.removePlayitTunnel(id));
+export const reconnectPlayit = () => call<void>("reconnect_playit", undefined, () => new Promise((resolve) => window.setTimeout(resolve, 900)));
+/** A new playit address in place of the one the server has. */
+export const renewServerAddress = (id: string) => call<HostedView>("renew_server_address", { id }, (p) => p.setUpServerAddress(id));
+/** No public address, until it's asked for again. */
+export const leaveServerPrivate = (id: string) => call<HostedView>("leave_server_private", { id }, (p) => p.leaveServerPrivate(id));
+/** Opens playit's page to link this computer; resolves with the page's address (none when it's linked and works). */
 export const linkPlayit = () => call<string>("link_playit", undefined, (p) => p.linkPlayit());
 export const unlinkPlayit = () => call<void>("unlink_playit", undefined, () => Promise.resolve());
 export function onPlayit(handler: (event: PlayitEvent) => void): () => void {

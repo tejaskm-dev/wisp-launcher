@@ -33,7 +33,7 @@ struct Home: View {
 
     @ViewBuilder private var lately: some View {
         let chats = Talk.list(wisp.friends).filter { $0.unread > 0 }
-        let news = wisp.news.filter { !$0.read.on && $0.category.text != "messages" }.prefix(4)
+        let news = wisp.lately.prefix(4)
         if !chats.isEmpty || !news.isEmpty {
             Heading("Since you left")
             Frame {
@@ -227,8 +227,8 @@ struct Waiters: View {
                     try await act(yes ? "accept_friend" : "decline_friend", ["code": ask.code])
                 }
             }
-            ForEach(friends.serverInvites.all, id: \.["at"]) { invite in
-                Card(who: friend(invite.from.text), title: "\(friend(invite.from.text).name.text) invites you to \(invite.server.name.text)", sub: "Join it from Wisp on your computer.", yes: nil, no: nil) { _ in }
+            ForEach(wisp.serverInvites, id: \.["at"]) { invite in
+                Card(who: friend(invite.from.text), title: "\(friend(invite.from.text).name.text) invites you to \(invite.server.name.text)", sub: "Join it from Wisp on your computer.", yes: nil, no: "Got it") { _ in wisp.putAway(invite) }
             }
             ForEach(friends.invites.all, id: \.["at"]) { invite in
                 Card(who: friend(invite.from.text), title: "\(friend(invite.from.text).name.text) invites you to \(invite.party.name.some ?? "a group")", sub: invite.party.members.all.count == 1 ? "It's the two of you so far" : "\(invite.party.members.all.count) people are in it", yes: "Join", no: "Not now") { yes in
@@ -236,8 +236,9 @@ struct Waiters: View {
                 }
             }
         }
-        .padding(.top, friends.incoming.all.isEmpty && friends.invites.all.isEmpty && friends.serverInvites.all.isEmpty ? 0 : 20)
+        .padding(.top, friends.incoming.all.isEmpty && friends.invites.all.isEmpty && wisp.serverInvites.isEmpty ? 0 : 20)
         .animation(.spring(duration: 0.4), value: friends)
+        .animation(.spring(duration: 0.4), value: wisp.invitesAway)
     }
 
     private func friend(_ code: String) -> JSON {
@@ -268,10 +269,10 @@ struct Waiters: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                if let yes, let no {
+                if yes != nil || no != nil {
                     HStack(spacing: 10) {
-                        Button(yes) { reply(true) }.buttonStyle(.shrine(.paper, small: true, wide: true))
-                        Button(no) { reply(false) }.buttonStyle(.shrine(.wood, small: true, wide: true))
+                        if let yes { Button(yes) { reply(true) }.buttonStyle(.shrine(.paper, small: true, wide: true)) }
+                        if let no { Button(no) { reply(false) }.buttonStyle(.shrine(.wood, small: true, wide: true)) }
                     }
                     .disabled(busy)
                 }

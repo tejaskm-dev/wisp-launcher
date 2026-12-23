@@ -890,6 +890,8 @@ export interface HostedServer {
   playitOff?: boolean;
   /** The playit account was full, so this stopped server gave its address to the one named. */
   addressWentTo?: string;
+  /** The playit address it had, which reaches nothing any more, until it has another. */
+  lostAddress?: string;
   /** A plugin server (Paper and its kin) instead of the loader's own. */
   software?: ServerSoftware;
   startWithWisp?: boolean;
@@ -996,6 +998,8 @@ export interface HostedView extends HostedServer {
   addressProblem: string | null;
   /** That's because the playit account has no room for another: you make some on playit.gg. */
   accountFull: boolean;
+  /** When Wisp asks playit for the address again by itself. */
+  addressRetryAt: number | null;
   /** Simple Voice Chat is in its mods or plugins. */
   voiceChat: boolean;
   /** Phones and tablets, once they're turned on. */
@@ -1102,8 +1106,34 @@ export interface PlayitView {
   unverified: boolean;
   /** playit switched this computer off: the account has more computers than its plan allows. */
   overLimit: boolean;
+  /** What this computer is called on playit.gg, so it isn't the one removed there. */
+  name: string | null;
+  /** When Wisp connects to playit.gg again by itself, while it can't. */
+  retryAt: number | null;
   /** playit's licence, shown in About by builds that carry its agent. */
   notice: string | null;
+}
+
+/** What the playit account holds, all its computers together. */
+export interface PlayitAccount {
+  /** What this computer is called there. */
+  name: string | null;
+  allowed: number;
+  used: number;
+  tunnels: PlayitTunnel[];
+}
+
+export interface PlayitTunnel {
+  id: string;
+  name: string;
+  address: string | null;
+  kind: "minecraft" | "phones" | "voice" | "other";
+  /** This computer carries it. */
+  here: boolean;
+  /** The computer that carries it, as playit.gg calls it. */
+  computer: string | null;
+  /** The server here it belongs to. */
+  server: string | null;
 }
 
 export type PlayitEvent =

@@ -48,6 +48,7 @@ use crate::playit::AddressProblem;
 use crate::{Launches, Network, OFFLINE_ACCOUNTS, Paths, SettingsState, now_ms, social};
 use wisp_core::netlog::Level;
 
+pub mod address;
 pub mod chat;
 pub mod moderation;
 pub mod phones;
@@ -154,6 +155,10 @@ pub struct Hosting {
     address_asks: SyncMutex<HashMap<String, usize>>,
     /// Which run of tries for a server's address is the current one: a newer one takes over.
     address_tries: SyncMutex<HashMap<String, u64>>,
+    /// When a server's address is asked for again, while it hasn't come.
+    address_next: SyncMutex<HashMap<String, i64>>,
+    /// Told when something changed that may have fixed the addresses that haven't come.
+    address_wake: tokio::sync::Notify,
     /// Servers whose look changed while they ran: when that run started, and the message its next
     /// one starts with.
     look_changed: SyncMutex<HashMap<String, (i64, String)>>,
@@ -268,6 +273,8 @@ pub struct HostedView {
     address_problem: Option<String>,
     /// That's because the playit account has no room for another address.
     account_full: bool,
+    /// When Wisp asks for it again by itself.
+    address_retry_at: Option<i64>,
     /// Simple Voice Chat is in its mods or plugins.
     voice_chat: bool,
     /// Phones, once they're turned on.
@@ -309,6 +316,7 @@ fn view(app: &AppHandle, server: HostedServer) -> HostedView {
     // Read before the view is put together: a lock taken inside it is held until it's done.
     let address_asking = lock(&hosting.address_asks).contains_key(&server.id);
     let address_problem = lock(&hosting.address_problems).get(&server.id).cloned();
+    let address_retry_at = lock(&hosting.address_next).get(&server.id).copied();
     let phone_problem = lock(&hosting.phone_problems).get(&server.id).cloned();
     let live = lock(&hosting.live);
     let current = live.get(&server.id);
@@ -348,6 +356,7 @@ fn view(app: &AppHandle, server: HostedServer) -> HostedView {
         address_asking,
         account_full: address_problem.as_ref().is_some_and(|problem| problem.full),
         address_problem: address_problem.map(|problem| problem.message),
+        address_retry_at,
         voice_chat: core_hosting::voice::has_voice_chat(&server, &dir),
         phone_play: phones::seen(app, &server, current, phone_problem),
         phones_cannot: core_hosting::phones::cannot(&server),
@@ -1033,6 +1042,7 @@ pub async fn update_hosted_server(id: String, changes: ServerChanges, app: AppHa
                     dropped = server.tunnel.take();
                     server.playit_off = true;
                     server.address_went_to = None;
+                    server.lost_address = None;
                 }
                 server.address = address;
             }
@@ -1557,8 +1567,9 @@ async fn watch(app: AppHandle, id: String, running: Arc<ServerProcess>) {
             netlog(&app, Some(&id), Level::Info, "server", &format!("Up after {waited} s: players can join."));
             chat::up(&app, &id);
             let check = tauri::async_runtime::spawn(check_address_once_up(app.clone(), id.clone()));
+            let watch = tauri::async_runtime::spawn(address::watch(app.clone(), id.clone()));
             if let Some(live) = lock(&app.state::<Hosting>().live).get_mut(&id) {
-                live.tasks.push(check);
+                live.tasks.extend([check, watch]);
             }
         }
         if running.state() == RunState::Running
@@ -1694,11 +1705,11 @@ pub async fn set_up_server_address(id: String, app: AppHandle) -> Result<HostedV
         }
     }
     let kept = keep_address_from(&app, &id, Room::Wait).await;
-    if kept.as_ref().is_err_and(|problem| problem.full) {
-        // The player is off to make room on playit.gg: it's picked up as soon as there is some,
-        // whether or not the server runs.
-        let (app, id) = (app.clone(), id.clone());
-        tauri::async_runtime::spawn(async move { keep_address_trying(&app, &id, Instant::now() + ROOM_MADE_WITHIN).await });
+    if let Err(problem) = &kept {
+        // Asked for by hand, so Wisp stays on it for a while, whether or not the server runs:
+        // the player may be making room, or playit may be back in a moment.
+        let (app, id, problem) = (app.clone(), id.clone(), problem.clone());
+        tauri::async_runtime::spawn(async move { keep_address_trying(&app, &id, Instant::now() + ROOM_MADE_WITHIN, Some(problem)).await });
     }
     let server = kept.map_err(|problem| problem.message)?.ok_or("This server uses an address of your own.")?;
     Ok(view(&app, server))
@@ -1774,12 +1785,22 @@ async fn keep_address_from(app: &AppHandle, id: &str, room: Room) -> Result<Opti
     let kept = match crate::playit::keep_tunnel(app, server.tunnel.as_deref(), server.address.as_deref(), &server.name, port, taken).await {
         Ok(kept) => kept,
         Err(error) => {
-            address_trouble(app, id, Some(&error));
+            // An address that reaches nothing any more isn't one to give anybody.
+            if error.old_gone && server.address.is_some() {
+                let _ = store.update(id, |server| {
+                    server.lost_address = server.address.take();
+                    server.tunnel = None;
+                });
+            }
+            // A stopped server goes without for now, which isn't a problem to show anyone.
+            if room == Room::Wait || !error.full {
+                address_trouble(app, id, Some(&error));
+            }
             return Err(error);
         }
     };
     address_trouble(app, id, None);
-    let old = server.address.clone();
+    let old = server.address.clone().or_else(|| server.lost_address.clone());
     // The account was full: the stopped server that had this tunnel gives its address up.
     if let Some(from) = kept.taken_from.as_deref().and_then(|tunnel| others.iter().find(|other| other.tunnel.as_deref() == Some(tunnel))) {
         let _ = store.update(&from.id, |other| {
@@ -1803,6 +1824,7 @@ async fn keep_address_from(app: &AppHandle, id: &str, room: Room) -> Result<Opti
             server.address = Some(kept.address.clone());
             server.tunnel = Some(kept.id.clone());
             server.address_went_to = None;
+            server.lost_address = None;
         })
         .map_err(|error| error.to_string())?;
     if let Some(from) = kept.moved_from {
@@ -1816,7 +1838,7 @@ async fn keep_address_from(app: &AppHandle, id: &str, room: Room) -> Result<Opti
     }
     match &old {
         Some(old) if !same_address(old, &kept.address) => {
-            let why = if kept.made { "the old one isn't this computer's tunnel any more (playit was linked again, or the tunnel was removed on playit.gg)" } else { "playit changed it" };
+            let why = if kept.made { "Wisp made it a new one" } else { "playit changed it" };
             netlog(app, Some(id), Level::Warn, "playit", &format!("The server's address is now {} ({why}); {old} no longer reaches it. Friends with Wisp and the server code find the new one by themselves.", kept.address));
             notify(
                 app,
@@ -1834,7 +1856,7 @@ async fn keep_address_from(app: &AppHandle, id: &str, room: Room) -> Result<Opti
         // Up already when its address came: nobody has checked that one yet.
         let up = lock(&app.state::<Hosting>().live).get(id).and_then(|live| live.process.clone()).is_some_and(|process| process.state() == RunState::Running);
         if up && old.as_deref().is_none_or(|old| !same_address(old, &kept.address)) {
-            tauri::async_runtime::spawn(check_address_once_up(app.clone(), id.to_string()));
+            check_address_soon(app, id);
         }
     }
     emit(app, id, Change::Changed);
@@ -1888,23 +1910,30 @@ fn address_trouble(app: &AppHandle, id: &str, problem: Option<&AddressProblem>) 
 }
 
 /// How long to wait before asking playit again, after so many tries that didn't work. A full
-/// account is looked at often: the player may be making room right now.
-fn address_retry_in(tries: usize, full: bool) -> Duration {
-    if full && tries < 90 {
-        return Duration::from_secs(10);
-    }
-    Duration::from_secs([15, 30, 60, 120].get(tries.saturating_sub(1)).copied().unwrap_or(300))
+/// account is looked at often: the player may be making room right now. A lost link is the
+/// player's to make again, so it's only looked at now and then (playit.gg may have been wrong).
+fn address_retry_in(tries: usize, problem: &AddressProblem) -> Duration {
+    Duration::from_secs(match tries {
+        _ if problem.unlinked => 300,
+        0..90 if problem.full => 10,
+        0..=1 => 5,
+        2 => 15,
+        3 => 30,
+        4..20 => 60,
+        _ => 300,
+    })
 }
 
 /// Gets a running server its address, trying again for as long as it runs: playit may be down
 /// for a moment, or the player may be making room on their account. A newer run of tries (the
 /// server started again, playit was linked again) takes over from this one.
 async fn keep_address_while_live(app: &AppHandle, id: &str) {
-    keep_address_trying(app, id, Instant::now()).await;
+    keep_address_trying(app, id, Instant::now(), None).await;
 }
 
-/// `keep_address_while_live`, and until `until` when the server isn't running.
-async fn keep_address_trying(app: &AppHandle, id: &str, until: Instant) {
+/// `keep_address_while_live`, and until `until` when the server isn't running. `failed`: it was
+/// just tried, and didn't work.
+async fn keep_address_trying(app: &AppHandle, id: &str, until: Instant, mut failed: Option<AddressProblem>) {
     let run = {
         let hosting = app.state::<Hosting>();
         let mut tries = lock(&hosting.address_tries);
@@ -1914,31 +1943,42 @@ async fn keep_address_trying(app: &AppHandle, id: &str, until: Instant) {
     };
     let current = || lock(&app.state::<Hosting>().address_tries).get(id) == Some(&run);
     let mut tries = 0;
+    let mut told = false;
     while current() && (is_live(app, id) || Instant::now() < until) && crate::playit::keeps_addresses(app) {
+        if let Some(problem) = failed.take() {
+            tries += 1;
+            // Not before the second try: what the first one ran into is often over by then.
+            if tries >= if problem.full || problem.unlinked { 1 } else { 3 } && is_live(app, id) && !std::mem::replace(&mut told, true) {
+                // Not `Failed`: the server itself is fine, and people on this network can join.
+                let name = store(&app.state::<Paths>()).get(id).map_or_else(|| "The server".into(), |server| server.name);
+                notify(
+                    app,
+                    Notification::new(format!("no-address:{id}:{}", now_ms()), Category::Servers, format!("{name} is up, but has no public address yet"), now_ms())
+                        .body(problem.message.clone())
+                        .target(Target::HostedServer { server_id: id.to_string() }),
+                );
+            }
+            address::wait_to_retry(app, id, address_retry_in(tries, &problem), !problem.unlinked).await;
+            if !current() {
+                return;
+            }
+            address::set_next(app, id, None);
+            continue;
+        }
         let agent = if is_live(app, id) { crate::playit::server_starting(app).await } else { Ok(()) };
-        let failed = match agent {
+        failed = match agent {
             Err(problem) => {
-                let problem = AddressProblem::from(format!("playit's agent couldn't start: {problem}"));
+                // The agent couldn't start: asking for the address says why, as plainly.
+                let said = keep_address_from(app, id, Room::Wait).await.err();
+                let problem = said.unwrap_or_else(|| AddressProblem::from(format!("playit's agent couldn't start: {problem}")));
                 address_trouble(app, id, Some(&problem));
                 Some(problem)
             }
             Ok(()) => keep_address_from(app, id, Room::Wait).await.err(),
         };
-        let Some(problem) = failed else {
+        if failed.is_none() {
             return;
-        };
-        tries += 1;
-        if tries == 1 && is_live(app, id) {
-            // Not `Failed`: the server itself is fine, and people on this network can join.
-            let name = store(&app.state::<Paths>()).get(id).map_or_else(|| "The server".into(), |server| server.name);
-            notify(
-                app,
-                Notification::new(format!("no-address:{id}:{}", now_ms()), Category::Servers, format!("{name} is up, but has no public address yet"), now_ms())
-                    .body(problem.message)
-                    .target(Target::HostedServer { server_id: id.to_string() }),
-            );
         }
-        tokio::time::sleep(address_retry_in(tries, problem.full)).await;
     }
 }
 
@@ -1966,8 +2006,11 @@ pub fn playit_linked(app: &AppHandle) {
         }
         // One that never had an address gets it when it starts: the account's room isn't spent
         // on servers nobody plays.
-        for server in stopped.into_iter().filter(|server| server.tunnel.is_some() || server.address.is_some()) {
-            let _ = keep_address_from(&app, &server.id, Room::Yield).await;
+        for server in stopped.into_iter().filter(|server| server.tunnel.is_some() || server.address.is_some() || server.lost_address.is_some()) {
+            // No room for this one, so none for the rest either.
+            if keep_address_from(&app, &server.id, Room::Yield).await.is_err_and(|problem| problem.full) {
+                break;
+            }
         }
     });
 }
@@ -2000,6 +2043,11 @@ pub fn playit_tunnels(app: &AppHandle, known: &[crate::playit::KnownTunnel]) {
             _ => {}
         }
     }
+}
+
+/// `check_address_once_up`, in the background.
+fn check_address_soon(app: &AppHandle, id: &str) {
+    tauri::async_runtime::spawn(check_address_once_up(app.clone(), id.to_string()));
 }
 
 /// Once a server is up, asks its address the way a game would, from the internet, and says
@@ -2035,9 +2083,17 @@ async fn check_address_once_up(app: AppHandle, id: String) {
             tokio::time::sleep(Duration::from_secs(15)).await;
         }
     }
+    // Something Wisp can fix by itself, most times.
+    if address::mend(&app, &id).await || !is_live(&app, &id) {
+        return;
+    }
+    // Another address since, or none by choice: what this one did no longer matters.
+    if store(&app.state::<Paths>()).get(&id).and_then(|server| server.address).is_none_or(|now| !same_address(&now, &address)) {
+        return;
+    }
     let port = store(&app.state::<Paths>()).port_of(&id).unwrap_or(core_hosting::DEFAULT_PORT);
     let hint = if server.tunnel.is_some() {
-        "Wisp keeps playit's tunnel pointed at the server by itself; if playit is connected (Ways in), playit's network may be slow to pick it up. The Connections tab shows what playit said.".to_string()
+        "Wisp checked its tunnel and connected to playit.gg afresh, which didn't help: playit's network may have a problem of its own. \"New address\" on the server's page gives it another.".to_string()
     } else {
         format!("If it's a playit address from playit's own app, check its tunnel points at 127.0.0.1, port {port}.")
     };
@@ -2072,7 +2128,20 @@ pub async fn check_server_address(id: String, app: AppHandle) -> Result<AddressC
     if status.online {
         netlog(&app, Some(&id), Level::Info, "check", &format!("Checked {address}: it answered like a game would see it, in {} ms.", started.elapsed().as_millis()));
     } else {
-        netlog(&app, Some(&id), Level::Problem, "check", &format!("Checked {address}: nothing answered within {} s.", started.elapsed().as_secs()));
+        let after = match started.elapsed().as_secs() {
+            0 => "nothing is there to answer".to_string(),
+            seconds => format!("nothing answered within {seconds} s"),
+        };
+        netlog(&app, Some(&id), Level::Problem, "check", &format!("Checked {address}: {after}."));
+        // Fixed by itself where that's possible; the page follows.
+        static MENDING: AtomicBool = AtomicBool::new(false);
+        if server.tunnel.is_some() && !MENDING.swap(true, Ordering::SeqCst) {
+            let (app, id) = (app.clone(), id.clone());
+            tauri::async_runtime::spawn(async move {
+                address::mend(&app, &id).await;
+                MENDING.store(false, Ordering::SeqCst);
+            });
+        }
     }
     Ok(if status.online {
         AddressCheck { reachable: true, hint: None }
@@ -2084,6 +2153,9 @@ pub async fn check_server_address(id: String, app: AppHandle) -> Result<AddressC
         AddressCheck {
             reachable: false,
             hint: Some(cut_off.unwrap_or_else(|| {
+                if server.tunnel.is_some() && crate::playit::keeps_addresses(&app) {
+                    return format!("Nothing answered at {address}. Wisp is checking its tunnel and connecting to playit.gg afresh; the Connections tab says when it answers again.");
+                }
                 format!(
                     "Nothing answered at {address}. If it's a playit address, check playit is running and its tunnel points at 127.0.0.1, port {}.",
                     store.port_of(&id).unwrap_or(core_hosting::DEFAULT_PORT)

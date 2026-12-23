@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { missingAddress, playitWorks } from "./describe";
+import { missingAddress, playitWorks, retryIn } from "./describe";
 
 describe("playitWorks", () => {
   it("is off for a link playit.gg forgot, which stays saved", () => {
@@ -8,6 +8,16 @@ describe("playitWorks", () => {
     expect(playitWorks({ builtIn: true, linked: false, problem: null })).toBe(false);
     expect(playitWorks({ builtIn: false, linked: true, problem: null })).toBe(false);
     expect(playitWorks(null)).toBe(false);
+  });
+});
+
+describe("retryIn", () => {
+  it("counts down in seconds, then in minutes when it's far", () => {
+    expect(retryIn(10_000, 0)).toBe("Trying again in 10 seconds");
+    expect(retryIn(10_000, 9_400)).toBe("Trying again in 1 second");
+    expect(retryIn(300_000, 0)).toBe("Trying again in 5 minutes");
+    // Never a time that has passed.
+    expect(retryIn(10_000, 12_000)).toBe("Trying again now…");
   });
 });
 

@@ -74,8 +74,8 @@ final class Wisp {
     /// Goes up when something about a server's ways in was written down.
     var connections = 0
 
-    var tab = Tab.home
-    var paths: [Tab: [Route]] = [:]
+    var tab = Tab.home { didSet { if tab != oldValue, paths[oldValue, default: []].isEmpty { saw(oldValue) } } }
+    var paths: [Tab: [Route]] = [:] { didSet { if oldValue[tab, default: []].isEmpty, !path.isEmpty { saw(tab) } } }
     var low = false
     /// Goes up when a tab is pressed while it's open: its list goes back to the top.
     var toTop = 0
@@ -392,12 +392,42 @@ final class Wisp {
         }
     }
 
+    // MARK: What was seen
+
+    /// The newest news that was on screen, and the server invites that were, or were put away. A
+    /// server invite is answered on the computer, so here it only stops asking.
+    private(set) var newsSeen = UserDefaults.standard.integer(forKey: "newsSeen") { didSet { UserDefaults.standard.set(newsSeen, forKey: "newsSeen") } }
+    private(set) var invitesSeen = Set(UserDefaults.standard.stringArray(forKey: "invitesSeen") ?? []) { didSet { UserDefaults.standard.set(Array(invitesSeen), forKey: "invitesSeen") } }
+    private(set) var invitesAway = Set(UserDefaults.standard.stringArray(forKey: "invitesAway") ?? []) { didSet { UserDefaults.standard.set(Array(invitesAway), forKey: "invitesAway") } }
+
+    /// What happened that wasn't on screen yet. Messages show as chats.
+    var lately: [JSON] { news.filter { !$0.read.on && $0.category.text != "messages" && $0.at.int > newsSeen } }
+    var serverInvites: [JSON] { friends.serverInvites.all.filter { !invitesAway.contains(Self.mark($0)) } }
+
+    private static func mark(_ invite: JSON) -> String { "\(invite.from.text) \(invite.server.id.text) \(invite.at.int)" }
+
+    func putAway(_ invite: JSON) { invitesAway.insert(Self.mark(invite)) }
+
+    /// A tab's first page was on screen and isn't anymore, so what it told about is seen: here, and
+    /// on the computers.
+    private func saw(_ page: Tab) {
+        guard page == .home || page == .friends else { return }
+        let invites = serverInvites.map(Self.mark)
+        if !invitesSeen.isSuperset(of: invites) { invitesSeen.formUnion(invites) }
+        guard page == .home, let until = lately.map(\.at.int).max() else { return }
+        newsSeen = until
+        for computer in computers where computer.reachable { Task { _ = try? await ask(computer.id, "companion_seen", ["until": .number(Double(until))]) } }
+    }
+
+    /// The app is leaving the screen.
+    func left() { if path.isEmpty { saw(tab) } }
+
     /// Friends' and servers' messages not read yet, and who waits for an answer.
     var unread: Int {
         let muted = Set(friends.friends.all.filter(\.muted.on).map { "friend:\($0.code.text)" })
         let chats = friends.conversations.all.filter { !muted.contains($0.conversation.text) && !$0.conversation.text.hasPrefix("party:") }.reduce(0) { $0 + $1.unread.int }
         let servers = friends.serverChats.all.filter { !$0.muted.on }.reduce(0) { $0 + $1.unread.int }
-        return chats + servers + friends.partyChat.unread.int + friends.incoming.all.count + friends.invites.all.count + friends.serverInvites.all.count
+        return chats + servers + friends.partyChat.unread.int + friends.incoming.all.count + friends.invites.all.count + serverInvites.count { !invitesSeen.contains(Self.mark($0)) }
     }
 
     // MARK: Getting around

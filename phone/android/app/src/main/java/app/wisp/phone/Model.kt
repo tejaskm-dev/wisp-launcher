@@ -9,9 +9,11 @@ import android.text.format.DateUtils
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.content.edit
 import java.io.File
 import java.util.Calendar
 import java.util.Date
@@ -96,8 +98,22 @@ object Wisp {
     /** Goes up when something about a server's ways in was written down. */
     var connections by mutableIntStateOf(0)
 
-    var tab by mutableStateOf(Tab.Home)
-    var paths by mutableStateOf(mapOf<Tab, List<Route>>())
+    private val tabNow = mutableStateOf(Tab.Home)
+    private val pathsNow = mutableStateOf(mapOf<Tab, List<Route>>())
+    var tab
+        get() = tabNow.value
+        set(value) {
+            val was = tabNow.value
+            tabNow.value = value
+            if (was != value && paths[was].isNullOrEmpty()) saw(was)
+        }
+    var paths
+        get() = pathsNow.value
+        set(value) {
+            val first = path.isEmpty()
+            pathsNow.value = value
+            if (first && path.isNotEmpty()) saw(tab)
+        }
     var low by mutableStateOf(false)
 
     /** Goes up when a tab is pressed while it's open: its list goes back to the top. */
@@ -125,6 +141,7 @@ object Wisp {
     fun start(app: Application) {
         if (ready) return
         context = app
+        seen.read()
         tab = Taste.firstTab
         // What was last known shows at once; what's true now follows.
         runCatching { JSON.parse(saved.readText()).fields.mapValues { it.value.all } }.onSuccess { servers = it }
@@ -142,6 +159,7 @@ object Wisp {
     /** The app left the screen. A server that's waking up is waited for, so its widget can light up. */
     fun left() {
         shown = false
+        if (path.isEmpty()) saw(tab)
         Updates.left()
         tellWidgets()
         scope.launch {
@@ -438,13 +456,58 @@ object Wisp {
         say(if (roles["restart"].on) "Counts once the server restarts" else if (added.isEmpty()) "Done" else "Done, with ${added.joinToString(", ")} added")
     }
 
+    // MARK: What was seen
+
+    /** The newest news that was on screen, and the server invites that were, or were put away. A
+     *  server invite is answered on the computer, so here it only stops asking. */
+    private class Seen {
+        private val store by lazy { context.getSharedPreferences("seen", Context.MODE_PRIVATE) }
+        var news by mutableLongStateOf(0)
+            private set
+        var invites by mutableStateOf(setOf<String>())
+            private set
+        var away by mutableStateOf(setOf<String>())
+            private set
+
+        fun read() {
+            news = store.getLong("news", 0)
+            invites = store.getStringSet("invites", null).orEmpty().toSet()
+            away = store.getStringSet("away", null).orEmpty().toSet()
+        }
+
+        fun news(until: Long) { news = until; store.edit { putLong("news", until) } }
+        fun invites(more: List<String>) { if (!invites.containsAll(more)) { invites = invites + more; store.edit { putStringSet("invites", invites) } } }
+        fun away(one: String) { away = away + one; store.edit { putStringSet("away", away) } }
+    }
+
+    private val seen = Seen()
+
+    /** What happened that wasn't on screen yet. Messages show as chats. */
+    val lately get() = news.filter { !it["read"].on && it["category"].text != "messages" && it["at"].long > seen.news }
+    val serverInvites get() = friends["serverInvites"].all.filter { mark(it) !in seen.away }
+
+    private fun mark(invite: JSON) = "${invite["from"].text} ${invite["server"]["id"].text} ${invite["at"].long}"
+
+    fun putAway(invite: JSON) = seen.away(mark(invite))
+
+    /** A tab's first page was on screen and isn't anymore, so what it told about is seen: here, and
+     *  on the computers. */
+    private fun saw(page: Tab) {
+        if (page != Tab.Home && page != Tab.Friends) return
+        seen.invites(serverInvites.map(::mark))
+        if (page != Tab.Home) return
+        val until = lately.maxOfOrNull { it["at"].long } ?: return
+        seen.news(until)
+        computers.filter { it.reachable }.forEach { scope.launch { quiet { ask(it.id, "companion_seen", json("until" to until)) } } }
+    }
+
     /** Friends' and servers' messages not read yet, and who waits for an answer. */
     val unread: Int
         get() {
             val muted = friends["friends"].all.filter { it["muted"].on }.map { "friend:${it["code"].text}" }.toSet()
             val chats = friends["conversations"].all.filter { it["conversation"].text !in muted && !it["conversation"].text.startsWith("party:") }.sumOf { it["unread"].int }
             val servers = friends["serverChats"].all.filter { !it["muted"].on }.sumOf { it["unread"].int }
-            return chats + servers + friends["partyChat"]["unread"].int + friends["incoming"].all.size + friends["invites"].all.size + friends["serverInvites"].all.size
+            return chats + servers + friends["partyChat"]["unread"].int + friends["incoming"].all.size + friends["invites"].all.size + serverInvites.count { mark(it) !in seen.invites }
         }
 
     // MARK: Getting around

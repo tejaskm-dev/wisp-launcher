@@ -55,6 +55,8 @@ playit-agent-core = { git = "https://github.com/playit-cloud/playit-agent", tag 
 playit-api-client = { git = "https://github.com/playit-cloud/playit-agent", tag = "v2.0.2", optional = true }
 # playit names tunnels by UUID (already in the build through playit's crates).
 uuid = { version = "1", optional = true }
+# And says when it made them this way (in the build the same way).
+chrono = { version = "0.4", default-features = false, features = ["std"], optional = true }
 tokio-util = { version = "0.7", optional = true }
 
 # Flushing files properly and seeing whether Minecraft has a world open (disk.rs, worlds.rs) need
@@ -72,13 +74,21 @@ webpki-root-certs = "1"
 winapi-util = "0.1"
 
 [features]
-playit = ["dep:playit-agent-core", "dep:playit-api-client", "dep:tokio-util", "dep:uuid"]
+playit = ["dep:playit-agent-core", "dep:playit-api-client", "dep:tokio-util", "dep:uuid", "dep:chrono"]
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 
 [[example]]
 name = "playit_check"
+required-features = ["playit"]
+
+[[example]]
+name = "playit_account"
+required-features = ["playit"]
+
+[[example]]
+name = "playit_stand_in"
 required-features = ["playit"]
 
 [[example]]

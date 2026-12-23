@@ -191,8 +191,9 @@ struct Heading: View {
 
 struct Small: View {
     let text: String
-    init(_ text: String) { self.text = text }
-    var body: some View { Text(text).font(.fig(13.5)).foregroundStyle(Color.soft).frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8) }
+    var color: Color
+    init(_ text: String, color: Color = .soft) { self.text = text; self.color = color }
+    var body: some View { Text(text).font(.fig(13.5)).foregroundStyle(color).frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8) }
 }
 
 /// The shrine at night, and with its lanterns lit.

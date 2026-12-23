@@ -1,11 +1,12 @@
 import { Check, Copy, Download, Globe2, LoaderCircle, Pencil, Radar, Router, X } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { checkServerAddress, getPlayit, linkPlayit, onConnectionEntry, onPlayit, openExternal, setUpServerAddress, unlinkPlayit, updateHostedServer } from "../../data/api";
+import { checkServerAddress, getPlayit, linkPlayit, onConnectionEntry, onPlayit, openExternal, setUpServerAddress, updateHostedServer } from "../../data/api";
 import type { AddressCheck, HostedView, PlayitView } from "../../data/types";
 import { cn } from "../../lib/cn";
 import { useApp } from "../../state/AppContext";
 import { Button } from "../ui/Button";
-import { PLAYIT_TUNNELS } from "./describe";
+import { PLAYIT_AGENTS } from "./describe";
+import { MakeRoom, PlayitControls, RetryLine } from "./PlayitControls";
 
 const message = (failure: unknown) => (failure instanceof Error ? failure.message : String(failure));
 const PLAYIT_DOWNLOAD = "https://playit.gg/download";
@@ -114,7 +115,7 @@ export function AddressPanel({ server, onChange }: { server: HostedView; onChang
 
   // Linked: a server without an address gets one by itself, as soon as its page opens (Wisp
   // also does it when the server starts, and for every server right after linking).
-  const wantsAddress = playit?.builtIn === true && playit.linked && !playit.problem && !playit.overLimit && !server.address && !server.playitOff && !server.addressWentTo;
+  const wantsAddress = playit?.builtIn === true && playit.linked && !playit.problem && !playit.overLimit && !server.address && !server.playitOff && !server.addressWentTo && server.addressRetryAt === null;
   useEffect(() => {
     if (!wantsAddress || tried.current === server.id) return;
     tried.current = server.id;
@@ -145,8 +146,8 @@ export function AddressPanel({ server, onChange }: { server: HostedView; onChang
 
   /** playit.gg forgot this computer: start a fresh link. */
   const linkAgain = async () => {
-    await unlinkPlayit().catch(() => undefined);
-    setPlayit((current) => (current ? { ...current, linked: false, problem: null } : current));
+    // The old link stays until the new one is there: if playit.gg turns out to know this computer
+    // after all, nothing is approved again (each approval leaves another agent on the account).
     setStep("approving");
     try {
       await linkPlayit();
@@ -173,7 +174,7 @@ export function AddressPanel({ server, onChange }: { server: HostedView; onChang
   const running = server.state === "running";
   // Asked for from here, or by Wisp in the background: either way, how it's going shows here.
   const asking = step === "making" || (step === "idle" && server.addressAsking && !server.address && !server.addressProblem);
-  const trouble = asking || step === "approving" ? null : (failure ?? (playit?.linked ? server.addressProblem : null));
+  const trouble = step === "approving" ? null : ((playit?.linked ? server.addressProblem : null) ?? failure);
   // Wisp keeps this address itself: its tunnel follows the server's port.
   const kept = Boolean(server.tunnel) && playit?.builtIn === true && playit.linked;
   const portOff = kept && server.tunnelPort !== null && server.tunnelPort !== server.port;
@@ -181,7 +182,7 @@ export function AddressPanel({ server, onChange }: { server: HostedView; onChang
   const accountNote = !playit?.builtIn || !playit.linked
     ? null
     : playit.overLimit
-      ? "playit switched this computer off: your account has more computers linked than its plan allows. Remove one you don't use any more on playit.gg (Agents); addresses work again by themselves."
+      ? `Your playit account has more computers linked than its plan allows, so playit switched this one off. Remove an old one on playit.gg${playit.name ? `, and keep "${playit.name}": that's this computer` : ""}. Wisp carries on by itself after that.`
       : playit.unverified
         ? "Confirm your playit account's email (the link is in playit's email): until then playit makes no new addresses."
         : playit.guest
@@ -255,7 +256,7 @@ export function AddressPanel({ server, onChange }: { server: HostedView; onChang
               {running && (
                 <p className="flex items-center gap-2">
                   <span aria-hidden="true" className={cn("mx-[3px] size-1.5 rounded-full", playit?.connected ? "bg-moss" : "animate-pulse bg-amber")} />
-                  {playit?.connected ? "playit is connected: players can come in through this address." : "playit is reconnecting by itself. Players on it now may drop; the Connections tab says why."}
+                  {playit?.connected ? "playit is connected: players can come in through this address." : "Wisp is connecting to playit.gg again by itself. Players can't come in through this address until then."}
                 </p>
               )}
             </div>
@@ -269,11 +270,13 @@ export function AddressPanel({ server, onChange }: { server: HostedView; onChang
               {kept ? "Use my own address" : "Change"}
             </button>
           </div>
+          {kept && running && !cutOff && playit && !playit.connected && <RetryLine at={playit.retryAt} asking={false} />}
           {check && (
             <p className={cn("rounded-xl p-3 text-xs leading-relaxed", check.reachable ? "bg-moss/10 text-moss-soft" : "bg-amber/8 text-amber-soft")}>
               {check.reachable ? "It answers from the internet, as a game would see it." : check.hint}
             </p>
           )}
+          {kept && playit && <PlayitControls server={server} playit={playit} onChange={onChange} onOwn={() => setEditing(true)} onLinking={() => setStep("approving")} />}
         </>
       ) : editing || playit === null ? (
         <OwnAddress server={server} onChange={onChange} onDone={() => setEditing(false)} canCancel={editing} />
@@ -291,35 +294,46 @@ export function AddressPanel({ server, onChange }: { server: HostedView; onChang
               when it starts, from whichever server has been stopped longest.
             </p>
           )}
-          {trouble && !playit.problem && (
-            <p className="rounded-xl bg-amber/8 p-3 text-xs leading-relaxed text-amber-soft">
-              {trouble}
-              {running && !server.accountFull && " Wisp keeps trying while the server runs."}
+          {server.lostAddress && !playit.problem && (
+            <p className="text-xs leading-relaxed text-mute">
+              Its old address, {server.lostAddress}, stopped working{server.playitOff ? "." : ". Wisp is getting it another."}
             </p>
           )}
-          {trouble && server.accountFull && !playit.problem && (
-            <Button icon={Globe2} onClick={() => void openExternal(PLAYIT_TUNNELS)} className="self-start">
-              Open playit.gg
+          {trouble && !playit.problem && !playit.overLimit && <p className="rounded-xl bg-amber/8 p-3 text-xs leading-relaxed text-amber-soft">{trouble}</p>}
+          {playit.overLimit && (
+            <Button icon={Globe2} onClick={() => void openExternal(PLAYIT_AGENTS)} className="self-start">
+              Open playit.gg's computers
             </Button>
           )}
+          {trouble && server.accountFull && !playit.problem && <MakeRoom server={server} room />}
+          {trouble && !playit.problem && <RetryLine at={server.addressRetryAt ?? (playit.overLimit ? playit.retryAt : null)} asking={asking || server.addressAsking} onNow={() => void getAddress()} />}
           {playit.problem && step === "idle" && (
-            <div className="flex flex-col gap-2 rounded-xl bg-amber/8 p-3 text-xs leading-relaxed text-amber-soft">
+            <div className="flex flex-col items-start gap-2.5 rounded-xl bg-amber/8 p-3 text-xs leading-relaxed text-amber-soft">
               <p>{playit.problem}</p>
-              <button type="button" onClick={() => void linkAgain()} className="self-start font-bold text-cream underline-offset-2 hover:underline">
-                Link again
-              </button>
+              <Button icon={Globe2} className="h-9 px-4 text-xs" onClick={() => void linkAgain()}>
+                Link playit again
+              </Button>
             </div>
           )}
           {step === "approving" ? (
             approving
           ) : (
-            <Button variant={trouble && server.accountFull ? "secondary" : "primary"} onClick={() => void getAddress()} disabled={asking} icon={asking ? undefined : Globe2} className="self-start">
-              {asking ? "Getting the address from playit…" : !playit.linked ? "Make it public" : trouble ? "Try again" : "Create the address"}
-            </Button>
+            // While Wisp tries by itself, the line above has the button.
+            !(trouble && (server.addressRetryAt !== null || server.addressAsking)) &&
+            !playit.problem &&
+            !playit.overLimit && (
+              <Button onClick={() => void getAddress()} disabled={asking} icon={asking ? undefined : Globe2} className="self-start">
+                {asking ? "Getting the address from playit…" : !playit.linked ? "Make it public" : trouble ? "Try again" : "Create the address"}
+              </Button>
+            )
           )}
-          <button type="button" onClick={() => setEditing(true)} className="self-start text-xs font-bold text-mute transition-colors hover:text-cream">
-            I have my own address
-          </button>
+          {playit.linked ? (
+            <PlayitControls server={server} playit={playit} onChange={onChange} onOwn={() => setEditing(true)} onLinking={() => setStep("approving")} />
+          ) : (
+            <button type="button" onClick={() => setEditing(true)} className="self-start text-xs font-bold text-mute transition-colors hover:text-cream">
+              I have my own address
+            </button>
+          )}
         </div>
       ) : (
         <PlayitGuide server={server} onChange={onChange} onOwn={() => setEditing(true)} />

@@ -201,6 +201,11 @@ async fn answer(app: &AppHandle, method: &str, params: Value) -> Result<Value, S
         "set_up_server_address" => run!(hosting::set_up_server_address, "id"),
         "check_server_address" => run!(hosting::check_server_address, "id"),
         "get_playit" => give(playit::get_playit(app.clone()).await),
+        "get_playit_account" => give(playit::get_playit_account(app.clone()).await),
+        "reconnect_playit" => give(playit::reconnect_playit(app.clone()).await),
+        "remove_playit_tunnel" => run!(hosting::address::remove_playit_tunnel, "id"),
+        "renew_server_address" => run!(hosting::address::renew_server_address, "id"),
+        "leave_server_private" => run!(hosting::address::leave_server_private, "id"),
         "check_phones" => run!(phones::check_phones, "id"),
         "set_phones" => run!(phones::set_phones, "id", "on"),
         "get_phone_code" => run!(phones::get_phone_code, "id"),
@@ -251,6 +256,10 @@ async fn answer(app: &AppHandle, method: &str, params: Value) -> Result<Value, S
         "companion_said" => give(social::said_on_phone(app, value(&params, "conversation")?, value(&params, "message")?)),
         // What happened lately.
         "get_notifications" => give(notifications::get_notifications(app.state()).await),
+        "companion_seen" => {
+            notifications::seen_on_phone(app, value(&params, "until")?);
+            Ok(Value::Null)
+        }
         "mark_all_notifications_read" => give(notifications::mark_all_notifications_read(app.clone(), app.state()).await),
         other => {
             crate::logs::warn(wisp_core::applog::Category::Hosting, "companion", &format!("A linked phone asked for {:?}, which phones can't do", other.chars().take(60).collect::<String>()));

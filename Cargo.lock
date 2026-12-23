@@ -7257,6 +7257,7 @@ version = "0.3.4"
 dependencies = [
  "aws-lc-rs",
  "base64 0.22.1",
+ "chrono",
  "flate2",
  "futures-core",
  "futures-util",

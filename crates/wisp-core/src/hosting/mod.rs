@@ -80,6 +80,10 @@ pub struct HostedServer {
     /// it gets one again when it starts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub address_went_to: Option<String>,
+    /// The playit address it had, which reaches nothing any more (its tunnel is gone from
+    /// playit.gg), until it has another.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lost_address: Option<String>,
     /// Its roles and who has them.
     #[serde(default)]
     pub roles: roles::Roles,
@@ -280,6 +284,7 @@ impl ServerStore {
             tunnel: None,
             playit_off: false,
             address_went_to: None,
+            lost_address: None,
             roles: Default::default(),
             voice: None,
             phones: None,

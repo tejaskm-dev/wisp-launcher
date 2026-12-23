@@ -42,6 +42,7 @@ import type {
   VersionList,
   ConsoleLine,
   HostedView,
+  PlayitTunnel,
   GameLetters,
   ServerLook,
   ServerLookView,
@@ -995,11 +996,15 @@ function hostedPreview(): HostedView | null {
     // &stuck shows an address playit turned down, &full a playit account with no room for one.
     addressAsking: false,
     addressProblem: !previewAddress && previewParams.has("full")
-      ? "Your playit account has room for 4 addresses, and they're all in use by tunnels made outside this Wisp (by hand, or before playit was linked again). Delete one you don't need on playit.gg, under Tunnels. This server then gets its address by itself."
+      ? "All 4 addresses on your playit account are in use: Wisp Survival, Old world, Wisp Playit test and Paper test. Remove one you don't need, and this server gets its address by itself."
       : !previewAddress && previewParams.has("stuck")
-        ? "playit.gg answered in a way this Wisp doesn't follow."
+        ? "playit.gg didn't answer (it took too long to answer). Check the internet connection and try again."
         : null,
     accountFull: !previewAddress && previewParams.has("full"),
+    addressRetryAt: !previewAddress && (previewParams.has("full") || previewParams.has("stuck")) ? Math.ceil(Date.now() / 10_000) * 10_000 : null,
+    // &lost shows an address that stopped working while Wisp gets another.
+    lostAddress: !previewAddress && previewParams.has("lost") ? "paper-lantern.tun.ply.gg" : undefined,
+    playitOff: previewPrivate || undefined,
     code: "WISP-7K2M-9QXA-4F2P",
     roles: previewRoles,
     voiceChat: previewParams.get("voice") === "1",
@@ -1063,9 +1068,30 @@ export const playit = () =>
       guest: playitLinked && previewParams.has("guest"),
       unverified: false,
       overLimit: playitLinked && previewParams.has("overlimit"),
+      name: playitLinked ? "Wisp Mac a1b2" : null,
+      retryAt: null,
       notice: null,
     }),
   );
+let previewPrivate = false;
+export const leaveServerPrivate = (id: string) => {
+  previewPrivate = true;
+  previewAddress = undefined;
+  return hostedServer(id);
+};
+let previewTunnels: PlayitTunnel[] = [
+  { id: "t1", name: "Wisp Survival", address: "salmon-crop.tun.ply.gg", kind: "minecraft", here: true, computer: "Wisp Mac a1b2", server: "Survival with friends" },
+  { id: "t2", name: "Old world", address: "paper-lantern.tun.ply.gg", kind: "minecraft", here: false, computer: "from-key-91ab", server: null },
+  { id: "t3", name: "Wisp Playit test", address: "stone-garden.tun.ply.gg", kind: "minecraft", here: false, computer: "from-key-91ab", server: null },
+  { id: "t4", name: "Paper test", address: "river-moss.tun.ply.gg", kind: "minecraft", here: false, computer: null, server: null },
+  { id: "t5", name: "simple voice chat", address: "quiet-bell.tun.ply.gg:5822", kind: "voice", here: false, computer: null, server: null },
+];
+export const playitAccount = () => simulate(() => Promise.resolve({ name: "Wisp Mac a1b2", allowed: 4, used: previewTunnels.filter((one) => one.kind === "minecraft").length, tunnels: previewTunnels }));
+export const removePlayitTunnel = (id: string) =>
+  simulate(() => {
+    previewTunnels = previewTunnels.filter((one) => one.id !== id);
+    return Promise.resolve();
+  });
 export const linkPlayit = () =>
   simulate(() => {
     playitLinked = true;
