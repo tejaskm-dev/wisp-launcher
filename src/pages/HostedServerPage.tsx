@@ -458,7 +458,7 @@ function ConsoleTab({ server, lines }: { server: HostedView; lines: { at: number
 // ── Players ──
 
 const LISTS: { id: PlayerList; title: string; description: string; empty: string }[] = [
-  { id: "whitelist", title: "Whitelist", description: "Who may join. Friends who join through Wisp are added by themselves.", empty: "Nobody yet." },
+  { id: "whitelist", title: "Whitelist", description: "Who may join. You and friends who join through Wisp are added by themselves.", empty: "Nobody yet." },
   { id: "ops", title: "Operators", description: "Who can use commands in the game.", empty: "Nobody. You can always type commands in the console." },
   { id: "banned", title: "Banned", description: "Who can't join, whatever the whitelist says.", empty: "Nobody." },
 ];
@@ -579,7 +579,7 @@ const FIELDS: Field[] = [
   },
   { key: "max-players", label: "Most players at once", kind: "number" },
   { key: "pvp", label: "Players can hurt each other", kind: "bool" },
-  { key: "white-list", label: "Only whitelisted players", kind: "bool", hint: "Friends who join through Wisp are added to it by themselves." },
+  { key: "white-list", label: "Only whitelisted players", kind: "bool", hint: "You and friends who join through Wisp are added to it by themselves." },
   { key: "hardcore", label: "Hardcore", kind: "bool" },
   { key: "allow-flight", label: "Allow flying (some mods need it)", kind: "bool" },
   { key: "view-distance", label: "View distance (chunks)", kind: "number" },

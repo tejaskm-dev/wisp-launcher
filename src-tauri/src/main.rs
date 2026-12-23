@@ -259,9 +259,9 @@ fn now_ms() -> i64 {
 #[tauri::command]
 async fn get_home(paths: State<'_, Paths>) -> Result<HomeSnapshot, String> {
     let (instances, accounts, journal, data) = (paths.instances(), paths.accounts(), paths.journal(), paths.data.clone());
-    tauri::async_runtime::spawn_blocking(move || HomeSnapshot::load(&instances, &accounts, &journal, &wisp_core::sync::overview(&data)))
-        .await
-        .map_err(|error| error.to_string())
+    let mut home = tauri::async_runtime::spawn_blocking(move || HomeSnapshot::load(&instances, &accounts, &journal, &wisp_core::sync::overview(&data))).await.map_err(|error| error.to_string())?;
+    hosting::know_servers(&paths, &mut home.servers);
+    Ok(home)
 }
 
 #[tauri::command]
@@ -529,11 +529,33 @@ async fn get_java_news(network: State<'_, Network>) -> Result<Vec<PatchNote>, St
         .await
 }
 
-/// Starts preparing and playing an instance in the background. Progress arrives as "launch" events.
-/// With a world, the game opens straight into it on versions that can (1.20 and later).
+/// Plays an instance, in a world or on a server when one is given. A server only Wisp can get into
+/// (a friend's, with no public address) is joined through Wisp again.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)] // Tauri hands state over as arguments.
 async fn launch_instance(
+    id: String,
+    world: Option<String>,
+    server: Option<String>,
+    app: AppHandle,
+    paths: State<'_, Paths>,
+    settings: State<'_, SettingsState>,
+    network: State<'_, Network>,
+    launches: State<'_, Launches>,
+    skins_state: State<'_, SkinServerState>,
+) -> Result<(), String> {
+    if let Some(address) = &server
+        && let Some(played) = Box::pin(hosting::play_through_wisp(&app, &id, address)).await
+    {
+        return played;
+    }
+    start_instance(id, world, server, app, paths, settings, network, launches, skins_state).await
+}
+
+/// Starts preparing and playing an instance in the background. Progress arrives as "launch" events.
+/// With a world, the game opens straight into it on versions that can (1.20 and later).
+#[allow(clippy::too_many_arguments)] // As `launch_instance`.
+async fn start_instance(
     id: String,
     world: Option<String>,
     server: Option<String>,

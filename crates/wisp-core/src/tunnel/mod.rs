@@ -972,9 +972,10 @@ impl Link {
     }
 
     /// Friend side: listens on this computer for the game, and sends each of its connections over
-    /// the link to the server. Returns the port the game should join (on 127.0.0.1).
-    pub async fn forward(&self) -> Result<(u16, tokio::task::JoinHandle<()>), TunnelError> {
-        self.forward_kind(PLAY, None).await
+    /// the link to the server. At `port` when that's given and free, so the game's server list can
+    /// keep it. Returns the port the game should join (on 127.0.0.1).
+    pub async fn forward(&self, port: Option<u16>) -> Result<(u16, tokio::task::JoinHandle<()>), TunnelError> {
+        self.forward_kind(PLAY, port).await
     }
 
     /// Friend side: the host's skin server, reachable on this computer at `port` when that's free
@@ -1250,7 +1251,7 @@ mod tests {
         assert_eq!(std::fs::read(&fetched).unwrap(), b"a mod nobody else has");
         assert!(matches!(link.fetch(&"0".repeat(40), &dir.join("got/none.jar")).await, Err(TunnelError::NoSuchFile)));
 
-        let (port, _forwarding) = link.forward().await.unwrap();
+        let (port, _forwarding) = link.forward(None).await.unwrap();
         let mut game = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await.unwrap();
         game.write_all(b"hello").await.unwrap();
         let mut answer = [0u8; 5];
@@ -1334,7 +1335,8 @@ mod tests {
         old.write_all(&[0xFE, 0x01]).await.unwrap();
         let mut answer = [0u8; 2];
         old.read_exact(&mut answer).await.unwrap();
-        assert_eq!(answer, [0x01, 0xFE]);
+        // The door passes the first byte on by itself, so the stand-in may read them one at a time.
+        assert!(answer == [0x01, 0xFE] || answer == [0xFE, 0x01], "{answer:?}");
 
         // A friend the host let in, knowing only the door's address (no direct link).
         let friend = Endpoint::open(local()).await.unwrap();
@@ -1351,7 +1353,7 @@ mod tests {
             let played = played.clone();
             *service.on_play.write().unwrap() = Some(Arc::new(move |peer: &str, from: SocketAddr, open: bool| played.lock().unwrap().push((peer.to_string(), from, open))));
         }
-        let (port, _forwarding) = link.forward().await.unwrap();
+        let (port, _forwarding) = link.forward(None).await.unwrap();
         let mut game = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await.unwrap();
         game.write_all(b"hello").await.unwrap();
         let mut answer = [0u8; 5];

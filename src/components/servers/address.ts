@@ -1,3 +1,5 @@
+import type { ServerSummary } from "../../data/types";
+
 /** The same server however it's written: "Example.net" and "example.net:25565" match. */
 export function addressKey(address: string): string {
   const text = address.trim().toLowerCase();
@@ -11,6 +13,12 @@ export function addressKey(address: string): string {
 }
 
 export const sameServer = (a: string | null | undefined, b: string) => !!a && addressKey(a) === addressKey(b);
+
+/** The servers to join: ones hosted on this computer have a card of their own. */
+export const toJoin = (servers: ServerSummary[]) => servers.filter((server) => server.kind !== "hosted-here");
+
+/** The addresses that can be asked who's online: a server only Wisp can reach has none. */
+export const askable = (servers: ServerSummary[]) => servers.filter((server) => server.kind !== "through-wisp").map((server) => server.address);
 
 const MODE_KEY = "wisp.discoverMode";
 

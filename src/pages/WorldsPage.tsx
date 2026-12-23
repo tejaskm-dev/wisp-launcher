@@ -2,6 +2,7 @@ import { Download, FolderInput, Play, Plus, Search, X } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
 import { useEffect, useMemo, useState } from "react";
 import { InstanceAvatar } from "../components/instances/InstanceAvatar";
+import { toJoin } from "../components/servers/address";
 import { WorldCard, WorldCollage } from "../components/WorldsSection";
 import { worldLaunch } from "../components/worlds/launch";
 import { Button } from "../components/ui/Button";
@@ -90,7 +91,7 @@ export function WorldsPage() {
         current="worlds"
         tabs={[
           { id: "worlds", label: "Worlds", count: worlds?.length },
-          { id: "servers", label: "Servers", count: home?.servers.length },
+          { id: "servers", label: "Servers", count: home ? toJoin(home.servers).length : undefined },
         ]}
       />
 

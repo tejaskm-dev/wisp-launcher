@@ -148,7 +148,7 @@ async fn main() {
             Err(error) => println!("skins:  couldn't forward: {error}"),
         }
         // The game's own connection through the link, as Play after a knock does.
-        match link.forward().await {
+        match link.forward(None).await {
             Ok((local, task)) => {
                 let started = Instant::now();
                 match game_login("127.0.0.1", local, "Wisp_Link").await {

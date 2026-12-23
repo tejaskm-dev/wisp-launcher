@@ -1255,6 +1255,8 @@ export interface ServerSummary {
   /** Instances whose list has it; the first is the one Play uses. */
   instanceIds: string[];
   lastPlayed: number | null;
+  /** `through-wisp`: no address of its own, so Play asks its host's Wisp. `hosted-here`: it has a card of its own. */
+  kind: "listed" | "through-wisp" | "hosted-here";
 }
 
 export interface SavedServer {

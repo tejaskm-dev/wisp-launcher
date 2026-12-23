@@ -143,6 +143,46 @@ pub fn add(game_dir: &Path, name: &str, address: &str) -> Result<SavedServer, Se
     Ok(SavedServer { name: name.to_string(), address: address.to_string(), icon: None })
 }
 
+/// Ends the name, in the game's list, of a server with no address anyone can join by: only Wisp
+/// can bring it to this computer.
+pub const FROM_WISP: &str = " (play from Wisp)";
+
+/// Whether an address is this computer itself: a server hosted here, or one Wisp brings here
+/// while it's played. It means nothing on another computer, so sync leaves it alone.
+pub fn is_here(address: &str) -> bool {
+    ServerAddress::parse(address).is_ok_and(|address| address.host == "127.0.0.1")
+}
+
+/// Keeps a server that's being joined in an instance's list. One that's there already stays as it
+/// is; one whose address changed (from `was`, or on this computer under the same name) gets the
+/// new one, in its place. True when the list changed.
+pub fn keep(game_dir: &Path, name: &str, address: &str, was: Option<&str>) -> Result<bool, ServerError> {
+    let key = ServerAddress::parse(address)?.key();
+    let was = was.and_then(address_key);
+    if list(game_dir).iter().any(|server| address_key(&server.address).as_deref() == Some(&key)) {
+        return Ok(false);
+    }
+    edit(game_dir, |entries| {
+        let moved = entries.iter_mut().filter(|entry| entry.get("hidden").and_then(Tag::as_bool) != Some(true)).find(|entry| {
+            let Some(ip) = entry.get("ip").and_then(Tag::as_str) else {
+                return false;
+            };
+            (was.is_some() && address_key(ip) == was) || (is_here(address) && is_here(ip) && entry.get("name").and_then(Tag::as_str) == Some(name))
+        });
+        if let Some(Tag::Compound(entry)) = moved {
+            // Whether Wisp has to bring it is part of the name; any other name may be the player's own.
+            if entry.get("ip").and_then(Tag::as_str).is_some_and(|ip| is_here(ip) != is_here(address)) {
+                entry.insert("name".to_string(), Tag::String(name.to_string()));
+            }
+            entry.insert("ip".to_string(), Tag::String(address.to_string()));
+        } else {
+            entries.push(Tag::Compound(HashMap::from([("name".to_string(), Tag::String(name.to_string())), ("ip".to_string(), Tag::String(address.to_string()))])));
+        }
+        Ok(())
+    })?;
+    Ok(true)
+}
+
 /// Takes a server out of an instance's list. False when it wasn't there.
 pub fn remove(game_dir: &Path, address: &str) -> Result<bool, ServerError> {
     let key = ServerAddress::parse(address)?.key();
@@ -170,7 +210,13 @@ pub struct ListedServer {
     pub accept_textures: Option<i8>,
 }
 
-/// An instance's server list for syncing, in the game's order (hidden entries left out).
+/// Entries sync leaves alone: the game's hidden one, and servers on this computer.
+fn stays_here(entry: &Tag) -> bool {
+    entry.get("hidden").and_then(Tag::as_bool) == Some(true) || entry.get("ip").and_then(Tag::as_str).is_some_and(is_here)
+}
+
+/// An instance's server list for syncing, in the game's order (hidden entries and servers on this
+/// computer left out).
 pub fn listed(game_dir: &Path) -> Vec<ListedServer> {
     read_listed(game_dir).ok().flatten().unwrap_or_default()
 }
@@ -192,7 +238,7 @@ fn servers_in(root: &Tag) -> Vec<ListedServer> {
     };
     entries
         .iter()
-        .filter(|entry| entry.get("hidden").and_then(Tag::as_bool) != Some(true))
+        .filter(|entry| !stays_here(entry))
         .filter_map(|entry| {
             let ip = entry.get("ip").and_then(Tag::as_str)?.trim().to_string();
             if ip.is_empty() {
@@ -212,7 +258,7 @@ fn servers_in(root: &Tag) -> Vec<ListedServer> {
 }
 
 /// Replaces an instance's server list with these (a merged list from sync), keeping hidden
-/// entries and anything else the game stored about servers that are still there.
+/// entries, servers on this computer and anything else the game stored about servers that are still there.
 pub fn set_listed(game_dir: &Path, servers: &[ListedServer]) -> Result<(), ServerError> {
     edit(game_dir, |entries| relist(entries, servers))
 }
@@ -225,7 +271,7 @@ pub(crate) fn listed_as(current: Option<&[u8]>, servers: &[ListedServer]) -> Res
 
 fn relist(entries: &mut Vec<Tag>, servers: &[ListedServer]) -> Result<(), ServerError> {
     {
-        let hidden: Vec<Tag> = entries.iter().filter(|entry| entry.get("hidden").and_then(Tag::as_bool) == Some(true)).cloned().collect();
+        let ours: Vec<Tag> = entries.iter().filter(|entry| stays_here(entry)).cloned().collect();
         let mut kept: HashMap<String, HashMap<String, Tag>> = entries
             .iter()
             .filter_map(|entry| match entry {
@@ -237,7 +283,7 @@ fn relist(entries: &mut Vec<Tag>, servers: &[ListedServer]) -> Result<(), Server
             })
             .collect();
         let mut fresh = Vec::new();
-        for server in servers {
+        for server in servers.iter().filter(|server| !is_here(&server.ip)) {
             let mut entry = address_key(&server.ip).and_then(|key| kept.remove(&key)).unwrap_or_default();
             entry.insert("name".to_string(), Tag::String(server.name.clone()));
             entry.insert("ip".to_string(), Tag::String(server.ip.clone()));
@@ -252,7 +298,7 @@ fn relist(entries: &mut Vec<Tag>, servers: &[ListedServer]) -> Result<(), Server
             entry.remove("hidden");
             fresh.push(Tag::Compound(entry));
         }
-        fresh.extend(hidden);
+        fresh.extend(ours);
         *entries = fresh;
         Ok(())
     }
@@ -959,6 +1005,43 @@ mod tests {
         assert!(remove(&dir, "home.example.net").unwrap());
         assert!(!remove(&dir, "home.example.net").unwrap());
         assert_eq!(list(&dir).len(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_joined_server_is_kept_once_and_follows_its_address() {
+        let dir = temp_dir("keep");
+        let shown = |dir: &Path| list(dir).into_iter().map(|server| (server.name, server.address)).collect::<Vec<_>>();
+        let pair = |name: &str, address: &str| (name.to_string(), address.to_string());
+        add(&dir, "Mine", "play.example.net").unwrap();
+        // No address anyone can use: it's played through Wisp, on this computer.
+        let castle = format!("Castle{FROM_WISP}");
+        assert!(keep(&dir, &castle, "127.0.0.1:50001", None).unwrap());
+        assert!(!keep(&dir, &castle, "127.0.0.1:50001", Some("127.0.0.1:50001")).unwrap(), "once");
+        // Its port was taken this time.
+        assert!(keep(&dir, &castle, "127.0.0.1:50002", Some("127.0.0.1:50001")).unwrap());
+        assert_eq!(shown(&dir), [pair("Mine", "play.example.net"), pair(&castle, "127.0.0.1:50002")]);
+        // It got a public address, then another; a name the player gave it stays.
+        assert!(keep(&dir, "Castle", "a.tun.example", Some("127.0.0.1:50002")).unwrap());
+        assert_eq!(shown(&dir)[1], pair("Castle", "a.tun.example"));
+        assert!(keep(&dir, "Castle Two", "b.tun.example", Some("a.tun.example")).unwrap());
+        assert_eq!(shown(&dir)[1], pair("Castle", "b.tun.example"));
+        assert!(!keep(&dir, "Again", "PLAY.example.net:25565", None).unwrap(), "the player's own entry stays as it is");
+        // Your own server, whose port you changed.
+        assert!(keep(&dir, "Home", "127.0.0.1:25565", None).unwrap());
+        assert!(keep(&dir, "Home", "127.0.0.1:25570", None).unwrap());
+        assert_eq!(shown(&dir).len(), 3);
+        assert_eq!(shown(&dir)[2], pair("Home", "127.0.0.1:25570"));
+        // Sync carries what means something on another computer, and leaves the rest where it is.
+        let carried = listed(&dir);
+        assert_eq!(carried.iter().map(|server| server.ip.as_str()).collect::<Vec<_>>(), ["play.example.net", "b.tun.example"]);
+        set_listed(&dir, &carried[..1]).unwrap();
+        assert_eq!(shown(&dir), [pair("Mine", "play.example.net"), pair("Home", "127.0.0.1:25570")]);
+        // A list that can't be read is never replaced.
+        std::fs::write(dir.join(FILE), b"not a list").unwrap();
+        assert!(keep(&dir, "Castle", "a.tun.example", None).is_err());
+        assert_eq!(std::fs::read(dir.join(FILE)).unwrap(), b"not a list");
+        assert!(is_here("127.0.0.1:25565") && !is_here("192.168.0.10:25565") && !is_here("play.example.net"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

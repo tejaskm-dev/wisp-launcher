@@ -38,6 +38,19 @@ pub struct ServerSummary {
     pub instance_ids: Vec<String>,
     /// When a session last joined it (unix ms), if the journal knows.
     pub last_played: Option<i64>,
+    pub kind: ServerKind,
+}
+
+/// How a server in the lists is reached.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ServerKind {
+    /// By its address, like any server.
+    Listed,
+    /// Only through Wisp, which asks its host's Wisp to let the player in.
+    ThroughWisp,
+    /// It's hosted on this computer, with a card of its own.
+    HostedHere,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -246,7 +259,7 @@ fn server_summaries(store: &InstanceStore, instances: &[Instance], sessions: &[c
                 }
                 None => found.push((
                     key,
-                    ServerSummary { address: saved.address, name: saved.name, icon: saved.icon, instance_ids: vec![instance.id.clone()], last_played: None },
+                    ServerSummary { address: saved.address, name: saved.name, icon: saved.icon, instance_ids: vec![instance.id.clone()], last_played: None, kind: ServerKind::Listed },
                 )),
             }
         }

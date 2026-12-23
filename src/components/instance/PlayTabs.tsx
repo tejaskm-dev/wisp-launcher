@@ -8,6 +8,7 @@ import { useApp } from "../../state/AppContext";
 import { NoteComposer, Timeline } from "../journal/Timeline";
 import { useJournal } from "../journal/useJournal";
 import { Lightbox } from "../screenshots/Lightbox";
+import { askable } from "../servers/address";
 import { playersLabel, useServerStatuses } from "../servers/useServerStatuses";
 import { Button } from "../ui/Button";
 import { EmptyState } from "../ui/EmptyState";
@@ -167,7 +168,7 @@ export function JournalTab({ instance }: { instance: Instance }) {
 export function ServersTab({ instance, locked }: { instance: Instance; locked: boolean }) {
   const { home, play, notify, refreshHome, now } = useApp();
   const servers = useMemo(() => (home?.servers ?? []).filter((server) => server.instanceIds.includes(instance.id)), [home?.servers, instance.id]);
-  const { statuses } = useServerStatuses(servers.map((server) => server.address));
+  const { statuses } = useServerStatuses(askable(servers));
   const [name, setName] = useState("");
   const [address, setAddress] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
@@ -221,7 +222,7 @@ export function ServersTab({ instance, locked }: { instance: Instance; locked: b
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-[15px] font-bold">{server.name}</p>
                   <p className="mt-0.5 truncate text-xs text-mute">
-                    <span className="font-mono">{server.address}</span>
+                    {server.kind === "through-wisp" ? <span>Joins through Wisp</span> : <span className="font-mono">{server.address}</span>}
                     {playersLabel(status) && <span className={cn(status?.online ? "text-moss-soft" : "text-mute-2")}> · {playersLabel(status)}</span>}
                     {server.lastPlayed !== null && <span> · joined {timeAgo(server.lastPlayed, now)}</span>}
                   </p>

@@ -11,6 +11,8 @@ interface ServerRowProps {
   /** The icon the game last saw; the live one wins when there is one. */
   icon?: string | null;
   status?: ServerStatus;
+  /** It can't be asked who's online, so nothing says it's being checked. */
+  unasked?: boolean;
   /** Shown when the server's own message isn't (yet) known. */
   description?: string;
   footer?: ReactNode;
@@ -19,7 +21,7 @@ interface ServerRowProps {
 }
 
 /** A server as a card: icon, name, its live message, players and ping. */
-export function ServerRow({ name, address, icon, status, description, footer, actions, className }: ServerRowProps) {
+export function ServerRow({ name, address, icon, status, unasked = false, description, footer, actions, className }: ServerRowProps) {
   const live = status?.online ? status : undefined;
   return (
     <article className={cn("wisp-card lift lit group flex gap-4 p-4", className)}>
@@ -30,7 +32,7 @@ export function ServerRow({ name, address, icon, status, description, footer, ac
             <h3 className="truncate font-display text-[17px] font-bold leading-tight">{name}</h3>
             <p className="truncate text-xs text-mute-2">{address}</p>
           </div>
-          <StatusBadge status={status} />
+          {!unasked && <StatusBadge status={status} />}
         </div>
         {live && live.motd.length > 0 ? (
           <Motd spans={live.motd} className="line-clamp-2" />

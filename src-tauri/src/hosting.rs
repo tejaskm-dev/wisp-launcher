@@ -31,9 +31,11 @@ use wisp_core::hosting::players::{self, List};
 use wisp_core::hosting::process::{self, ConsoleLine, Exit, RunState, ServerEvent, ServerProcess};
 use wisp_core::hosting::properties::Properties;
 use wisp_core::hosting::{self as core_hosting, HostedServer, NewServer, ServerStore, world};
+use wisp_core::home::{ServerKind, ServerSummary};
 use wisp_core::instances::{GAME_DIR, Loader, NewInstance};
 use wisp_core::launch::{self, Download, LaunchUpdate, Progress};
 use wisp_core::notifications::{Category, Notification, Target};
+use wisp_core::servers::ServerAddress;
 use wisp_core::snapshots::{NewSnapshot, SnapshotReason, Snapshots, Summary};
 use wisp_core::social::{Message, Player, ServerCard};
 use wisp_core::tunnel::door::Door;
@@ -729,6 +731,7 @@ pub async fn create_hosted_server(request: CreateServer, app: AppHandle) -> Resu
         let target = dir.clone();
         blocking(move || world::import(&source, &target, host.as_deref()).map(|_| ()).map_err(|error| format!("Couldn't copy the world: {error}"))).await?;
     }
+    let_owner_in(&app, &server.id, &dir).await;
     emit(&app, &server.id, Change::Changed);
     Ok(view(&app, server))
 }
@@ -785,6 +788,7 @@ pub async fn create_server_from_modpack(request: ServerFromPack, app: AppHandle)
             server.playit_off = request.public == Some(false);
         })
         .map_err(|error| error.to_string())?;
+    let_owner_in(&app, &server.id, &dir).await;
     emit(&app, &server.id, Change::Changed);
     Ok(view(&app, server))
 }
@@ -1191,6 +1195,7 @@ async fn start(app: &AppHandle, id: &str) -> Result<(), String> {
     // The player agreed to the EULA in Wisp (start refuses otherwise).
     core_hosting::accept_eula(&dir).map_err(|error| error.to_string())?;
     tidy_lists(app, id, &dir);
+    let_owner_in(app, id, &dir).await;
     roles::before_start(app, id, &dir).await;
     voice::before_start(app, id);
 
@@ -2266,6 +2271,32 @@ pub async fn set_server_player(id: String, list: List, name: String, add: bool, 
     get_server_players(id, app).await
 }
 
+/// Keeps whoever runs a server on its whitelist: the account they play with here. Also while the
+/// whitelist is off, so turning it on (which sends out everyone who isn't on it) never sends out
+/// the owner.
+async fn let_owner_in(app: &AppHandle, id: &str, dir: &std::path::Path) {
+    let Some(account) = app.state::<Paths>().accounts().active().filter(|account| wisp_core::accounts::valid_username(&account.name)) else {
+        return;
+    };
+    // A server that checks nobody's account makes their UUID from the name.
+    let checked = Properties::read(dir).get("online-mode").is_none_or(|value| value.trim() == "true");
+    let uuid = if checked { account.uuid } else { wisp_core::accounts::offline_uuid(&account.name) };
+    crate::learn_name(app, &account.name);
+    let added = if process_of(app, id).is_some_and(|process| !process.state().is_over()) {
+        if players::has(dir, List::Whitelist, &uuid) {
+            return;
+        }
+        set_server_player(id.to_string(), List::Whitelist, account.name.clone(), true, app.clone()).await.map(|_| true)
+    } else {
+        players::let_in(dir, &account.name, &uuid).map_err(|error| error.to_string())
+    };
+    match added {
+        Ok(true) => netlog(app, Some(id), Level::Info, "players", &format!("Put you ({}) on the whitelist: it's your server.", account.name)),
+        Ok(false) => {}
+        Err(message) => netlog(app, Some(id), Level::Warn, "players", &format!("Couldn't put you ({}) on the whitelist: {message}", account.name)),
+    }
+}
+
 /// A name as the player really writes it: as Wisp has seen it written, else as typed.
 fn written_as(app: &AppHandle, typed: &str) -> String {
     crate::known_names(app).read().unwrap_or_else(|poisoned| poisoned.into_inner()).written(typed).map_or_else(|| typed.to_string(), str::to_string)
@@ -2514,12 +2545,20 @@ pub async fn play_hosted_server(id: String, app: AppHandle) -> Result<String, St
             made.id
         }
     };
+    // They may have switched accounts since the server started.
+    let_owner_in(&app, &id, &store.dir_of(&id).ok_or(GONE)?).await;
+    // In the game's own list too (which the game itself writes while it's open).
+    if !crate::library::busy(&app.state::<Launches>(), &instance_id)
+        && let Some(game_dir) = instances.game_dir(&instance_id)
+    {
+        keep_in_list(&app, &game_dir, &server.name, &format!("127.0.0.1:{port}"), None, false);
+    }
     launch(&app, &instance_id, format!("127.0.0.1:{port}")).await?;
     Ok(instance_id)
 }
 
 async fn launch(app: &AppHandle, instance_id: &str, address: String) -> Result<(), String> {
-    crate::launch_instance(
+    crate::start_instance(
         instance_id.to_string(),
         None,
         Some(address),
@@ -2953,7 +2992,7 @@ fn failed(app: &AppHandle, trail: &connections::Trail, mut progress: JoinProgres
     let _ = app.emit(JOIN_EVENT, progress);
 }
 
-/// Ways in, in words for the log: "192.168.1.4:25565 (same network), wap-eating.tun.ply.gg
+/// Ways in, in words for the log: "192.168.0.10:25565 (same network), wap-eating.tun.ply.gg
 /// (public)".
 fn describe_doors(doors: &[String]) -> String {
     if doors.is_empty() {
@@ -2981,12 +3020,88 @@ pub fn answered(app: &AppHandle, session: &str, answer: Answer) {
 }
 
 /// Which instance plays each friend's server, and what joining put in it.
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 struct JoinedRecord {
     instance_id: String,
     /// Files the joins put in its game folder (path → SHA-1).
     files: HashMap<String, String>,
+    /// Its address in that instance's server list; on this computer when only Wisp can reach it.
+    address: String,
+    /// How it was joined, to join it that way again.
+    way: Option<JoinWay>,
+    /// When it was last joined (unix ms).
+    joined_at: i64,
+}
+
+/// A way into someone's server that Wisp can take again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", rename_all_fields = "camelCase")]
+pub enum JoinWay {
+    Friend { code: String, server_id: String },
+    Code { code: String },
+}
+
+/// The address a joined server goes in the game's list with: a name (a tunnel's, which stays the
+/// same) before a bare public address. None when only Wisp can reach it.
+fn lasting_address(doors: &[String]) -> Option<String> {
+    let public: Vec<(&String, ServerAddress)> = doors.iter().filter(|door| !is_private_door(door)).filter_map(|door| Some((door, ServerAddress::parse(door).ok()?))).collect();
+    let named = |address: &ServerAddress| address.host.parse::<IpAddr>().is_err();
+    public
+        .iter()
+        .find(|(_, address)| named(address) && address.port.is_none())
+        .or_else(|| public.iter().find(|(_, address)| named(address)))
+        .or_else(|| public.first())
+        .map(|(door, _)| door.to_string())
+}
+
+/// What Wisp knows about the servers in the instances' lists: which are hosted here, which only
+/// Wisp can get into, and when it last joined them (the game says it joined this computer).
+pub fn know_servers(paths: &Paths, servers: &mut [ServerSummary]) {
+    let store = store(paths);
+    let hosted: HashSet<String> = store.list().iter().filter_map(|server| store.port_of(&server.id)).map(|port| format!("127.0.0.1:{port}")).collect();
+    let joined = read_joined(paths);
+    for server in servers.iter_mut() {
+        let key = wisp_core::servers::address_key(&server.address);
+        for record in joined.values().filter(|record| !record.address.is_empty() && wisp_core::servers::address_key(&record.address) == key) {
+            server.last_played = server.last_played.max(Some(record.joined_at));
+            if wisp_core::servers::is_here(&record.address) && record.way.is_some() {
+                server.kind = ServerKind::ThroughWisp;
+                server.name = server.name.trim_end_matches(wisp_core::servers::FROM_WISP).to_string();
+            }
+        }
+        if server.kind == ServerKind::Listed && key.is_some_and(|key| hosted.contains(&key)) {
+            server.kind = ServerKind::HostedHere;
+        }
+    }
+    servers.sort_by_key(|server| std::cmp::Reverse(server.last_played.unwrap_or(0)));
+}
+
+/// How a server in an instance's list was joined through Wisp, when it was.
+pub fn joined_through(app: &AppHandle, instance_id: &str, address: &str) -> Option<JoinWay> {
+    let key = wisp_core::servers::address_key(address)?;
+    read_joined(&app.state::<Paths>()).into_values().find(|record| record.instance_id == instance_id && wisp_core::servers::address_key(&record.address).as_ref() == Some(&key))?.way
+}
+
+/// Play on a server in an instance's list that only Wisp can get into: joins it the way it was
+/// joined before. None for any other server.
+pub async fn play_through_wisp(app: &AppHandle, instance_id: &str, address: &str) -> Option<Result<(), String>> {
+    if !wisp_core::servers::is_here(address) {
+        return None;
+    }
+    let way = joined_through(app, instance_id, address)?;
+    if crate::library::busy(&app.state::<Launches>(), instance_id) {
+        return Some(Err("It's already running.".into()));
+    }
+    Some(match way {
+        JoinWay::Friend { code, server_id } => join_friend_server(code, server_id, app.clone()).await.map(|_| ()),
+        JoinWay::Code { code } => match join_server_code(code, false, app.clone()).await {
+            Ok(AddressJoin::Joined { .. }) => Ok(()),
+            Ok(AddressJoin::NeedsConsent { server, .. }) => Err(format!("{server} has new files that only it has. Join it with its code again to look at them first.")),
+            Ok(AddressJoin::Plain) => Err("Its Wisp didn't answer.".into()),
+            Err(error) => Err(error),
+        },
+    })
 }
 
 fn joined_path(paths: &Paths) -> PathBuf {
@@ -3082,7 +3197,7 @@ async fn join(app: &AppHandle, code: &str, server_id: &str, progress: &(dyn Fn(&
         }
     };
     netlog(app, None, Level::Info, "link", &format!("Connected in {} ms ({}).", started.elapsed().as_millis(), link.describe()));
-    let joined_host = JoinedHost { key: code.to_string(), name };
+    let joined_host = JoinedHost { key: code.to_string(), name, address: lasting_address(&host.doors), way: Some(JoinWay::Friend { code: code.to_string(), server_id: server_id.to_string() }) };
     match set_up_and_play(app, &joined_host, &answer.server, &link, progress).await {
         Ok((instance_id, forwarding, skins)) => {
             netlog(app, None, Level::Info, "join", "Mods ready; the game is starting.");
@@ -3180,6 +3295,10 @@ struct JoinedHost {
     key: String,
     /// For the instance's name: the friend's name, or the address.
     name: String,
+    /// Its address for the game's server list; None when only Wisp can reach it.
+    address: Option<String>,
+    /// How to join it again without an address.
+    way: Option<JoinWay>,
 }
 
 /// How joining by address went.
@@ -3220,7 +3339,7 @@ pub async fn join_server_address(address: String, allow_host_files: bool, app: A
 }
 
 async fn join_address(app: &AppHandle, address: &str, allow_host_files: bool, progress: &(dyn Fn(&'static str, u64, u64, Option<String>) + Send + Sync)) -> Result<AddressJoin, String> {
-    let host = JoinedHost { key: address.to_ascii_lowercase(), name: address.to_string() };
+    let host = JoinedHost { key: address.to_ascii_lowercase(), name: address.to_string(), address: Some(address.trim().to_string()), way: None };
     join_through_doors(app, &host, &[address.to_string()], allow_host_files, progress).await
 }
 
@@ -3329,7 +3448,9 @@ async fn play_through(
             return Err("The server sent a list this Wisp can't read. Update Wisp.".to_string());
         };
         let pack = pack.cleaned();
-        let host_only: Vec<String> = pack.files.iter().filter(|file| file.url.is_none()).map(|file| file.path.trim_start_matches("mods/").to_string()).collect();
+        // Files it was already let to install (the very same ones) don't need asking about again.
+        let had = read_joined(&app.state::<Paths>()).remove(&format!("{}/{}", host.key, pack.server_id)).unwrap_or_default().files;
+        let host_only: Vec<String> = pack.files.iter().filter(|file| file.url.is_none() && had.get(&file.path) != Some(&file.sha1)).map(|file| file.path.trim_start_matches("mods/").to_string()).collect();
         if !host_only.is_empty() {
             close(&link, endpoint);
             return Ok(AddressJoin::NeedsConsent { server: pack.name, files: host_only });
@@ -3521,7 +3642,7 @@ async fn join_code(app: &AppHandle, code: &str, allow_host_files: bool, progress
         return Err(format!("{} isn't running right now.", server.name));
     }
     // Joins by code share an instance per code, wherever the server moves.
-    let host = JoinedHost { key: code.to_string(), name: server.name.clone() };
+    let host = JoinedHost { key: code.to_string(), name: server.name.clone(), address: lasting_address(&server.addresses), way: Some(JoinWay::Code { code: code.to_string() }) };
     match join_through_doors(app, &host, &server.addresses, allow_host_files, progress).await? {
         AddressJoin::Plain => {}
         other => return Ok(other),
@@ -3752,6 +3873,15 @@ async fn set_up_and_play(
     let key = format!("{}/{}", host.key, pack.server_id);
     let instances = paths.instances();
     let mut records = read_joined(&paths);
+    // Joined before as a friend's or by its code, and now by the address that put in the list: the
+    // same server, so the same instance.
+    let key = match &host.address {
+        Some(address) if host.way.is_none() && !records.contains_key(&key) => {
+            let (address, ending) = (wisp_core::servers::address_key(address), format!("/{}", pack.server_id));
+            records.iter().find(|(known, record)| known.ends_with(&ending) && !record.address.is_empty() && wisp_core::servers::address_key(&record.address) == address).map_or(key, |(known, _)| known.clone())
+        }
+        _ => key,
+    };
     let record = records.remove(&key).unwrap_or_default();
     let instance = match instances.get(&record.instance_id) {
         Some(instance) => {
@@ -3822,7 +3952,7 @@ async fn set_up_and_play(
     }
     let files: HashMap<String, String> = pack.files.iter().map(|file| (file.path.clone(), file.sha1.clone())).collect();
     let _ = wisp_core::inventory::record_pack_files(&instance_dir, &files);
-    records.insert(key, JoinedRecord { instance_id: instance.id.clone(), files });
+    records.insert(key.clone(), JoinedRecord { instance_id: instance.id.clone(), files, ..record.clone() });
     let _ = write_joined(&paths, &records);
 
     progress("launching", total, total, None);
@@ -3832,7 +3962,20 @@ async fn set_up_and_play(
         Some(host_port) if signs_in_through_wisp() => Some(host_skins(app, link, host_port, &instance.id).await?),
         _ => None,
     };
-    let (port, forwarding) = link.forward().await.map_err(|error| error.to_string())?;
+    // At the port the game's list has it at, when that's how it's reached.
+    let before = Some(record.address.as_str()).filter(|address| !address.is_empty());
+    let port = before.filter(|address| wisp_core::servers::is_here(address)).and_then(|address| ServerAddress::parse(address).ok()?.port);
+    let (port, forwarding) = link.forward(port).await.map_err(|error| error.to_string())?;
+    // In the game's server list (and so on Wisp's Servers page) from now on.
+    let name = card.as_ref().map_or(pack.name.as_str(), |card| card.name.as_str());
+    let address = host.address.clone().unwrap_or_else(|| format!("127.0.0.1:{port}"));
+    keep_in_list(app, &game_dir, name, &address, before, host.address.is_none());
+    if let Some(kept) = records.get_mut(&key) {
+        kept.address = address;
+        kept.way = host.way.clone().or_else(|| record.way.clone());
+        kept.joined_at = now_ms();
+        let _ = write_joined(&paths, &records);
+    }
     if let Err(error) = launch(app, &instance.id, format!("127.0.0.1:{port}")).await {
         forwarding.abort();
         if let Some(skins) = skins {
@@ -3842,6 +3985,24 @@ async fn set_up_and_play(
         return Err(error);
     }
     Ok((instance.id, forwarding, skins))
+}
+
+/// Puts a server in an instance's server list, the one the game shows (and Wisp's Servers page),
+/// unless it's there already. `only_wisp` is for one with no address of its own: its name says so,
+/// since the game alone can't reach it. Not being able to never stops anyone playing.
+fn keep_in_list(app: &AppHandle, game_dir: &std::path::Path, name: &str, address: &str, was: Option<&str>, only_wisp: bool) {
+    let mut name: String = wisp_core::servers::strip_codes(name).chars().filter(|c| !c.is_control()).take(60).collect::<String>().trim().to_string();
+    if name.is_empty() {
+        name = "Minecraft server".to_string();
+    }
+    if only_wisp {
+        name.push_str(wisp_core::servers::FROM_WISP);
+    }
+    match wisp_core::servers::keep(game_dir, &name, address, was) {
+        Ok(true) => netlog(app, None, Level::Info, "list", &format!("{name} is in the game's server list as {address}.")),
+        Ok(false) => {}
+        Err(error) => netlog(app, None, Level::Warn, "list", &format!("Couldn't put {name} in the game's server list: {error}")),
+    }
 }
 
 /// Hands the host who this computer plays as and its skin, opens the way to the host's skin
@@ -4104,6 +4265,28 @@ async fn remember_join(app: &AppHandle, instance_id: String, joined: Joined) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_joined_server_is_listed_by_the_address_that_lasts() {
+        let pick = |doors: &[&str]| lasting_address(&doors.iter().map(|door| door.to_string()).collect::<Vec<_>>());
+        // As a host sends them: the same network, the router, the tunnel with its port, the tunnel.
+        assert_eq!(pick(&["192.168.0.10:25565", "203.0.113.7:25565", "a.tun.ply.gg:63623", "a.tun.ply.gg"]).as_deref(), Some("a.tun.ply.gg"));
+        assert_eq!(pick(&["192.168.0.10:25565", "203.0.113.7:25565", "play.example.net:25570"]).as_deref(), Some("play.example.net:25570"));
+        assert_eq!(pick(&["192.168.0.10:25565", "203.0.113.7:25565"]).as_deref(), Some("203.0.113.7:25565"));
+        assert_eq!(pick(&["192.168.0.10:25565"]), None, "an address at home changes, and means nothing elsewhere");
+        assert_eq!(pick(&["not an address", ""]), None);
+    }
+
+    #[test]
+    fn what_is_kept_about_joins_reads_older_files_and_keeps_the_way_in() {
+        let old: JoinedRecord = serde_json::from_str(r#"{"instanceId":"castle","files":{"mods/a.jar":"00"}}"#).unwrap();
+        assert_eq!((old.instance_id.as_str(), old.address.as_str(), &old.way, old.joined_at), ("castle", "", &None, 0));
+        let way = JoinWay::Friend { code: "abc".into(), server_id: "castle-keep".into() };
+        let record = JoinedRecord { address: "127.0.0.1:50001".into(), way: Some(way.clone()), joined_at: 5, ..old };
+        let text = serde_json::to_string(&record).unwrap();
+        assert!(text.contains(r#""way":{"kind":"friend","code":"abc","serverId":"castle-keep"}"#), "{text}");
+        assert_eq!(serde_json::from_str::<JoinedRecord>(&text).unwrap().way, Some(way));
+    }
 
     #[test]
     fn playit_addresses_are_told_from_the_players_own() {

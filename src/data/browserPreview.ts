@@ -121,7 +121,7 @@ export function home(): Promise<HomeSnapshot> {
     for (const saved of readServers(instance.id)) {
       const known = servers.find((server) => server.address.toLowerCase() === saved.address.toLowerCase());
       if (known) known.instanceIds.push(instance.id);
-      else servers.push({ ...saved, instanceIds: [instance.id], lastPlayed: null });
+      else servers.push({ ...saved, instanceIds: [instance.id], lastPlayed: null, kind: saved.address.startsWith("127.0.0.1:") ? "through-wisp" : "listed" });
     }
   }
   const worlds = sampleWorlds(instances);

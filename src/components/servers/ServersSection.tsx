@@ -6,17 +6,18 @@ import { useApp } from "../../state/AppContext";
 import { useOpenServerDiscovery } from "../../pages/ServersPage";
 import { describeLaunch } from "../launch/describe";
 import { SectionHeader } from "../ui/SectionHeader";
-import { sameServer } from "./address";
+import { askable, sameServer, toJoin } from "./address";
 import { ServerIcon } from "./ServerIcon";
 import { playersLabel, useServerStatuses } from "./useServerStatuses";
 
 const SHOWN = 4;
 
 /** Home's servers: the most recently played few, with who's on and Play. */
-export function ServersSection({ servers }: { servers: ServerSummary[] | null }) {
+export function ServersSection({ servers: all }: { servers: ServerSummary[] | null }) {
   const { navigate } = useApp();
+  const servers = all && toJoin(all);
   const shown = (servers ?? []).slice(0, SHOWN);
-  const { statuses } = useServerStatuses(shown.map((server) => server.address));
+  const { statuses } = useServerStatuses(askable(shown));
   const discover = useOpenServerDiscovery();
 
   return (
@@ -74,7 +75,7 @@ function ServerLine({ server, players, online, icon }: { server: ServerSummary; 
         <p className="truncate text-sm font-bold">{server.name}</p>
         <p className="flex items-center gap-1.5 truncate text-xs text-mute">
           {online !== undefined && <span aria-hidden="true" className={online ? "size-1.5 rounded-full bg-moss" : "size-1.5 rounded-full bg-mute-2"} />}
-          {mine && active ? <span className="font-semibold text-moss-soft">{view.label}</span> : (players ?? server.address)}
+          {mine && active ? <span className="font-semibold text-moss-soft">{view.label}</span> : (players ?? (server.kind === "through-wisp" ? "Joins through Wisp" : server.address))}
         </p>
       </div>
       {mine && active ? (

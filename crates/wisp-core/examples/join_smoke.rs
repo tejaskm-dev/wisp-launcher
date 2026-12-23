@@ -112,7 +112,7 @@ async fn main() {
     println!("linked after {:.1}s via {} (round trip {:?})", started.elapsed().as_secs_f64(), link.remote(), link.rtt());
     let manifest = link.manifest().await.expect("mod list");
     println!("mod list: {}", String::from_utf8_lossy(&manifest));
-    let (port, _forwarding) = link.forward().await.expect("forward");
+    let (port, _forwarding) = link.forward(None).await.expect("forward");
     let mut game = tokio::net::TcpStream::connect(SocketAddr::new(Ipv4Addr::LOCALHOST.into(), port)).await.unwrap();
     game.write_all(b"minecraft").await.unwrap();
     let mut answer = [0u8; 9];

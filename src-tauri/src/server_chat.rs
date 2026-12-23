@@ -562,6 +562,12 @@ fn place_of(app: &AppHandle, instance_id: &str, address: &str) -> Place {
     if local && let Some(place) = lock(&app.state::<ServerChatState>().games).get(instance_id).and_then(|game| game.through.clone()) {
         return place;
     }
+    // Back into a server joined through Wisp, from the game's own list: the same chat.
+    match hosting::joined_through(app, instance_id, address) {
+        Some(hosting::JoinWay::Friend { code, server_id }) => return Place::Friend { code, server_id },
+        Some(hosting::JoinWay::Code { code }) => return Place::Address(code),
+        None => {}
+    }
     let key = wisp_core::servers::address_key(address).unwrap_or_else(|| address.to_ascii_lowercase());
     Place::Address(key.strip_suffix(":25565").map(str::to_string).unwrap_or(key))
 }

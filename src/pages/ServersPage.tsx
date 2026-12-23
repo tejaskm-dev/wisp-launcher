@@ -1,14 +1,14 @@
 import { ModerateSection } from "../components/hosting/ModerateSection";
 import { Check, Compass, Copy, KeyRound, MoreHorizontal, Play, Plus, RefreshCw, Server, ServerCog, Square, Trash2, Users } from "lucide-react";
 import { m } from "motion/react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Ghost } from "../components/brand/Ghost";
 import { HostedServerCard } from "../components/hosting/HostedServerCard";
 import { JoinCodeDialog } from "../components/hosting/JoinCodeDialog";
 import { useHostedServers } from "../components/hosting/useHosted";
 import { describeLaunch } from "../components/launch/describe";
 import { AddServerDialog } from "../components/servers/AddServerDialog";
-import { readDiscoverMode, saveDiscoverMode, sameServer } from "../components/servers/address";
+import { askable, readDiscoverMode, saveDiscoverMode, sameServer, toJoin } from "../components/servers/address";
 import { JoinServerDialog, type JoinTarget } from "../components/servers/JoinServerDialog";
 import { RowButton, ServerRow } from "../components/servers/ServerRow";
 import { useServerStatuses } from "../components/servers/useServerStatuses";
@@ -39,8 +39,8 @@ export function useOpenServerDiscovery() {
 /** Every server in every instance's list, with live status and Quick Play. */
 export function ServersPage() {
   const { home, hostServer } = useApp();
-  const servers = home?.servers ?? null;
-  const { statuses, loading, refresh } = useServerStatuses(servers?.map((server) => server.address) ?? []);
+  const servers = useMemo(() => (home ? toJoin(home.servers) : null), [home]);
+  const { statuses, loading, refresh } = useServerStatuses(askable(servers ?? []));
   const [adding, setAdding] = useState(false);
   const [joining, setJoining] = useState<JoinTarget | null>(null);
   const [joiningCode, setJoiningCode] = useState(false);
@@ -197,6 +197,8 @@ function SavedServerRow({ server, status, onJoinWith }: { server: ServerSummary;
   const blocked = active && !mine;
   // A server hosted with Wisp: Play brings its mods and your skin along.
   const wisp = status?.wisp === true;
+  // One with no address of its own: Play asks its host's Wisp to let you in, as when you joined.
+  const through = server.kind === "through-wisp";
   const [joining, setJoining] = useState<JoinProgress | null>(null);
   const [consent, setConsent] = useState<{ server: string; files: string[] } | null>(null);
   useEffect(() => (wisp ? onJoinProgress((progress) => progress.code === server.address && setJoining(progress.step === "done" || progress.step === "failed" ? null : progress)) : undefined), [wisp, server.address]);
@@ -257,9 +259,11 @@ function SavedServerRow({ server, status, onJoinWith }: { server: ServerSummary;
     <ServerRow
       className="w-full"
       name={server.name}
-      address={server.address}
+      address={through ? "Joins through Wisp" : server.address}
       icon={server.icon}
       status={status}
+      unasked={through}
+      description={through ? "It has no public address, so Play asks its host's Wisp to let you in." : undefined}
       footer={
         <>
           <span className="flex items-center gap-1.5 rounded-full bg-cream/6 px-2.5 py-1 text-[11px] font-bold text-cream-300" title={instances.map((instance) => instance.name).join(", ")}>
@@ -304,18 +308,22 @@ function SavedServerRow({ server, status, onJoinWith }: { server: ServerSummary;
           </button>
           <Popover open={menu} anchorRef={more} placement="bottom-end" onClose={() => (setMenu(false), setConfirming(false))} label={`${server.name} options`} className="w-[240px]">
             <div role="menu" className="flex flex-col">
-              <MenuItem icon={<Play size={15} aria-hidden="true" />} label="Join with another instance" onSelect={() => (setMenu(false), onJoinWith())} />
-              <MenuItem
-                icon={copied ? <Check size={15} aria-hidden="true" /> : <Copy size={15} aria-hidden="true" />}
-                label={copied ? "Copied" : "Copy address"}
-                onSelect={() =>
-                  void navigator.clipboard.writeText(server.address).then(() => {
-                    setCopied(true);
-                    window.setTimeout(() => setCopied(false), 1500);
-                  })
-                }
-              />
-              <div className="mx-2 my-1 h-px bg-cream/8" />
+              {!through && (
+                <>
+                  <MenuItem icon={<Play size={15} aria-hidden="true" />} label="Join with another instance" onSelect={() => (setMenu(false), onJoinWith())} />
+                  <MenuItem
+                    icon={copied ? <Check size={15} aria-hidden="true" /> : <Copy size={15} aria-hidden="true" />}
+                    label={copied ? "Copied" : "Copy address"}
+                    onSelect={() =>
+                      void navigator.clipboard.writeText(server.address).then(() => {
+                        setCopied(true);
+                        window.setTimeout(() => setCopied(false), 1500);
+                      })
+                    }
+                  />
+                  <div className="mx-2 my-1 h-px bg-cream/8" />
+                </>
+              )}
               {confirming ? (
                 <div className="flex items-center gap-1 px-2 py-1.5 text-xs">
                   <span className="flex-1 font-semibold text-cream-300">Remove it?</span>

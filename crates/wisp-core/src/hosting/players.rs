@@ -128,6 +128,27 @@ pub fn add(dir: &Path, list: List, name: &str, uuid: &str, now: i64) -> std::io:
     write_values(dir, list, &values)
 }
 
+/// Whether a list has a player, by UUID: that's what the game goes by.
+pub fn has(dir: &Path, list: List, uuid: &str) -> bool {
+    let uuid = dashed(uuid);
+    read(dir, list).iter().any(|entry| dashed(&entry.uuid) == uuid)
+}
+
+/// Puts a player on the whitelist unless they're on it already (stopped servers only). True when
+/// they weren't. A list nobody can read (edited by hand, say) is left as it is, with an error.
+pub fn let_in(dir: &Path, name: &str, uuid: &str) -> std::io::Result<bool> {
+    match std::fs::read(dir.join(List::Whitelist.file())) {
+        Ok(bytes) if !bytes.trim_ascii().is_empty() => drop(serde_json::from_slice::<Vec<Value>>(&bytes)?),
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    if has(dir, List::Whitelist, uuid) {
+        return Ok(false);
+    }
+    add(dir, List::Whitelist, name, uuid, 0)?;
+    Ok(true)
+}
+
 /// Makes someone an operator at a level, 1 to 4 (stopped servers only). An entry they already
 /// have keeps its other fields.
 pub fn set_op_level(dir: &Path, name: &str, uuid: &str, level: u8) -> std::io::Result<()> {
@@ -300,6 +321,34 @@ mod tests {
         add(&dir, List::Banned, "Griefer", "00000000000000000000000000000001", 1_795_000_000_000).unwrap();
         assert_eq!(read_values(&dir, List::Banned)[0]["created"], "2026-11-18 11:06:40 +0000");
         assert!(read(&dir, List::Whitelist).is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn someone_is_let_in_once_by_uuid_and_a_broken_list_is_left_alone() {
+        let dir = std::env::temp_dir().join(format!("wisp-let-in-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("whitelist.json");
+        let owner = crate::accounts::offline_uuid("Owner");
+        // A new server has no list yet, and one that has run has an empty one.
+        assert!(let_in(&dir, "Owner", &owner).unwrap());
+        assert_eq!(read(&dir, List::Whitelist), vec![Entry { uuid: dashed(&owner), name: "Owner".into() }]);
+        std::fs::write(&file, "[]").unwrap();
+        assert!(let_in(&dir, "Owner", &owner).unwrap());
+        assert!(!let_in(&dir, "Owner", &dashed(&owner)).unwrap(), "once is enough, dashes or not");
+        // The right name with someone else's UUID wouldn't let them in: it's replaced, and the others stay.
+        let made_up = dashed(&crate::accounts::offline_uuid("owner"));
+        let friend = dashed(&crate::accounts::offline_uuid("Friend"));
+        std::fs::write(&file, serde_json::to_vec(&json!([{ "uuid": friend, "name": "Friend" }, { "uuid": made_up, "name": "owner" }])).unwrap()).unwrap();
+        assert!(!has(&dir, List::Whitelist, &owner));
+        assert!(let_in(&dir, "Owner", &owner).unwrap());
+        assert_eq!(read(&dir, List::Whitelist).iter().map(|entry| entry.name.as_str()).collect::<Vec<_>>(), ["Friend", "Owner"]);
+        assert!(has(&dir, List::Whitelist, &owner) && has(&dir, List::Whitelist, &friend));
+        // A list with a slip in it isn't thrown away.
+        let slip = r#"[{"uuid":"x","name":"Friend",}]"#;
+        std::fs::write(&file, slip).unwrap();
+        assert!(let_in(&dir, "Owner", &owner).is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), slip);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
