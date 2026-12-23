@@ -6,10 +6,10 @@ An early preview of Wisp, a fast Minecraft: Java Edition launcher.
 
 | System | File |
 |---|---|
-| macOS, Apple Silicon (M1 and later) | `Wisp_0.3.2_aarch64.dmg` |
-| macOS, Intel | `Wisp_0.3.2_x64.dmg` |
-| Windows, x64 | `Wisp_0.3.2_x64-setup.exe`, or the `.msi` |
-| Windows, ARM64 | `Wisp_0.3.2_arm64-setup.exe` |
+| macOS, Apple Silicon (M1 and later) | `Wisp_0.3.3_aarch64.dmg` |
+| macOS, Intel | `Wisp_0.3.3_x64.dmg` |
+| Windows, x64 | `Wisp_0.3.3_x64-setup.exe`, or the `.msi` |
+| Windows, ARM64 | `Wisp_0.3.3_arm64-setup.exe` |
 | Linux, x64 | the `amd64.AppImage`, `.deb` (Debian, Ubuntu) or `x86_64.rpm` (Fedora, openSUSE) |
 | Linux, ARM64 | the `aarch64.AppImage`, `arm64.deb` or `aarch64.rpm` |
 
@@ -23,12 +23,15 @@ These builds aren't code-signed yet, so your system checks with you the first ti
 
 If you have an earlier version, Wisp offers this update in its own window: Update now installs it and restarts where you were.
 
-- **Friends can join through playit**: joining a server that is reached through playit failed for everyone, on every try, because playit hung up on the way Wisp introduced itself. It now starts the way Minecraft does, so friends get in with the right mods and skins. Only the friend who joins needs this version. The notes for 0.3.1 blamed this on looking up the server's port, which was wrong.
+- **Your own server lets you in**: a new server only takes players on its whitelist, and whoever made it was never on it. Wisp now puts you on it when you create, start or play your server. Servers you already have are put right the next time they start.
+- **Servers you join stay in your lists**: join a server with Wisp and it's in the game's Multiplayer list and on Wisp's Servers page from then on. A friend's server with no public address can only be reached through Wisp, so the game's list calls it "(play from Wisp)", and Play on the Servers page lets you back in.
+- **Wisp starts in the Wisp look**: the lantern-lit shrine is what you see first on a new install, and after this update if you never changed a setting. A look you already have saved stays, and all four are in Settings under Appearance.
+
+### New in 0.3.0 to 0.3.2
+
+- **Friends can join through playit**: joining a server that is reached through playit failed for everyone, on every try, because playit hung up on the way Wisp introduced itself. It now starts the way Minecraft does, so friends get in with the right mods and skins. Only the friend who joins needs 0.3.2 or later. The notes for 0.3.1 blamed this on looking up the server's port, which was wrong.
 - **A log of what Wisp and Minecraft did**: in Settings under Logs, day by day, with search and filters. Choose how much to show, from only what went wrong to every line the game prints. It stays on your computer, and sign-in tokens, keys and what players say in chat are left out before anything is saved.
 - **Cloud sync doesn't get stuck**: a sync that had finished could keep the next one waiting when another program started at the same moment.
-
-### New in 0.3.0 and 0.3.1
-
 - **Roles show up for the people who have them**: a friend with a role sees your server on their Servers page, with how it's doing, a way in, and what their role lets them manage.
 - **Updates don't get stuck at 0 B**: Wisp passes over download addresses that never answer, and a slow or stalled download carries on over another connection. Coming from 0.3.0 or earlier, you'll notice it from the next update on.
 - **Host a server on your computer**: vanilla, plugins or mods, set up for you, with a library of plugins and mods that fetches what they need. Friends who use Wisp join with a link or a code, with no router settings to change on most connections.
