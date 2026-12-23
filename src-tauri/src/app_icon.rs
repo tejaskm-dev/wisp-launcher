@@ -1,6 +1,6 @@
 //! Wisp's icon follows the look (Settings, Appearance, Interface), and in Native its button style:
 //! while Wisp runs, the Dock on macOS, the window and taskbar on Windows and Linux, and the tray
-//! all show that icon. Classic is the icon Wisp is installed with, so picking it puts that one back.
+//! all show that icon. Wisp is installed with the Wisp look's; Classic has the plain ghost.
 //! The pictures are small WebP files built in (about 20 KB each); one is only decoded when it's put up,
 //! off the main thread, and only once a look switch has finished animating.
 
@@ -13,10 +13,10 @@ use wisp_core::settings::{Look, Material, Settings};
 
 use crate::SettingsState;
 
-/// The look's own picture (Native's in its button style), or none for Classic (the installed icon).
-fn picture(look: Look, material: Material) -> Option<&'static [u8]> {
-    Some(match look {
-        Look::Classic => return None,
+/// The look's own picture (Native's in its button style).
+fn picture(look: Look, material: Material) -> &'static [u8] {
+    match look {
+        Look::Classic => include_bytes!("../icons/looks/classic.webp"),
         Look::Modern => include_bytes!("../icons/looks/wisp.webp"),
         Look::Azure => include_bytes!("../icons/looks/azure.webp"),
         Look::Native => match material {
@@ -32,7 +32,7 @@ fn picture(look: Look, material: Material) -> Option<&'static [u8]> {
             Material::Crimson => include_bytes!("../icons/looks/native-crimson.webp"),
             Material::Deepslate => include_bytes!("../icons/looks/native-deepslate.webp"),
         },
-    })
+    }
 }
 
 /// Whether going from one set of settings to the other changes the icon.
@@ -41,7 +41,7 @@ pub fn changes(previous: &Settings, next: &Settings) -> bool {
 }
 
 /// The picture for the settings that are on now.
-fn current(app: &AppHandle) -> Option<&'static [u8]> {
+fn current(app: &AppHandle) -> &'static [u8] {
     let settings = app.state::<SettingsState>();
     let settings = settings.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     picture(settings.look, settings.material)
@@ -52,11 +52,8 @@ pub fn image(app: &AppHandle) -> Option<Image<'static>> {
     image_of(app, current(app))
 }
 
-fn image_of(app: &AppHandle, picture: Option<&[u8]>) -> Option<Image<'static>> {
-    match picture {
-        Some(webp) => decode(webp),
-        None => app.default_window_icon().map(|icon| icon.clone().to_owned()),
-    }
+fn image_of(app: &AppHandle, picture: &[u8]) -> Option<Image<'static>> {
+    decode(picture).or_else(|| app.default_window_icon().map(|icon| icon.clone().to_owned()))
 }
 
 fn decode(webp: &[u8]) -> Option<Image<'static>> {
@@ -107,7 +104,7 @@ fn put_up_after(app: &AppHandle, wait: Duration) {
 struct Ready {
     /// The tray's, and the windows' own off macOS.
     icon: Option<Image<'static>>,
-    /// The Dock's, as a PNG, or none to put the installed icon back.
+    /// The Dock's, as a PNG, or none (it couldn't be made) for the installed icon.
     #[cfg(target_os = "macos")]
     dock: Option<Vec<u8>>,
     /// The taskbar's and Alt+Tab's on Windows: the window's big icon, square, in RGBA.
@@ -121,7 +118,7 @@ impl Ready {
         let icon = image_of(app, picture);
         Ready {
             #[cfg(target_os = "macos")]
-            dock: picture.and_then(as_png),
+            dock: as_png(picture),
             #[cfg(windows)]
             taskbar: icon.as_ref().map(taskbar_pixels),
             icon,
@@ -248,13 +245,13 @@ mod tests {
 
     #[test]
     fn the_icon_changes_with_the_look_and_natives_button_style_only() {
-        let classic = Settings::default();
+        let wisp = Settings::default();
         let native = Settings { look: Look::Native, ..Settings::default() };
-        assert!(changes(&classic, &native));
+        assert!(changes(&wisp, &native));
         assert!(!changes(&native, &native.clone()));
         assert!(changes(&native, &Settings { material: Material::Oak, ..native.clone() }));
         // Another look's icon doesn't care about Native's button style.
-        assert!(!changes(&classic, &Settings { material: Material::Oak, ..classic.clone() }));
+        assert!(!changes(&wisp, &Settings { material: Material::Oak, ..wisp.clone() }));
     }
 
     #[test]
@@ -262,9 +259,8 @@ mod tests {
         let mut pictures: Vec<_> = MATERIALS.iter().map(|&material| picture(Look::Native, material)).collect();
         pictures.push(picture(Look::Modern, Material::Moss));
         pictures.push(picture(Look::Azure, Material::Moss));
-        assert_eq!(picture(Look::Classic, Material::Moss), None);
-        for png in pictures {
-            let webp = png.expect("a picture for every look but Classic");
+        pictures.push(picture(Look::Classic, Material::Moss));
+        for webp in pictures {
             let icon = decode(webp).expect("a WebP picture");
             // What the Dock is handed reads back as the same picture.
             let png = as_png(webp).expect("converts for the Dock");

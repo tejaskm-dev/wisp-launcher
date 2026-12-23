@@ -1,7 +1,7 @@
 # App icon prompts
 
 One icon per look, and one per button style in Native. Wisp shows the icon for the look that's on
-(src-tauri/src/app_icon.rs); Classic keeps the installed icon.
+(src-tauri/src/app_icon.rs). The installed icon is the Wisp look's, since 2026-12-23.
 
 ## Rules (from Apple's app icon guidance and icon-design writing)
 
@@ -51,7 +51,7 @@ The thin gold rim becomes a wide chunky game-interface bevel made of [MATERIAL],
 | Crimson | deep red brick (about #A3322A) with faint mortar lines | dark oxblood (about #2A0D0B) | warm gold |
 | Deepslate | dark blue-grey slate (about #4A5262) with faint chiselled cracks | near-black slate (about #15181D) | red |
 
-Classic: no prompt. It keeps the installed icon (the plain ghost).
+Classic: no prompt. It keeps the plain ghost, which was the installed icon before (`classic.webp`).
 
 ## When they come back
 
@@ -59,3 +59,11 @@ Each is checked against the reference: the character's outline must line up with
 must still read at 32 pixels. Then the surround is cut away, the tile squared to Apple's grid
 (824-pixel tile, 100-pixel margin at 1024) and saved at 512 pixels as WebP (quality 90, about 20 KB)
 in `src-tauri/icons/looks/` (`azure.webp`, `native-<style>.webp`).
+
+The installed icon (every file in `src-tauri/icons/`, and `looks/wisp.webp`) is made from
+`design/icons/wisp-app-icon.png`: the reference, its rim carried out to the exact tile macOS 26 and
+later cut icons to. `pnpm tauri icon design/icons/wisp-app-icon.png --output <folder>` makes the .png
+and .ico files; copy over the ones the folder here already has, but not its `icon.icns`. macOS puts
+that one's small sizes on a dark tile of its own and breaks the rim, so `icon.icns` is made with
+`iconutil` from 256 pixels and up only (`icon_128x128@2x`, `256x256`, `256x256@2x`, `512x512` and
+`512x512@2x`), which macOS scales down cleanly.
