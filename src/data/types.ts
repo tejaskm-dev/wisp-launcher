@@ -965,6 +965,8 @@ export interface ModView {
   whitelist: string[];
   banned: string[];
   console: string[];
+  /** Phones can join it. Missing from a Wisp older than this one. */
+  phones?: boolean;
 }
 
 /** What we ask a friend's Wisp to do on their server. */
@@ -1132,6 +1134,9 @@ export interface HostedView extends HostedServer {
   phonePlay: PhonePlay | null;
   /** Why this kind of server can't take phones at all. */
   phonesCannot: string | null;
+  /** What phones need to join it, in words, and whether they could on its version now. */
+  phonesNeed: string;
+  phonesFit: boolean;
 }
 
 /** What keeps a pack's mods (or a server's plugins) away from the player's files. */
@@ -1152,9 +1157,11 @@ export interface PhonePlay {
   lanHost: string | null;
   lanPort: number;
   /** "restart": it runs from before phones were turned on. */
-  state: "stopped" | "restart" | "starting" | "ready";
+  state: "stopped" | "restart" | "starting" | "ready" | "broken";
   /** Why they can't come in from anywhere. */
   problem: string | null;
+  /** Phone players the whitelist turned away, by their name on the server (".Mr_Fox"). */
+  knocks: string[];
 }
 
 /** A code to scan: an SVG path of its dark squares, `size` across. */
@@ -1187,6 +1194,14 @@ export interface CompanionCode {
 export interface PhoneCode {
   size: number;
   path: string;
+}
+
+/** The codes phones scan to join a server. */
+export interface PhoneCodes {
+  /** Joins straight away: iPhones and iPads, where Minecraft can't add servers from a link. */
+  play: PhoneCode;
+  /** Adds the server to Minecraft's list: Android and Windows. */
+  add: PhoneCode;
 }
 
 /** How a server looks in every player's Multiplayer list. */
@@ -1336,6 +1351,8 @@ export interface ServerPlayers {
   ops: PlayerEntry[];
   banned: PlayerEntry[];
   online: string[];
+  /** Phone players who go on a list once the server knows who they are. */
+  waiting: { list: PlayerList; name: string }[];
 }
 
 export interface SocialNotice {

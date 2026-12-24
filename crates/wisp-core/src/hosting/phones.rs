@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use sha2::Digest as _;
 
+use super::players::List;
 use super::properties::Properties;
 use super::{HostedServer, content};
 use crate::HttpClient;
@@ -28,8 +29,11 @@ pub const DEFAULT_PORT: u16 = 19132;
 const SIGNALING: &str = "https://nethernet.playit.gg";
 const BUILDS: &str = "https://download.geysermc.org/v2/projects";
 const GEYSER: &str = "geyser";
-/// Geyser's builds are looked at again at a start this long after the last look.
-const LOOK_AGAIN_MS: i64 = 3 * 24 * 60 * 60 * 1000;
+/// Geyser's builds are looked at again at a start this long after the last look. Phones update
+/// by themselves, and one that's newer than Geyser can't come in.
+const LOOK_AGAIN_MS: i64 = 6 * 60 * 60 * 1000;
+/// The oldest Minecraft version Geyser's plugin runs on.
+const OLDEST: &str = "1.20.5";
 
 /// Phones on a server, as Wisp set them up.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,6 +59,17 @@ pub struct Phones {
     /// The server only took signed chat before (it does again once phones are off).
     #[serde(default, skip_serializing_if = "super::is_false")]
     pub signed_chat: bool,
+    /// Phone players to put on a list once the server knows who they are, by their name there.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waiting: Vec<Waiting>,
+}
+
+/// A phone player nobody could look up when they were added.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Waiting {
+    pub list: List,
+    /// With the dot: ".Mr_Fox".
+    pub name: String,
 }
 
 /// The kind of server Geyser runs on.
@@ -68,6 +83,7 @@ enum Kind {
 
 fn kind(server: &HostedServer) -> Result<Kind, String> {
     match (server.software, server.loader) {
+        (Some(_), _) if crate::loaders::compare_versions(&server.game_version, OLDEST).is_lt() => Err(format!("Phones need a server on Minecraft {OLDEST} or newer. This one is {}.", server.game_version)),
         (Some(_), _) => Ok(Kind::Plugins),
         (None, Loader::Fabric) => Ok(Kind::Fabric),
         (None, Loader::NeoForge) => Ok(Kind::NeoForge),
@@ -79,6 +95,62 @@ fn kind(server: &HostedServer) -> Result<Kind, String> {
 /// Why phones can't join this server whatever is done about it; none when they could.
 pub fn cannot(server: &HostedServer) -> Option<String> {
     kind(server).err()
+}
+
+/// The Minecraft versions Geyser takes phones to right now.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Versions {
+    /// The one it speaks itself.
+    pub geysers: String,
+    /// The ones its newest build runs on, as a Fabric and as a NeoForge mod.
+    pub fabric: Vec<String>,
+    pub neoforge: Vec<String>,
+}
+
+pub async fn versions(client: &HttpClient) -> Result<Versions, String> {
+    let geysers = geysers_version(client).await?;
+    // Builds left behind on an older version can't take today's phones: only the newest counts.
+    let newest = async |loader: &str| {
+        let mut builds = modrinth::project_versions(client, GEYSER, &[loader], &[geysers.as_str()]).await.map_err(|error| format!("Couldn't ask Modrinth about Geyser: {error}"))?;
+        builds.sort_by(|a, b| b.date_published.cmp(&a.date_published));
+        Ok::<_, String>(builds.into_iter().next().map(|build| build.game_versions).unwrap_or_default())
+    };
+    let (fabric, neoforge) = (newest("fabric").await?, newest("neoforge").await?);
+    Ok(Versions { fabric, neoforge, geysers })
+}
+
+/// A version's line: 26.4.1 is on 26.4, and 1.21.11 on 1.21.
+fn line(version: &str) -> &str {
+    version.match_indices('.').nth(1).map_or(version, |(at, _)| &version[..at])
+}
+
+/// Whether Geyser runs on this server's Minecraft version now. As a mod it's only on its own
+/// version; as a plugin on older ones too, with ViaVersion's help. A line newer than its own moves
+/// what it holds on to, and it stops as it starts (Paper 26.4.1 with Geyser on 26.3 did).
+pub fn fits(server: &HostedServer, versions: &Versions) -> bool {
+    match kind(server) {
+        Ok(Kind::Plugins) => !crate::loaders::compare_versions(line(&server.game_version), line(&versions.geysers)).is_gt(),
+        Ok(Kind::Fabric) => versions.fabric.contains(&server.game_version),
+        Ok(Kind::NeoForge) => versions.neoforge.contains(&server.game_version),
+        Err(_) => false,
+    }
+}
+
+/// What phones need to join this server, in words, for the switch that lets them in.
+pub fn needs(server: &HostedServer, versions: Option<&Versions>) -> String {
+    const WHO: &str = "Minecraft on phones, tablets and Windows";
+    let loader = server.loader.display_name();
+    match (kind(server), versions) {
+        (Err(why), _) => why,
+        (Ok(Kind::Plugins), Some(versions)) if !fits(server, versions) => {
+            let runs = server.software.map_or("Paper", |software| software.display_name());
+            format!("Phones can join {runs} servers on Minecraft {OLDEST} to {} for now, and this one is {}. Geyser, which lets them in, isn't on it yet: this works once it is.", versions.geysers, server.game_version)
+        }
+        (Ok(Kind::Plugins), _) => format!("{WHO}, whatever version they're on. Wisp adds what lets them in and keeps it up to date. Consoles mostly can't."),
+        (Ok(_), Some(versions)) if !fits(server, versions) => format!("On {loader} servers phones can join on Minecraft {} for now, and this one is {}. A Paper server takes them on {OLDEST} to {}.", versions.geysers, server.game_version, versions.geysers),
+        (Ok(_), Some(versions)) => format!("{WHO}. On {loader} servers this works on Minecraft {} for now, with mods that add no blocks or items. Consoles mostly can't.", versions.geysers),
+        (Ok(_), None) => format!("{WHO}. On {loader} servers this only works on the Minecraft version Geyser is on, with mods that add no blocks or items."),
+    }
 }
 
 /// A port for a server's phones: Bedrock's own, unless another server here has it.
@@ -134,7 +206,7 @@ fn is_ours(file: &str) -> bool {
 }
 
 /// Puts in Geyser and Floodgate, or newer builds of them, and on Paper servers what lets their
-/// players onto another Minecraft version than Geyser's. Ones added by hand stay as they are.
+/// players onto any Minecraft version. Ones added by hand stay as they are.
 /// Says what came in.
 pub async fn install(client: &HttpClient, server: &HostedServer, dir: &Path, phones: &mut Phones) -> Result<Vec<String>, String> {
     let kind = kind(server)?;
@@ -143,27 +215,31 @@ pub async fn install(client: &HttpClient, server: &HostedServer, dir: &Path, pho
         let _ = content::set_enabled(server, dir, &item.file, true);
     }
     let before = jars(server, dir);
-    let geysers = geysers_version(client).await?;
     let mut came = Vec::new();
     match kind {
         Kind::Plugins => {
+            let geysers = geysers_version(client).await?;
             for project in [GEYSER, "floodgate"] {
                 if let Some(title) = plugin(client, server, dir, project, &before, phones).await? {
                     came.push(title);
                 }
             }
             // Geyser's players are on its own version of Minecraft. ViaVersion lets newer players
-            // onto an older server, ViaBackwards older ones onto a newer server.
-            match crate::loaders::compare_versions(&server.game_version, &geysers) {
-                std::cmp::Ordering::Equal => {}
-                std::cmp::Ordering::Less => came.extend(content::install(client, server, dir, "viaversion").await?),
-                std::cmp::Ordering::Greater => came.extend(content::install(client, server, dir, "viabackwards").await?),
+            // onto an older server, ViaBackwards older ones onto a newer server. Both, always: the
+            // server or Geyser may move on, and players on computers get the same out of it.
+            let needed = server.game_version != geysers;
+            for project in ["viaversion", "viabackwards"] {
+                match content::install(client, server, dir, project).await {
+                    Ok(names) => came.extend(names),
+                    Err(problem) if needed => return Err(problem),
+                    Err(_) => {}
+                }
             }
         }
         Kind::Fabric | Kind::NeoForge => {
-            let loader = if kind == Kind::Fabric { "fabric" } else { "neoforge" };
-            if !takes_version(client, loader, &server.game_version, &geysers).await? {
-                return Err(format!("On {} servers, Geyser only runs on Minecraft {geysers} right now. This one is {}. Paper servers can be any version.", server.loader.display_name(), server.game_version));
+            let versions = versions(client).await?;
+            if !fits(server, &versions) {
+                return Err(needs(server, Some(&versions)));
             }
             for project in [GEYSER, "floodgate"] {
                 came.extend(content::install(client, server, dir, project).await?);
@@ -182,21 +258,6 @@ pub async fn install(client: &HttpClient, server: &HostedServer, dir: &Path, pho
 async fn geysers_version(client: &HttpClient) -> Result<String, String> {
     let project = modrinth::project(client, GEYSER).await.map_err(|error| format!("Couldn't ask Modrinth about Geyser: {error}"))?;
     project.game_versions.into_iter().max_by(|a, b| crate::loaders::compare_versions(a, b)).ok_or_else(|| "Modrinth lists no Minecraft version for Geyser.".into())
-}
-
-/// Whether Geyser's newest build for a loader is also this Minecraft version's (one build can be
-/// for a few: 26.1, 26.1.1). Builds left behind on an older version can't take today's phones.
-async fn takes_version(client: &HttpClient, loader: &str, version: &str, geysers: &str) -> Result<bool, String> {
-    if version == geysers {
-        return Ok(true);
-    }
-    let newest = async |version: &str| {
-        let mut builds = modrinth::project_versions(client, GEYSER, &[loader], &[version]).await.map_err(|error| format!("Couldn't ask Modrinth about Geyser: {error}"))?;
-        builds.sort_by(|a, b| b.date_published.cmp(&a.date_published));
-        Ok::<_, String>(builds.into_iter().next().map(|build| build.id))
-    };
-    let theirs = newest(version).await?;
-    Ok(theirs.is_some() && theirs == newest(geysers).await?)
 }
 
 /// A plugin from GeyserMC's own downloads (Floodgate's plugin is nowhere else), checked against
@@ -464,6 +525,8 @@ pub enum Said {
     Registered,
     /// playit didn't take it.
     NotRegistered,
+    /// The server turned it off as it started: it doesn't run on this version.
+    Broken,
 }
 
 /// Reads a console line for what Geyser says about phones (and not a player typing the same).
@@ -476,6 +539,8 @@ pub fn read_line(line: &str) -> Option<Said> {
         Some(Said::Registered)
     } else if message.starts_with("Could not register with the external signaling service") {
         Some(Said::NotRegistered)
+    } else if message.starts_with("Error occurred while enabling Geyser-Spigot ") {
+        Some(Said::Broken)
     } else {
         None
     }
@@ -496,6 +561,12 @@ pub fn join_link(name: &str, host: &str, port: u16) -> String {
     let plain: String = name.chars().filter(|c| c.is_alphanumeric() || " -_'".contains(*c)).take(32).collect();
     let name = if plain.trim().is_empty() { "Minecraft".to_string() } else { crate::url_encode(plain.trim()) };
     format!("minecraft://?addExternalServer={name}|{host}:{port}")
+}
+
+/// The link that joins a server straight away. It's what iPhones and iPads need: Minecraft there
+/// opens the other link and then adds nothing (Mojang's bug MCPE-244672).
+pub fn play_link(host: &str, port: u16) -> String {
+    format!("minecraft://connect?serverUrl={host}&serverPort={port}")
 }
 
 pub fn code(text: &str) -> Option<Code> {
@@ -538,6 +609,9 @@ mod tests {
         assert_eq!(cannot(&server(Some(Software::Paper), Loader::Vanilla)), None);
         assert_eq!(cannot(&server(None, Loader::Fabric)), None);
         assert!(cannot(&server(None, Loader::Vanilla)).unwrap().contains("Paper"));
+        let old = |version: &str| HostedServer { game_version: version.into(), ..server(Some(Software::Paper), Loader::Vanilla) };
+        assert!(cannot(&old("1.20.4")).unwrap().contains("1.20.5"));
+        assert_eq!(cannot(&old("1.20.5")), None);
         assert!(cannot(&server(None, Loader::Forge)).unwrap().contains("Forge"));
         assert_eq!(pick_port(&[19132, 19133]), 19134);
     }
@@ -622,6 +696,7 @@ mod tests {
         assert_eq!(read_line("[17:29:32 INFO]: [Geyser-Spigot] Done (2.531s)! Run /geyser help for help!"), Some(Said::Ready));
         assert_eq!(read_line("[17:29:13] [Server thread/INFO]: Done (2.538s)! Run /geyser help for help!"), Some(Said::Ready));
         assert_eq!(read_line("[17:29:13] [nethernet-provider/ERROR]: Could not register with the external signaling service"), Some(Said::NotRegistered));
+        assert_eq!(read_line("[11:31:08] [Server thread/ERROR]: Error occurred while enabling Geyser-Spigot v2.12.2-SNAPSHOT (Is it up to date?)"), Some(Said::Broken));
         assert_eq!(read_line("[17:29:13 INFO]: [Geyser-Spigot] Registered with the external signaling service as tun_7"), Some(Said::Registered));
         assert_eq!(read_line(r#"[17:29:13 INFO]: Done (18.796s)! For help, type "help""#), None);
         assert_eq!(read_line("[17:29:13 INFO]: <Steve> Could not register with the external signaling service"), None);
@@ -646,7 +721,30 @@ mod tests {
     }
 
     #[test]
+    fn says_what_phones_need() {
+        let versions = Versions { geysers: "26.3".into(), fabric: vec!["26.3".into()], neoforge: vec![] };
+        let on = |software, loader, version: &str| HostedServer { game_version: version.into(), ..server(software, loader) };
+        let fabric = on(None, Loader::Fabric, "26.3");
+        assert!(fits(&fabric, &versions) && needs(&fabric, Some(&versions)).contains("26.3 for now"));
+        let newer = on(None, Loader::Fabric, "26.4.1");
+        assert!(!fits(&newer, &versions));
+        let why = needs(&newer, Some(&versions));
+        assert!(why.contains("26.3") && why.contains("26.4.1") && why.contains("Paper"), "{why}");
+        assert!(!fits(&on(None, Loader::NeoForge, "26.3"), &versions), "no build for it");
+        for version in ["1.20.6", "1.21.11", "26.3", "26.3.1"] {
+            assert!(fits(&on(Some(Software::Paper), Loader::Vanilla, version), &versions), "{version}");
+        }
+        // Geyser stops as it starts there, until it's on that version itself.
+        let ahead = on(Some(Software::Purpur), Loader::Vanilla, "26.4.1");
+        assert!(!fits(&ahead, &versions));
+        let why = needs(&ahead, Some(&versions));
+        assert!(why.contains("Purpur") && why.contains("1.20.5 to 26.3") && why.contains("26.4.1"), "{why}");
+        assert!(fits(&ahead, &Versions { geysers: "26.4".into(), ..versions }));
+    }
+
+    #[test]
     fn makes_a_code_to_scan() {
+        assert_eq!(play_link("malls.tun.ply.gg", 19132), "minecraft://connect?serverUrl=malls.tun.ply.gg&serverPort=19132");
         let link = join_link("Tess' Server: §lbig|one", "malls.tun.ply.gg", 19132);
         assert_eq!(link, "minecraft://?addExternalServer=Tess%27%20Server%20lbigone|malls.tun.ply.gg:19132");
         let code = code(&link).unwrap();

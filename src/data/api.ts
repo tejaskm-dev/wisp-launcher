@@ -131,7 +131,7 @@ import type {
   ServerPlayers,
   CompanionCode,
   CompanionView,
-  PhoneCode,
+  PhoneCodes,
   FenceView,
   FoundLauncher,
   LauncherImportOutcome,
@@ -548,7 +548,7 @@ export const getServerConsole = (id: string) => call<ConsoleLine[]>("get_server_
 export const getServerProperties = (id: string) => call<[string, string][]>("get_server_properties", { id }, (p) => p.serverProperties());
 export const setServerProperties = (id: string, values: [string, string][]) => call<[string, string][]>("set_server_properties", { id, values }, hostingNeedsDesktop);
 export const getServerPlayers = (id: string) => call<ServerPlayers>("get_server_players", { id }, (p) => p.serverPlayers());
-export const setServerPlayer = (id: string, list: PlayerList, name: string, add: boolean) => call<ServerPlayers>("set_server_player", { id, list, name, add }, hostingNeedsDesktop);
+export const setServerPlayer = (id: string, list: PlayerList, name: string, add: boolean) => call<ServerPlayers>("set_server_player", { id, list, name, add }, (p) => p.setServerPlayer(list, name, add));
 /** Gives a player a role, changes theirs, or takes it away (role null). */
 export const setServerMember = (id: string, name: string, role: string | null, friend: string | null = null) =>
   call<RolesChanged>("set_server_member", { id, name, role, friend }, (p) => p.setServerMember(id, name, role, friend));
@@ -563,7 +563,6 @@ export const moderateServer = (host: string, serverId: string, action: ModAction
 export const checkPhones = (id: string) => call<string[]>("check_phones", { id }, (p) => p.checkPhones());
 /** Lets phones and tablets in, or not any more. */
 export const setPhones = (id: string, on: boolean) => call<HostedView>("set_phones", { id, on }, (p) => p.setPhones(id, on));
-/** The code that adds the server to Minecraft on a phone. */
 /** The Wisp phone app: which phones are linked, and the code that links one. */
 export const getCompanion = () => call<CompanionView>("get_companion", undefined, (p) => p.companion());
 export const newCompanionCode = () => call<CompanionCode>("new_companion_code", undefined, (p) => p.companionCode());
@@ -575,7 +574,10 @@ export function onCompanion(handler: () => void): () => void {
   return () => void stop.then((unlisten) => unlisten());
 }
 
-export const getPhoneCode = (id: string) => call<PhoneCode | null>("get_phone_code", { id }, (p) => p.phoneCode());
+/** The codes phones scan to join. */
+export const getPhoneCode = (id: string) => call<PhoneCodes | null>("get_phone_code", { id }, (p) => p.phoneCode());
+/** The newest Minecraft version phones can join servers on now. */
+export const getPhonesVersion = () => call<string>("get_phones_version", undefined, () => Promise.resolve("26.3"));
 /** Sets Simple Voice Chat up: its port, a playit address for it, its settings. */
 export const setUpVoiceChat = (id: string) => call<HostedView>("set_up_voice_chat", { id }, (p) => p.setUpVoiceChat(id));
 /** "Not now": Wisp doesn't ask about voice chat on this server again. */

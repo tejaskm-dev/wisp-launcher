@@ -1,4 +1,4 @@
-import { AlertTriangle, AudioLines, Ban, Crown, Globe2, LoaderCircle, MoreHorizontal, PackageMinus, Send, Settings2, Undo2, UserMinus, UserPlus, Users } from "lucide-react";
+import { AlertTriangle, AudioLines, Ban, Crown, Globe2, LoaderCircle, MoreHorizontal, PackageMinus, Send, Settings2, Smartphone, Undo2, UserMinus, UserPlus, Users } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { dismissVoiceChat, getPlayit, getReceivedReports, getServerProperties, getSocial, inviteToServer, linkPlayit, onConnectionEntry, onPlayit, putBackServerMod, sendServerCommand, setServerPlayer, setServerProperties, setUpServerAddress, setUpVoiceChat } from "../../data/api";
 import type { HostedView, PlayitView, ReceivedReport, SocialView } from "../../data/types";
@@ -12,9 +12,9 @@ import { Panel } from "../ui/Page";
 import { Skeleton } from "../ui/Skeleton";
 import { Toggle } from "../ui/Toggle";
 import { CopyLine } from "./AddressPanel";
-import { missingAddress, playitWorks } from "./describe";
+import { missingAddress, playerLabel, playitWorks } from "./describe";
 import { RetryLine } from "./PlayitControls";
-import { PhonesSwitch, PhonesTile } from "./Phones";
+import { PhonesSwitch, PhonesTile, useLetIn } from "./Phones";
 
 const message = (failure: unknown) => (failure instanceof Error ? failure.message : String(failure));
 
@@ -335,6 +335,8 @@ function NeedsALook({ server, onChange, onOpen }: { server: HostedView; onChange
     }
   };
 
+  const { letting, letIn } = useLetIn(server);
+  const knocks = server.whitelist ? (server.phonePlay?.knocks ?? []) : [];
   const strict = server.reach?.strictRouter && !server.reach.routerOpened && !server.address;
   const crashed = server.state === "crashed" && server.failure;
   // Simple Voice Chat talks on a port of its own: asked once per server.
@@ -343,7 +345,7 @@ function NeedsALook({ server, onChange, onOpen }: { server: HostedView; onChange
   const addressStuck = !server.address && !server.playitOff && playitReady && server.addressProblem !== null;
   const askVoice = server.voiceChat && !server.voice && !server.voiceAsked;
   const voiceLocal = server.voiceChat && server.voice && !server.voice.address;
-  const nothing = !crashed && server.setAside.length === 0 && recent.length === 0 && !strict && !askVoice && !voiceLocal && !playitLost && !addressStuck;
+  const nothing = !crashed && knocks.length === 0 && server.setAside.length === 0 && recent.length === 0 && !strict && !askVoice && !voiceLocal && !playitLost && !addressStuck;
   return (
     <Panel title="Needs a look" icon={<AlertTriangle size={19} aria-hidden="true" />}>
       {nothing ? (
@@ -358,6 +360,17 @@ function NeedsALook({ server, onChange, onOpen }: { server: HostedView; onChange
               </Button>
             </li>
           )}
+          {knocks.map((name) => (
+            <li key={name} className="flex items-center gap-3 py-2.5">
+              <Smartphone size={15} className="shrink-0 text-mute" aria-hidden="true" />
+              <p className="min-w-0 flex-1 text-sm leading-relaxed">
+                <span className="font-semibold">{playerLabel(name)}</span> tried to join on a phone, and isn't on the whitelist.
+              </p>
+              <Button className="h-8 px-3 text-xs" disabled={letting !== null} onClick={() => void letIn(name)}>
+                {letting === name ? "Letting them in…" : "Let them in"}
+              </Button>
+            </li>
+          ))}
           {playitLost && (
             <li className="flex items-center gap-3 py-2.5">
               <p className="min-w-0 flex-1 text-sm leading-relaxed">playit.gg doesn't know this computer any more, so nobody can use this server's address. Link it again, signed in to playit so it lasts.</p>

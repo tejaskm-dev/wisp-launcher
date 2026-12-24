@@ -1,12 +1,14 @@
 import { Check, Copy, LoaderCircle, QrCode, Smartphone } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { checkPhones, getPhoneCode, setPhones, setServerPlayer } from "../../data/api";
-import type { HostedView, PhoneCode } from "../../data/types";
+import type { HostedView, PhoneCodes, PlayerList, ServerPlayers } from "../../data/types";
 import { useApp } from "../../state/AppContext";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
+import { Segmented, type SegmentOption } from "../ui/Segmented";
 import { Skeleton } from "../ui/Skeleton";
 import { Toggle } from "../ui/Toggle";
+import { playerLabel } from "./describe";
 
 const message = (failure: unknown) => (failure instanceof Error ? failure.message : String(failure));
 
@@ -15,6 +17,37 @@ const listed = (names: string[]) => {
   const more = names.length - shown.length;
   return more > 0 ? `${shown.join(", ")} and ${more} more` : shown.length > 1 ? `${shown.slice(0, -1).join(", ")} and ${shown[shown.length - 1]}` : (shown[0] ?? "");
 };
+
+/** Says what came of adding a phone player: they're on the list, or will be once they knock. */
+export function toldAbout(players: ServerPlayers, list: PlayerList, name: string): { tone: "success" | "info"; title: string; body: string } {
+  const tag = playerLabel(name);
+  const server = name.replace(/ /g, "_").toLowerCase();
+  if (players.waiting.some((entry) => entry.list === list && entry.name.toLowerCase() === server)) {
+    const then = list === "whitelist" ? "Ask them to join: they're turned away once, and Wisp lets them in from then on." : "It happens by itself when they next join.";
+    return { tone: "info", title: `The server doesn't know ${tag} yet`, body: then };
+  }
+  if (list === "whitelist") return { tone: "success", title: `${tag} can join`, body: "They're on the whitelist." };
+  return { tone: "success", title: list === "ops" ? `${tag} is an operator` : `${tag} is banned`, body: "The server has them on its list." };
+}
+
+/** Phone players the whitelist turned away, each a click from being let in. */
+export function useLetIn(server: HostedView) {
+  const { notify } = useApp();
+  const [letting, setLetting] = useState<string | null>(null);
+  const letIn = async (name: string) => {
+    setLetting(name);
+    try {
+      notify(toldAbout(await setServerPlayer(server.id, "whitelist", name, true), "whitelist", name));
+      return true;
+    } catch (failure: unknown) {
+      notify({ tone: "info", title: `Couldn't let ${playerLabel(name)} in`, body: message(failure) });
+      return false;
+    } finally {
+      setLetting(null);
+    }
+  };
+  return { letting, letIn };
+}
 
 /**
  * The one switch that lets phones in: Wisp puts Geyser in the server, gets it an address and
@@ -62,11 +95,12 @@ export function PhonesSwitch({ server, onChange }: { server: HostedView; onChang
               {on ? "Turning it off…" : "Setting it up…"}
             </span>
           ) : (
-            "Minecraft on phones, tablets and Windows. Consoles mostly can't."
+            // On, but Geyser doesn't run on this version yet.
+            (on && (server.phonePlay?.state === "broken" ? server.phonePlay.problem : null)) || server.phonesNeed
           ))
         }
         checked={on}
-        disabled={busy || Boolean(server.phonesCannot && !on)}
+        disabled={busy || (!on && (server.phonesCannot !== null || !server.phonesFit))}
         onChange={(to) => void turn(to)}
       />
       {lacking && (
@@ -94,8 +128,10 @@ export function PhonesTile({ server }: { server: HostedView }) {
   const phones = server.phonePlay;
   if (!phones) return null;
   const host = phones.host ?? phones.lanHost;
-  const says =
-    phones.state === "restart"
+  const notYet = phones.state === "broken" || (!server.phonesFit && phones.state !== "ready");
+  const says = notYet
+    ? `Not on Minecraft ${server.gameVersion} yet`
+    : phones.state === "restart"
       ? "Works once the server restarts"
       : phones.state === "starting"
         ? "Getting ready…"
@@ -114,10 +150,12 @@ export function PhonesTile({ server }: { server: HostedView }) {
           <code className="block truncate font-mono text-sm text-cream-200">{host ?? "No address yet"}</code>
           <p className="mt-0.5 truncate text-xs text-mute">{says}</p>
         </div>
-        <button type="button" onClick={() => setOpen(true)} className="flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-cream px-3 text-xs font-bold text-ink-900">
-          <QrCode size={13} aria-hidden="true" />
-          Scan
-        </button>
+        {!notYet && (
+          <button type="button" onClick={() => setOpen(true)} className="flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-cream px-3 text-xs font-bold text-ink-900">
+            <QrCode size={13} aria-hidden="true" />
+            Scan
+          </button>
+        )}
       </div>
       <PhonesDialog server={server} open={open} onClose={() => setOpen(false)} />
     </>
@@ -149,21 +187,27 @@ function Typed({ label, value }: { label: string; value: string }) {
   );
 }
 
+type Kind = "apple" | "other";
+const KINDS: SegmentOption<Kind>[] = [
+  { value: "apple", label: "iPhone or iPad" },
+  { value: "other", label: "Android or Windows" },
+];
+
 /** The code to scan, and the same to type; and on a whitelisted server, a way to let someone in. */
 function PhonesDialog({ server, open, onClose }: { server: HostedView; open: boolean; onClose: () => void }) {
-  const { notify } = useApp();
   const phones = server.phonePlay;
-  const [code, setCode] = useState<PhoneCode | null | undefined>(undefined);
+  const [kind, setKind] = useState<Kind>("apple");
+  const [codes, setCodes] = useState<PhoneCodes | null | undefined>(undefined);
   const [tag, setTag] = useState("");
-  const [adding, setAdding] = useState(false);
   const field = useRef<HTMLInputElement>(null);
+  const { letting, letIn } = useLetIn(server);
   const at = phones ? `${phones.host}:${phones.port} ${phones.lanHost}:${phones.lanPort}` : "";
   useEffect(() => {
     if (!open) return;
     let active = true;
     getPhoneCode(server.id).then(
-      (found) => active && setCode(found),
-      () => active && setCode(null),
+      (found) => active && setCodes(found),
+      () => active && setCodes(null),
     );
     return () => {
       active = false;
@@ -172,26 +216,19 @@ function PhonesDialog({ server, open, onClose }: { server: HostedView; open: boo
   if (!phones) return null;
   const host = phones.host ?? phones.lanHost;
   const port = phones.host ? phones.port : phones.lanPort;
+  // Minecraft on iPhones opens an add-server link and adds nothing, so theirs joins instead.
+  const code = codes && (kind === "apple" ? codes.play : codes.add);
 
-  const letIn = async (event: FormEvent) => {
+  const add = async (event: FormEvent) => {
     event.preventDefault();
-    const name = tag.trim().replace(/ /g, "_");
-    setAdding(true);
-    try {
-      await setServerPlayer(server.id, "whitelist", `.${name}`, true);
-      setTag("");
-      notify({ tone: "success", title: `${tag.trim()} can join`, body: "They're on the whitelist." });
-    } catch (failure: unknown) {
-      notify({ tone: "info", title: `Couldn't add ${tag.trim()}`, body: message(failure) });
-      field.current?.focus();
-    } finally {
-      setAdding(false);
-    }
+    if (await letIn(`.${tag.trim().replace(/^\./, "")}`)) setTag("");
+    else field.current?.focus();
   };
 
   return (
-    <Dialog open={open} onClose={onClose} title="Join on a phone" description={phones.host ? "Point the phone's camera at the code. Minecraft opens with the server in its list." : "For phones on the same Wi-Fi as this computer. Point the camera at the code, and Minecraft opens with the server in its list."}>
+    <Dialog open={open} onClose={onClose} title="Join on a phone" description={phones.host ? "Works from anywhere while the server runs." : "For phones on the same Wi-Fi as this computer, while the server runs."}>
       <div className="flex flex-col gap-5">
+        <Segmented label="What they play on" value={kind} options={KINDS} onChange={setKind} />
         <div className="grid items-center gap-5 sm:grid-cols-[196px_minmax(0,1fr)]">
           {code === undefined ? (
             <Skeleton className="mx-auto size-[196px] rounded-2xl" />
@@ -205,42 +242,63 @@ function PhonesDialog({ server, open, onClose }: { server: HostedView; open: boo
               <Smartphone size={30} aria-hidden="true" />
             </div>
           )}
-          <div className="min-w-0">
-            <p className="text-sm font-semibold">Or type it in</p>
-            <p className="mt-0.5 text-xs leading-relaxed text-mute">If the camera doesn't open Minecraft: Play, Servers, Add Server.</p>
-            <div className="mt-1.5 flex flex-col divide-y divide-cream/7">
-              <Typed label="Server address" value={host ?? "No address yet"} />
-              <Typed label="Port" value={String(port)} />
+          <div className="flex min-w-0 flex-col gap-3 sm:min-h-[232px]">
+            <div>
+              <p className="text-sm font-semibold">{kind === "apple" ? "Scan it to join" : "Scan it to add the server"}</p>
+              <p className="mt-0.5 text-xs leading-relaxed text-mute">
+                {kind === "apple" ? "Point the camera at the code and Minecraft joins. If it stops at the title screen, scan once more." : "Point the camera at the code. Minecraft opens with the server in its list."}
+              </p>
+            </div>
+            <div>
+              <p className="text-sm font-semibold">{kind === "apple" ? "Type it in to keep it" : "Or type it in"}</p>
+              <p className="mt-0.5 text-xs leading-relaxed text-mute">
+                {kind === "apple" ? "Minecraft on iPhone can't save servers from a link right now. In Minecraft: Play, Servers, Add Server." : "In Minecraft: Play, Servers, Add Server."}
+              </p>
+              <div className="mt-1 flex flex-col divide-y divide-cream/7">
+                <Typed label="Server address" value={host ?? "No address yet"} />
+                <Typed label="Port" value={String(port)} />
+              </div>
             </div>
           </div>
         </div>
         {phones.problem && <p className="text-xs leading-relaxed text-amber-soft">{phones.problem}</p>}
         {!phones.host && !phones.problem && <p className="text-xs leading-relaxed text-mute">For phones that aren't on this Wi-Fi, give the server a public address on Connections. Phones then get one too.</p>}
         {server.whitelist && (
-          <form onSubmit={(event) => void letIn(event)} className="flex flex-col gap-2 border-t border-cream/7 pt-4">
+          <div className="flex flex-col gap-2 border-t border-cream/7 pt-4">
             <label htmlFor="phone-gamertag" className="text-sm font-semibold">
               Only whitelisted players can join
             </label>
-            <div className="flex gap-2">
+            {phones.knocks.map((name) => (
+              <div key={name} className="flex items-center gap-3 text-sm">
+                <p className="min-w-0 flex-1 truncate">
+                  <span className="font-semibold">{playerLabel(name)}</span> <span className="text-mute">tried to join</span>
+                </p>
+                <Button className="h-8 px-3.5 text-xs" disabled={letting !== null} onClick={() => void letIn(name)}>
+                  {letting === name ? "Letting them in…" : "Let them in"}
+                </Button>
+              </div>
+            ))}
+            <form onSubmit={(event) => void add(event)} className="flex gap-2">
               <input
                 ref={field}
                 id="phone-gamertag"
                 value={tag}
                 onChange={(event) => setTag(event.target.value)}
                 placeholder="Their gamertag"
-                maxLength={16}
+                maxLength={20}
                 autoComplete="off"
                 spellCheck={false}
                 className="ui-field h-10 min-w-0 flex-1 rounded-xl border border-cream/12 bg-ink-900/60 px-3.5 text-sm outline-none transition-colors placeholder:text-mute-2 focus:border-cream/35"
               />
-              <Button type="submit" className="h-10 px-4 text-xs" disabled={adding || tag.trim().length < 3 || server.state !== "running"}>
-                {adding ? "Adding…" : "Let them in"}
+              <Button type="submit" variant={phones.knocks.length > 0 ? "secondary" : "primary"} className="h-10 px-4 text-xs" disabled={letting !== null || !tag.trim()}>
+                {letting !== null && !phones.knocks.includes(letting) ? "Adding…" : "Add"}
               </Button>
-            </div>
-            {server.state !== "running" && <p className="text-xs text-mute">Start the server to add phone players.</p>}
-          </form>
+            </form>
+          </div>
         )}
-        <p className="text-xs leading-relaxed text-mute">They sign in with their Xbox account and don't need Java Edition. On the server their names start with a dot.</p>
+        <p className="text-xs leading-relaxed text-mute">
+          They need Minecraft kept up to date on the phone, whatever version this server runs, and an Xbox account. They don't need Java Edition. On the server their names start with a dot.
+        </p>
       </div>
     </Dialog>
   );

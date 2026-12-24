@@ -2445,6 +2445,7 @@ fn main() {
             hosting::phones::check_phones,
             hosting::phones::set_phones,
             hosting::phones::get_phone_code,
+            hosting::phones::get_phones_version,
             hosting::voice::set_up_voice_chat,
             hosting::voice::dismiss_voice_chat,
             hosting::voice::remove_voice_chat,

@@ -308,6 +308,9 @@ pub struct HostedView {
     phone_play: Option<phones::PhoneView>,
     /// Why this kind of server can't take phones at all.
     phones_cannot: Option<String>,
+    /// What phones need to join it, in words, and whether they could on its version now.
+    phones_need: String,
+    phones_fit: bool,
 }
 
 fn state_name(live: Option<&Live>, exit: Option<&Exit>) -> &'static str {
@@ -345,6 +348,7 @@ fn view(app: &AppHandle, server: HostedServer) -> HostedView {
     let address_problem = lock(&hosting.address_problems).get(&server.id).cloned();
     let address_retry_at = lock(&hosting.address_next).get(&server.id).copied();
     let phone_problem = lock(&hosting.phone_problems).get(&server.id).cloned();
+    let (phones_need, phones_fit) = phones::needs(app, &server);
     let live = lock(&hosting.live);
     let current = live.get(&server.id);
     let state = state_name(current, exit.as_ref());
@@ -387,6 +391,8 @@ fn view(app: &AppHandle, server: HostedServer) -> HostedView {
         voice_chat: core_hosting::voice::has_voice_chat(&server, &dir),
         phone_play: phones::seen(app, &server, current, phone_problem),
         phones_cannot: core_hosting::phones::cannot(&server),
+        phones_need,
+        phones_fit,
         server,
     }
 }
@@ -2476,6 +2482,16 @@ pub struct PlayersView {
     ops: Vec<players::Entry>,
     banned: Vec<players::Entry>,
     online: Vec<String>,
+    /// Phone players who go on a list once the server knows who they are.
+    waiting: Vec<core_hosting::phones::Waiting>,
+}
+
+impl PlayersView {
+    /// Whether a phone player goes on a list only once the server has seen them.
+    fn expects(&self, list: List, name: &str) -> bool {
+        let name = core_hosting::gamertags::clean(name).map(|tag| core_hosting::gamertags::player_name(&tag));
+        name.is_some_and(|name| self.waiting.iter().any(|waiting| waiting.list == list && waiting.name.eq_ignore_ascii_case(&name)))
+    }
 }
 
 #[tauri::command]
@@ -2486,6 +2502,7 @@ pub async fn get_server_players(id: String, app: AppHandle) -> Result<PlayersVie
         ops: players::read(&dir, List::Ops),
         banned: players::read(&dir, List::Banned),
         online: process_of(&app, &id).map(|process| process.players()).unwrap_or_default(),
+        waiting: phones::waiting(&app, &id),
     })
 }
 
@@ -2495,15 +2512,13 @@ pub async fn get_server_players(id: String, app: AppHandle) -> Result<PlayersVie
 pub async fn set_server_player(id: String, list: List, name: String, add: bool, app: AppHandle) -> Result<PlayersView, String> {
     let name = name.trim().to_string();
     if !players::valid_name(&name) {
-        return Err("Minecraft names are 3 to 16 letters, numbers or underscores.".into());
+        return Err(if name.starts_with('.') { "Gamertags are letters, numbers and spaces." } else { "Minecraft names are 3 to 16 letters, numbers or underscores." }.into());
     }
     let paths = app.state::<Paths>();
     let dir = store(&paths).dir_of(&id).ok_or(GONE)?;
-    // Players on phones (their names start with a dot) are only known to the running server.
+    // Players on phones have a dot before their name, and are found another way.
     if name.starts_with('.') {
-        let process = process_of(&app, &id).filter(|process| process.state() == RunState::Running).ok_or("Start the server first: players on phones are added while it runs.")?;
-        process.send(&list.command(add, &name)).await.map_err(|error| error.to_string())?;
-        tokio::time::sleep(Duration::from_millis(900)).await;
+        phones::set_player(&app, &id, list, &name, add).await?;
         emit(&app, &id, Change::Changed);
         return get_server_players(id, app).await;
     }
@@ -2677,8 +2692,13 @@ async fn players_changed(app: &AppHandle, id: &str, joined: Vec<String>) {
         return;
     };
     for name in joined {
-        crate::learn_name(app, &name);
         netlog(app, Some(id), Level::Info, "players", &format!("{name} joined the game."));
+        if name.starts_with('.') {
+            phones::joined(app, id, &name).await;
+            roles::joined(app, id, &name).await;
+            continue;
+        }
+        crate::learn_name(app, &name);
         roles::joined(app, id, &name).await;
         for list in [List::Ops, List::Whitelist, List::Banned] {
             if players::named_otherwise(&dir, list, &name)

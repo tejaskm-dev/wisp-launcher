@@ -1,10 +1,11 @@
-import { Blocks, Box, ChevronDown, ExternalLink, FileArchive, Globe2, Layers, Puzzle, Server, ShieldCheck, type LucideIcon } from "lucide-react";
+import { Blocks, Box, ChevronDown, ExternalLink, FileArchive, Globe2, Layers, Puzzle, Server, ShieldCheck, Smartphone, type LucideIcon } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import {
   canAddOfflineAccounts,
   createHostedServer,
   createServerFromModpack,
+  getPhonesVersion,
   getPlayit,
   getServerSoftwareVersions,
   getVersions,
@@ -29,7 +30,7 @@ import { Chips, type ChipOption } from "../ui/Chips";
 import { Dialog } from "../ui/Dialog";
 import { Segmented, type SegmentOption } from "../ui/Segmented";
 import { Select, type SelectOption } from "../ui/Select";
-import { playitWorks } from "./describe";
+import { phonesNote, playitWorks } from "./describe";
 import { LookEditor, type Look } from "./LookEditor";
 import { ServerListPreview } from "./ServerListPreview";
 import { builtinServerIcon } from "./serverIcons";
@@ -123,6 +124,14 @@ export function NewServerDialog({ open, onClose, instanceId: startInstance, worl
 
   const [versions] = useResource(getVersions);
   const [version, setVersion] = useState<string | null>(null);
+  const [phonesVersion, setPhonesVersion] = useState<string | null>(null);
+  useEffect(() => {
+    let active = true;
+    getPhonesVersion().then((found) => active && setPhonesVersion(found), () => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
   // Paper and its kin list the versions they have builds for.
   const [softwareVersions, setSoftwareVersions] = useState<string[] | null>(null);
   useEffect(() => {
@@ -204,6 +213,7 @@ export function NewServerDialog({ open, onClose, instanceId: startInstance, worl
   // How it looks in the game's server list. Until it's changed it follows the rest: the server's name,
   // and the icon of the instance it's made from (or its kind's). A modpack may bring its own icon.
   const shownName = name.trim() || suggestedName;
+  const runsLoader = fromInstance?.loader ?? (kind === "mods" ? loader : kind === "modpack" ? (pack?.pack?.loader ?? "vanilla") : "vanilla");
   const runsVersion = kind === "modpack" ? (pack?.pack?.gameVersion ?? null) : (fromInstance?.gameVersion ?? shownVersion);
   const font = useGameFont(runsVersion);
   const [ownWords, setOwnWords] = useState<{ message: Message; name: string } | null>(null);
@@ -421,6 +431,13 @@ export function NewServerDialog({ open, onClose, instanceId: startInstance, worl
               It becomes an instance too, which is what players join with: friends get its mods by themselves. The server runs the ones that work on a server, with the pack's own server files.
             </p>
           </div>
+        )}
+
+        {(kind !== "modpack" || pack) && (
+          <p className="ui-well flex items-start gap-2.5 rounded-xl bg-ink-900/60 px-3.5 py-2.5 text-xs leading-relaxed text-mute">
+            <Smartphone size={14} className="mt-0.5 shrink-0" aria-hidden="true" />
+            {phonesNote({ software: kind === "plugins" ? software : null, loader: runsLoader, version: runsVersion }, phonesVersion)}
+          </p>
         )}
 
         <TextField label="Name" value={name} onChange={setName} placeholder={suggestedName} maxLength={48} />

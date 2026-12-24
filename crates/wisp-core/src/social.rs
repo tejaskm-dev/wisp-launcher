@@ -392,6 +392,9 @@ pub struct ModView {
     /// The console's last lines, for roles that may use it.
     #[serde(default)]
     pub console: Vec<String>,
+    /// Phones can join it, so somebody can be added by their gamertag.
+    #[serde(default)]
+    pub phones: bool,
 }
 
 impl ModView {
@@ -409,6 +412,7 @@ impl ModView {
             whitelist: names(self.whitelist),
             banned: names(self.banned),
             console: self.console.into_iter().rev().take(200).rev().map(|text| line(&text, 1000)).collect(),
+            phones: self.phones,
         }
     }
 }
@@ -1701,7 +1705,7 @@ mod tests {
         let asked = b.apply("m1", alice, bob, Message::Moderate { server_id: "build".into(), session: "s1".into(), action: ModAction::Kick { name: "Steve".into() } }, 11);
         assert!(matches!(asked, Applied::ModerateRequested { ref action, .. } if *action == ModAction::Kick { name: "Steve".into() }));
         assert_eq!(b.apply("m2", eve, bob, Message::Moderate { server_id: "build".into(), session: "s2".into(), action: ModAction::Stop }, 11), Applied::Nothing);
-        let view = ModView { name: "Build".into(), state: "running".into(), players: vec!["Ste\u{1b}ve".into()], max_players: 10, role: "Moderator".into(), powers: vec![Power::Kick], whitelist: vec![], banned: vec![], console: vec![] };
+        let view = ModView { name: "Build".into(), state: "running".into(), players: vec!["Ste\u{1b}ve".into()], max_players: 10, role: "Moderator".into(), powers: vec![Power::Kick], whitelist: vec![], banned: vec![], console: vec![], phones: false };
         let answered = b.apply("m3", alice, bob, Message::ModerateAnswer { session: "s1".into(), view: Some(view), error: None }, 12);
         let Applied::ModerateAnswered { view: Some(view), .. } = answered else { panic!("answered") };
         assert_eq!(view.players, vec!["Steve"], "the host's words are cleaned");

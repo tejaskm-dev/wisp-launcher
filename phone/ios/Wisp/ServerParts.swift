@@ -464,9 +464,9 @@ struct Connections: View {
             if playit.builtIn.on, playit.linked.on, playit.problem.some == nil { Playit(id: id, playit: playit) }
             if check.exists { Small(check.reachable.on ? "It answers from the internet, as a game would see it." : check.hint.text) }
 
-            Heading("Phones and consoles")
+            Heading("Phones and tablets")
             Frame {
-                Switch(title: "Phones can join", sub: phoneWords(server), on: server.phonePlay.exists) { on in Task { await wisp.act(id, "set_phones", ["on": .flag(on)]) } }.disabled(server.phonesCannot.some != nil)
+                Switch(title: "Phones can join", sub: phoneWords(server), on: server.phonePlay.exists) { on in Task { await wisp.act(id, "set_phones", ["on": .flag(on)]) } }.disabled(server.phonesCannot.some != nil || (!server.phonePlay.exists && server.phonesFit.exists && !server.phonesFit.on))
                 if let host = server.phonePlay.host.some ?? server.phonePlay.lanHost.some { Copy(label: "Address for phones", value: "\(host), port \(server.phonePlay.host.some == nil ? server.phonePlay.lanPort.int : server.phonePlay.port.int)") }
             }
             if server.voiceChat.on || server.voice.exists {
@@ -513,7 +513,7 @@ struct Connections: View {
 
     private func phoneWords(_ server: JSON) -> String {
         if let why = server.phonesCannot.some { return why }
-        guard server.phonePlay.exists else { return "Minecraft on phones, tablets and consoles." }
+        guard server.phonePlay.exists else { return server.phonesNeed.some ?? "Minecraft on phones, tablets and Windows." }
         return server.phonePlay.problem.some ?? ["ready": "Ready", "starting": "Getting ready", "restart": "Restart the server once", "stopped": "Ready when the server is on"][server.phonePlay.state.text] ?? ""
     }
 

@@ -28,8 +28,6 @@ impl List {
     /// The console command that adds or takes a name off the list while the server runs.
     pub fn command(self, add: bool, name: &str) -> String {
         match (self, add) {
-            // Floodgate keeps the names of players on phones, by their gamertag.
-            (Self::Whitelist, _) if name.starts_with('.') => format!("fwhitelist {} {}", if add { "add" } else { "remove" }, name.trim_start_matches('.')),
             (Self::Whitelist, true) => format!("whitelist add {name}"),
             (Self::Whitelist, false) => format!("whitelist remove {name}"),
             (Self::Ops, true) => format!("op {name}"),
@@ -43,7 +41,7 @@ impl List {
 /// A name a server can have a player under: a Minecraft one, or a phone player's (Floodgate puts
 /// a dot before those).
 pub fn valid_name(name: &str) -> bool {
-    crate::accounts::valid_username(name.strip_prefix('.').unwrap_or(name))
+    if name.starts_with('.') { super::gamertags::clean(name).is_some() } else { crate::accounts::valid_username(name) }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -404,7 +402,6 @@ mod tests {
     fn commands_and_uuids() {
         assert_eq!(List::Whitelist.command(true, "Alex"), "whitelist add Alex");
         assert_eq!(List::Banned.command(false, "Alex"), "pardon Alex");
-        assert_eq!(List::Whitelist.command(true, ".Alex"), "fwhitelist add Alex");
         assert_eq!(List::Banned.command(true, ".Alex"), "ban .Alex");
         assert!(valid_name(".Alex") && valid_name("Alex") && !valid_name("..Alex") && !valid_name(".Alex; op me"));
         assert_eq!(dashed("B50AD385829D3141A2167E7D7539BA7F"), "b50ad385-829d-3141-a216-7e7d7539ba7f");

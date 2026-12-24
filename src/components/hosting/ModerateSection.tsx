@@ -1,4 +1,4 @@
-import { Ban, LoaderCircle, Play, RefreshCw, RotateCcw, Send, ShieldCheck, Square, UserMinus, UserPlus, Undo2 } from "lucide-react";
+import { Ban, LoaderCircle, Play, RefreshCw, RotateCcw, Send, ShieldCheck, Smartphone, Square, UserMinus, UserPlus, Undo2 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { getModeratedServers, moderateServer, onSocialChange } from "../../data/api";
 import type { ModAction, ModeratedServer, ModView, RolePower } from "../../data/types";
@@ -7,6 +7,8 @@ import { useApp } from "../../state/AppContext";
 import { requestFriendsView } from "../../state/friendsNav";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
+import { Select } from "../ui/Select";
+import { onPhone, playerLabel } from "./describe";
 
 const message = (failure: unknown) => (failure instanceof Error ? failure.message : String(failure));
 
@@ -111,6 +113,7 @@ function ModerateDialog({ server, onClose }: { server: ModeratedServer; onClose:
   const [failure, setFailure] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [name, setName] = useState("");
+  const [plays, setPlays] = useState<"computer" | "phone">("computer");
   const [command, setCommand] = useState("");
   const consoleEnd = useRef<HTMLDivElement>(null);
 
@@ -146,11 +149,13 @@ function ModerateDialog({ server, onClose }: { server: ModeratedServer; onClose:
   const may = (power: RolePower) => powers.includes(power) || (powers.includes("operator") && power !== "wisp-console" && power !== "wisp-power");
   const running = view?.state === "running";
   const stopped = view?.state === "stopped" || view?.state === "crashed";
+  const phone = plays === "phone" && view?.phones === true;
 
   const addToWhitelist = (event: FormEvent) => {
     event.preventDefault();
-    const who = name.trim();
-    if (who) void ask({ kind: "whitelist", name: who, add: true }, `Added ${who} to the whitelist`).then((done) => done && setName(""));
+    const typed = name.trim();
+    const who = phone ? `.${typed.replace(/^\./, "")}` : typed;
+    if (typed) void ask({ kind: "whitelist", name: who, add: true }, `Added ${playerLabel(who)} to the whitelist`).then((done) => done && setName(""));
   };
   const run = (event: FormEvent) => {
     event.preventDefault();
@@ -241,9 +246,22 @@ function ModerateDialog({ server, onClose }: { server: ModeratedServer; onClose:
             <h3 className="text-[13px] font-semibold text-mute">Whitelist</h3>
             <form onSubmit={addToWhitelist} className="flex gap-2">
               <label className="ui-field flex h-10 min-w-0 flex-1 items-center rounded-xl border border-cream/12 bg-ink-900/60 px-3 focus-within:border-cream/35">
-                <span className="sr-only">Minecraft name</span>
-                <input value={name} maxLength={16} onChange={(event) => setName(event.target.value)} placeholder="Minecraft name" spellCheck={false} className="min-w-0 flex-1 bg-transparent text-sm text-cream outline-none placeholder:text-mute-2" />
+                <span className="sr-only">{phone ? "Their gamertag" : "Minecraft name"}</span>
+                <input value={name} maxLength={phone ? 20 : 16} onChange={(event) => setName(event.target.value)} placeholder={phone ? "Their gamertag" : "Minecraft name"} spellCheck={false} className="min-w-0 flex-1 bg-transparent text-sm text-cream outline-none placeholder:text-mute-2" />
               </label>
+              {view.phones && (
+                <div className="w-40">
+                  <Select
+                    label="Plays on"
+                    value={plays}
+                    options={[
+                      { value: "computer", label: "On a computer" },
+                      { value: "phone", label: "On a phone" },
+                    ]}
+                    onChange={(on) => setPlays(on as "computer" | "phone")}
+                  />
+                </div>
+              )}
               <Button type="submit" variant="secondary" icon={UserPlus} disabled={!name.trim() || busy !== null}>
                 Add
               </Button>
@@ -251,8 +269,9 @@ function ModerateDialog({ server, onClose }: { server: ModeratedServer; onClose:
             <div className="flex flex-wrap gap-1.5">
               {view.whitelist.map((player) => (
                 <span key={player} className="flex items-center gap-1 rounded-full bg-cream/8 py-1 pl-2.5 pr-1 text-xs font-bold text-cream-300">
-                  {player}
-                  <button type="button" aria-label={`Take ${player} off the whitelist`} disabled={busy !== null} onClick={() => void ask({ kind: "whitelist", name: player, add: false }, `Took ${player} off the whitelist`)} className="grid size-5 place-items-center rounded-full hover:bg-cream/10 hover:text-cream">
+                  {onPhone(player) && <Smartphone size={11} className="text-mute" aria-label="Plays on a phone" />}
+                  {playerLabel(player)}
+                  <button type="button" aria-label={`Take ${playerLabel(player)} off the whitelist`} disabled={busy !== null} onClick={() => void ask({ kind: "whitelist", name: player, add: false }, `Took ${playerLabel(player)} off the whitelist`)} className="grid size-5 place-items-center rounded-full hover:bg-cream/10 hover:text-cream">
                     <UserMinus size={11} aria-hidden="true" />
                   </button>
                 </span>

@@ -1,4 +1,4 @@
-import { Plus, ShieldCheck, Trash2, UserCog, Users } from "lucide-react";
+import { Plus, ShieldCheck, Smartphone, Trash2, UserCog, Users } from "lucide-react";
 import { useEffect, useState } from "react";
 import { getSocial, setServerMember, setServerRoles } from "../../data/api";
 import type { Friend, HostedView, RolePower, RolesChanged, ServerRole } from "../../data/types";
@@ -10,6 +10,7 @@ import { Dialog } from "../ui/Dialog";
 import { Panel } from "../ui/Page";
 import { Select } from "../ui/Select";
 import { Toggle } from "../ui/Toggle";
+import { onPhone, playerLabel } from "./describe";
 
 const message = (failure: unknown) => (failure instanceof Error ? failure.message : String(failure));
 
@@ -122,6 +123,8 @@ function MembersPanel({ server, onChange }: { server: HostedView; onChange: (ser
   const roles = server.roles.roles;
   const [name, setName] = useState("");
   const [friend, setFriend] = useState<string | null>(null);
+  const [plays, setPlays] = useState<"computer" | "phone">("computer");
+  const phone = plays === "phone" && server.phonePlay !== null;
   const [role, setRole] = useState(roles.find((candidate) => candidate.id === "moderator")?.id ?? roles[0]?.id ?? "");
   const [busy, setBusy] = useState<string | null>(null);
   const [friends, setFriends] = useState<Friend[]>([]);
@@ -133,13 +136,13 @@ function MembersPanel({ server, onChange }: { server: HostedView; onChange: (ser
     };
   }, []);
 
-  const give = async (who: string, to: string | null, code: string | null, done: string) => {
+  const give = async (who: string, to: string | null, code: string | null, done: string, typed = false) => {
     setBusy(who.toLowerCase());
     try {
       const result = await setServerMember(server.id, who, to, code);
       onChange(result.server);
       tell(result, done);
-      if (who === name) {
+      if (typed) {
         setName("");
         setFriend(null);
       }
@@ -160,10 +163,10 @@ function MembersPanel({ server, onChange }: { server: HostedView; onChange: (ser
       <form
         onSubmit={(event) => {
           event.preventDefault();
-          const who = name.trim();
+          const who = phone ? `.${name.trim().replace(/^\./, "")}` : name.trim();
           // Typed or picked, a friend is a friend: their Wisp lists the server.
           const known = friends.filter((candidate) => candidate.profile.name.toLowerCase() === who.toLowerCase());
-          if (who && role) void give(who, role, friend ?? (known.length === 1 ? known[0].code : null), `${who} is a ${roleName(role)} now`);
+          if (who && role) void give(who, role, friend ?? (known.length === 1 ? known[0].code : null), `${playerLabel(who)} is a ${roleName(role)} now`, true);
         }}
         className="mt-2 flex flex-wrap gap-2"
       >
@@ -171,16 +174,29 @@ function MembersPanel({ server, onChange }: { server: HostedView; onChange: (ser
           <span className="sr-only">Minecraft name</span>
           <input
             value={name}
-            maxLength={16}
+            maxLength={phone ? 20 : 16}
             onChange={(event) => {
               setName(event.target.value);
               setFriend(null);
             }}
-            placeholder="Minecraft name"
+            placeholder={phone ? "Their gamertag" : "Minecraft name"}
             spellCheck={false}
             className="min-w-0 flex-1 bg-transparent text-sm text-cream outline-none placeholder:text-mute-2"
           />
         </label>
+        {server.phonePlay && (
+          <div className="w-44">
+            <Select
+              label="Plays on"
+              value={plays}
+              options={[
+                { value: "computer", label: "On a computer" },
+                { value: "phone", label: "On a phone" },
+              ]}
+              onChange={(on) => setPlays(on as "computer" | "phone")}
+            />
+          </div>
+        )}
         <div className="w-44">
           <Select label="Role" value={role} options={roleOptions} onChange={setRole} />
         </div>
@@ -197,6 +213,7 @@ function MembersPanel({ server, onChange }: { server: HostedView; onChange: (ser
               type="button"
               onClick={() => {
                 setName(candidate.profile.name);
+                setPlays("computer");
                 setFriend(candidate.code);
               }}
               className={cn(
@@ -219,20 +236,23 @@ function MembersPanel({ server, onChange }: { server: HostedView; onChange: (ser
             return (
               <li key={member.name} className="ui-row flex flex-wrap items-center gap-3 py-2.5">
                 <span className="relative grid size-9 shrink-0 place-items-center rounded-xl bg-cream/8 font-display font-bold text-cream-300">
-                  {member.name.charAt(0).toUpperCase()}
+                  {playerLabel(member.name).charAt(0).toUpperCase()}
                   {online && <span aria-hidden="true" className="absolute -bottom-0.5 -right-0.5 size-2.5 rounded-full border-2 border-ink-900 bg-moss" />}
                 </span>
                 <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-bold">{member.name}</p>
+                  <p className="flex items-center gap-1.5 text-sm font-bold">
+                    <span className="truncate">{playerLabel(member.name)}</span>
+                    {onPhone(member.name) && <Smartphone size={13} className="shrink-0 text-mute" aria-label="Plays on a phone" />}
+                  </p>
                   <p className="truncate text-xs text-mute">{[online ? "Online" : null, member.friend ? "Friend with Wisp" : null].filter(Boolean).join(" · ") || "Not on right now"}</p>
                 </div>
                 <div className="w-40">
-                  <Select label={`${member.name}'s role`} value={member.role} options={roleOptions} onChange={(to) => void give(member.name, to, null, `${member.name} is a ${roleName(to)} now`)} />
+                  <Select label={`${member.name}'s role`} value={member.role} options={roleOptions} onChange={(to) => void give(member.name, to, null, `${playerLabel(member.name)} is a ${roleName(to)} now`)} />
                 </div>
                 <button
                   type="button"
                   aria-label={`Take ${member.name}'s role away`}
-                  onClick={() => void give(member.name, null, null, `${member.name} has no role now`)}
+                  onClick={() => void give(member.name, null, null, `${playerLabel(member.name)} has no role now`)}
                   disabled={busy !== null}
                   className="grid size-9 place-items-center rounded-xl border border-cream/12 text-cream-300 transition-colors hover:border-coral/50 hover:text-coral disabled:opacity-50"
                 >

@@ -132,7 +132,10 @@ async fn act(app: &AppHandle, from: &str, server_id: &str, action: ModAction) ->
                 return refuse("change the whitelist");
             }
             name_ok(name)?;
-            super::set_server_player(server_id.to_string(), List::Whitelist, name.clone(), *add, app.clone()).await?;
+            let lists = super::set_server_player(server_id.to_string(), List::Whitelist, name.clone(), *add, app.clone()).await?;
+            if *add && lists.expects(List::Whitelist, name) {
+                return Err("Their gamertag couldn't be looked up right now. Ask them to join: they're turned away once, and let in from then on.".into());
+            }
             Some(format!("{} {name} {} the whitelist", if *add { "added" } else { "took" }, if *add { "to" } else { "off" }))
         }
         ModAction::Command { command } => {
@@ -180,7 +183,7 @@ async fn act(app: &AppHandle, from: &str, server_id: &str, action: ModAction) ->
 fn view_for(app: &AppHandle, id: &str, role: &Role) -> ModView {
     let store = store(&app.state::<Paths>());
     let Some(server) = store.get(id) else {
-        return ModView { name: String::new(), state: "stopped".into(), players: Vec::new(), max_players: 0, role: role.name.clone(), powers: role.powers.clone(), whitelist: Vec::new(), banned: Vec::new(), console: Vec::new() };
+        return ModView { name: String::new(), state: "stopped".into(), players: Vec::new(), max_players: 0, role: role.name.clone(), powers: role.powers.clone(), whitelist: Vec::new(), banned: Vec::new(), console: Vec::new(), phones: false };
     };
     let dir = store.dir_of(id);
     let shown = view(app, server.clone());
@@ -196,6 +199,7 @@ fn view_for(app: &AppHandle, id: &str, role: &Role) -> ModView {
         whitelist: if manages(Power::Whitelist) { names(List::Whitelist) } else { Vec::new() },
         banned: if manages(Power::Ban) { names(List::Banned) } else { Vec::new() },
         console: if role.has(Power::WispConsole) { process_of(app, id).map(|process| process.console().into_iter().rev().take(120).rev().map(|line| line.text).collect()).unwrap_or_default() } else { Vec::new() },
+        phones: server.phones.is_some(),
     }
 }
 

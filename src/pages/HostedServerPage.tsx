@@ -20,6 +20,7 @@ import {
   Terminal,
   Trash2,
   Users,
+  Smartphone,
 } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -30,7 +31,8 @@ import { ServerContentTab } from "../components/hosting/ServerContentTab";
 import { ServerLookTab } from "../components/hosting/ServerLookTab";
 import { RolesSection } from "../components/hosting/RolesSection";
 import { JoinStrip, ServerHome, type ServerTab } from "../components/hosting/ServerHome";
-import { hostedStatus, softwareName, TONE_DOT, TONE_TEXT } from "../components/hosting/describe";
+import { toldAbout } from "../components/hosting/Phones";
+import { hostedStatus, onPhone, playerLabel, softwareName, TONE_DOT, TONE_TEXT } from "../components/hosting/describe";
 import { useHostedServer } from "../components/hosting/useHosted";
 import { InstanceAvatar } from "../components/instances/InstanceAvatar";
 import { Button } from "../components/ui/Button";
@@ -39,6 +41,7 @@ import { EmptyState } from "../components/ui/EmptyState";
 import { Page, Panel } from "../components/ui/Page";
 import { Popover } from "../components/ui/Popover";
 import { ProgressBar } from "../components/ui/ProgressBar";
+import { Segmented, type SegmentOption } from "../components/ui/Segmented";
 import { Select, type SelectOption } from "../components/ui/Select";
 import { Loading, Skeleton } from "../components/ui/Skeleton";
 import { Toggle } from "../components/ui/Toggle";
@@ -480,6 +483,12 @@ function ConsoleTab({ server, lines }: { server: HostedView; lines: { at: number
 
 // ── Players ──
 
+type PlaysOn = "computer" | "phone";
+const PLAYS_ON: SegmentOption<PlaysOn>[] = [
+  { value: "computer", label: "A computer" },
+  { value: "phone", label: "A phone or tablet" },
+];
+
 const LISTS: { id: PlayerList; title: string; description: string; empty: string }[] = [
   { id: "whitelist", title: "Whitelist", description: "Who may join. You and friends who join through Wisp are added by themselves.", empty: "Nobody yet." },
   { id: "ops", title: "Operators", description: "Who can use commands in the game.", empty: "Nobody. You can always type commands in the console." },
@@ -491,23 +500,27 @@ function PlayersTab({ server, onChange }: { server: HostedView; onChange: (serve
   const [players, setPlayers] = useState<ServerPlayers | null>(null);
   const [names, setNames] = useState<Record<PlayerList, string>>({ whitelist: "", ops: "", banned: "" });
   const [busy, setBusy] = useState<string | null>(null);
+  const [plays, setPlays] = useState<PlaysOn>("computer");
+  const phone = plays === "phone" && server.phonePlay !== null;
   // A role puts its player on the whitelist (and makes an Admin an operator).
   const members = server.roles.members.map((member) => `${member.name}:${member.role}`).join();
   useEffect(() => {
     let active = true;
     getServerPlayers(server.id).then(
       (found) => active && setPlayers(found),
-      () => active && setPlayers({ whitelist: [], ops: [], banned: [], online: [] }),
+      () => active && setPlayers({ whitelist: [], ops: [], banned: [], online: [], waiting: [] }),
     );
     return () => {
       active = false;
     };
-  }, [server.id, server.players.length, server.state, members]);
+  }, [server, members]);
 
   const change = async (list: PlayerList, name: string, add: boolean) => {
     setBusy(`${list}-${name}`);
     try {
-      setPlayers(await setServerPlayer(server.id, list, name, add));
+      const after = await setServerPlayer(server.id, list, name, add);
+      setPlayers(after);
+      if (add && onPhone(name)) notify(toldAbout(after, list, name));
       if (add) setNames((current) => ({ ...current, [list]: "" }));
     } catch (failure: unknown) {
       notify({ tone: "info", title: "Couldn't change that", body: message(failure) });
@@ -520,16 +533,23 @@ function PlayersTab({ server, onChange }: { server: HostedView; onChange: (serve
   return (
     <div className="flex flex-col gap-5">
     <RolesSection server={server} onChange={onChange} />
+    {server.phonePlay && (
+      <div className="flex flex-wrap items-center gap-3">
+        <span className="text-sm text-mute">Adding someone who plays on</span>
+        <Segmented label="Adding someone who plays on" value={plays} options={PLAYS_ON} onChange={setPlays} />
+      </div>
+    )}
     <div className="grid items-start gap-5 xl:grid-cols-3">
       {LISTS.map((list) => {
         const entries = players[list.id];
         const name = names[list.id];
+        const waiting = players.waiting.filter((entry) => entry.list === list.id);
         return (
           <Panel key={list.id} title={list.title} description={list.description}>
             <form
               onSubmit={(event) => {
                 event.preventDefault();
-                if (name.trim()) void change(list.id, name.trim(), true);
+                if (name.trim()) void change(list.id, phone ? `.${name.trim().replace(/^\./, "")}` : name.trim(), true);
               }}
               className="mt-2 flex gap-2"
             >
@@ -537,9 +557,9 @@ function PlayersTab({ server, onChange }: { server: HostedView; onChange: (serve
                 <span className="sr-only">Player name</span>
                 <input
                   value={name}
-                  maxLength={16}
+                  maxLength={phone ? 20 : 16}
                   onChange={(event) => setNames((current) => ({ ...current, [list.id]: event.target.value }))}
-                  placeholder="Minecraft name"
+                  placeholder={phone ? "Their gamertag" : "Minecraft name"}
                   spellCheck={false}
                   className="min-w-0 flex-1 bg-transparent text-sm text-cream outline-none placeholder:text-mute-2"
                 />
@@ -548,14 +568,37 @@ function PlayersTab({ server, onChange }: { server: HostedView; onChange: (serve
                 Add
               </Button>
             </form>
-            {entries.length === 0 ? (
+            {entries.length + waiting.length === 0 ? (
               <p className="mt-3 text-sm text-mute">{list.empty}</p>
             ) : (
               <ul className="mt-2 flex flex-col divide-y divide-cream/7">
                 {entries.map((entry) => (
                   <li key={entry.name} className="flex items-center gap-2 py-2">
                     <span className={cn("size-1.5 shrink-0 rounded-full", players.online.some((name) => name.toLowerCase() === entry.name.toLowerCase()) ? "bg-moss" : "bg-mute-2")} aria-hidden="true" />
-                    <span className="min-w-0 flex-1 truncate text-sm font-semibold">{entry.name}</span>
+                    <span className="flex min-w-0 flex-1 items-center gap-1.5 text-sm font-semibold">
+                      <span className="truncate">{playerLabel(entry.name)}</span>
+                      {onPhone(entry.name) && <Smartphone size={13} className="shrink-0 text-mute" aria-label="Plays on a phone" />}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void change(list.id, entry.name, false)}
+                      disabled={busy !== null}
+                      className="rounded-full px-2.5 py-1 text-xs font-bold text-cream-300 hover:bg-cream/8 hover:text-cream disabled:opacity-50"
+                    >
+                      {busy === `${list.id}-${entry.name}` ? "…" : "Remove"}
+                    </button>
+                  </li>
+                ))}
+                {waiting.map((entry) => (
+                  <li key={`waiting-${entry.name}`} className="flex items-center gap-2 py-2">
+                    <span className="size-1.5 shrink-0 rounded-full bg-amber" aria-hidden="true" />
+                    <span className="min-w-0 flex-1 text-sm">
+                      <span className="flex items-center gap-1.5 font-semibold">
+                        <span className="truncate">{playerLabel(entry.name)}</span>
+                        <Smartphone size={13} className="shrink-0 text-mute" aria-label="Plays on a phone" />
+                      </span>
+                      <span className="block text-xs text-mute">{list.id === "whitelist" ? "Let in once they've tried to join" : "Once they've joined"}</span>
+                    </span>
                     <button
                       type="button"
                       onClick={() => void change(list.id, entry.name, false)}
@@ -568,7 +611,7 @@ function PlayersTab({ server, onChange }: { server: HostedView; onChange: (serve
                 ))}
               </ul>
             )}
-            {list.id !== "banned" && <p className="mt-3 text-xs text-mute-2">{ACCOUNTS_NOTE[server.accounts]}</p>}
+            {list.id !== "banned" && <p className="mt-3 text-xs text-mute-2">{phone ? "Gamertags are looked up with Xbox." : ACCOUNTS_NOTE[server.accounts]}</p>}
           </Panel>
         );
       })}

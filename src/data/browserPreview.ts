@@ -53,6 +53,7 @@ import type {
   GameLetters,
   ServerLook,
   ServerLookView,
+  PlayerList,
   ServerPlayers,
   JoinReport,
   JoinReportView,
@@ -941,7 +942,8 @@ let previewModView: ModView = {
   maxPlayers: 12,
   role: "Moderator",
   powers: ["kick", "ban", "whitelist", "teleport"],
-  whitelist: ["Juniper", "Steve", "griefer_42", "Alex"],
+  whitelist: ["Juniper", "Steve", "griefer_42", "Alex", ".Mr_Fox"],
+  phones: true,
   banned: [],
   console: [],
 };
@@ -1013,7 +1015,7 @@ export const setPhones = (id: string, on: boolean) =>
   });
 const PHONE_CODE: PhoneCode = { size: 37, path: "M0 0h7v1h-7zM8 0h1v1h-1zM10 0h3v1h-3zM15 0h1v1h-1zM17 0h3v1h-3zM21 0h6v1h-6zM28 0h1v1h-1zM30 0h7v1h-7zM0 1h1v1h-1zM6 1h1v1h-1zM8 1h1v1h-1zM10 1h1v1h-1zM12 1h1v1h-1zM15 1h2v1h-2zM20 1h2v1h-2zM24 1h2v1h-2zM28 1h1v1h-1zM30 1h1v1h-1zM36 1h1v1h-1zM0 2h1v1h-1zM2 2h3v1h-3zM6 2h1v1h-1zM8 2h3v1h-3zM12 2h2v1h-2zM15 2h1v1h-1zM20 2h2v1h-2zM23 2h3v1h-3zM27 2h2v1h-2zM30 2h1v1h-1zM32 2h3v1h-3zM36 2h1v1h-1zM0 3h1v1h-1zM2 3h3v1h-3zM6 3h1v1h-1zM11 3h1v1h-1zM17 3h1v1h-1zM19 3h3v1h-3zM27 3h2v1h-2zM30 3h1v1h-1zM32 3h3v1h-3zM36 3h1v1h-1zM0 4h1v1h-1zM2 4h3v1h-3zM6 4h1v1h-1zM8 4h2v1h-2zM12 4h4v1h-4zM17 4h1v1h-1zM19 4h1v1h-1zM23 4h1v1h-1zM25 4h2v1h-2zM28 4h1v1h-1zM30 4h1v1h-1zM32 4h3v1h-3zM36 4h1v1h-1zM0 5h1v1h-1zM6 5h1v1h-1zM9 5h1v1h-1zM12 5h2v1h-2zM17 5h2v1h-2zM21 5h1v1h-1zM23 5h4v1h-4zM28 5h1v1h-1zM30 5h1v1h-1zM36 5h1v1h-1zM0 6h7v1h-7zM8 6h1v1h-1zM10 6h1v1h-1zM12 6h1v1h-1zM14 6h1v1h-1zM16 6h1v1h-1zM18 6h1v1h-1zM20 6h1v1h-1zM22 6h1v1h-1zM24 6h1v1h-1zM26 6h1v1h-1zM28 6h1v1h-1zM30 6h7v1h-7zM10 7h3v1h-3zM15 7h1v1h-1zM20 7h2v1h-2zM25 7h2v1h-2zM28 7h1v1h-1zM0 8h1v1h-1zM3 8h7v1h-7zM12 8h2v1h-2zM15 8h2v1h-2zM18 8h4v1h-4zM23 8h1v1h-1zM26 8h2v1h-2zM29 8h1v1h-1zM32 8h1v1h-1zM34 8h3v1h-3zM0 9h1v1h-1zM2 9h2v1h-2zM8 9h1v1h-1zM10 9h1v1h-1zM13 9h1v1h-1zM20 9h1v1h-1zM22 9h3v1h-3zM26 9h2v1h-2zM29 9h1v1h-1zM31 9h3v1h-3zM0 10h1v1h-1zM3 10h6v1h-6zM10 10h1v1h-1zM12 10h2v1h-2zM21 10h3v1h-3zM27 10h1v1h-1zM30 10h1v1h-1zM33 10h2v1h-2zM36 10h1v1h-1zM1 11h1v1h-1zM3 11h1v1h-1zM5 11h1v1h-1zM11 11h2v1h-2zM14 11h2v1h-2zM17 11h2v1h-2zM24 11h1v1h-1zM26 11h1v1h-1zM29 11h4v1h-4zM34 11h1v1h-1zM36 11h1v1h-1zM1 12h1v1h-1zM4 12h1v1h-1zM6 12h3v1h-3zM12 12h3v1h-3zM16 12h1v1h-1zM19 12h1v1h-1zM23 12h2v1h-2zM28 12h3v1h-3zM33 12h1v1h-1zM35 12h1v1h-1zM2 13h2v1h-2zM5 13h1v1h-1zM7 13h5v1h-5zM13 13h6v1h-6zM22 13h2v1h-2zM25 13h1v1h-1zM27 13h3v1h-3zM32 13h3v1h-3zM2 14h1v1h-1zM4 14h3v1h-3zM8 14h2v1h-2zM11 14h1v1h-1zM14 14h2v1h-2zM17 14h1v1h-1zM19 14h1v1h-1zM21 14h2v1h-2zM26 14h2v1h-2zM29 14h5v1h-5zM35 14h2v1h-2zM2 15h1v1h-1zM8 15h1v1h-1zM10 15h1v1h-1zM12 15h1v1h-1zM16 15h3v1h-3zM20 15h1v1h-1zM24 15h1v1h-1zM28 15h1v1h-1zM30 15h6v1h-6zM0 16h1v1h-1zM2 16h2v1h-2zM5 16h2v1h-2zM9 16h1v1h-1zM12 16h1v1h-1zM14 16h4v1h-4zM20 16h2v1h-2zM23 16h1v1h-1zM25 16h1v1h-1zM27 16h1v1h-1zM30 16h1v1h-1zM33 16h2v1h-2zM0 17h1v1h-1zM2 17h4v1h-4zM7 17h2v1h-2zM10 17h1v1h-1zM13 17h2v1h-2zM16 17h1v1h-1zM18 17h1v1h-1zM20 17h1v1h-1zM24 17h2v1h-2zM27 17h1v1h-1zM33 17h1v1h-1zM35 17h1v1h-1zM0 18h1v1h-1zM6 18h1v1h-1zM8 18h1v1h-1zM10 18h1v1h-1zM13 18h3v1h-3zM17 18h2v1h-2zM20 18h1v1h-1zM22 18h2v1h-2zM25 18h5v1h-5zM31 18h2v1h-2zM34 18h1v1h-1zM36 18h1v1h-1zM1 19h3v1h-3zM7 19h1v1h-1zM9 19h1v1h-1zM11 19h2v1h-2zM14 19h1v1h-1zM24 19h3v1h-3zM31 19h3v1h-3zM35 19h2v1h-2zM0 20h3v1h-3zM5 20h2v1h-2zM8 20h1v1h-1zM11 20h2v1h-2zM14 20h4v1h-4zM20 20h1v1h-1zM24 20h1v1h-1zM26 20h3v1h-3zM30 20h4v1h-4zM35 20h1v1h-1zM0 21h1v1h-1zM2 21h1v1h-1zM7 21h6v1h-6zM15 21h1v1h-1zM18 21h1v1h-1zM21 21h1v1h-1zM23 21h1v1h-1zM27 21h1v1h-1zM31 21h4v1h-4zM0 22h2v1h-2zM4 22h1v1h-1zM6 22h2v1h-2zM11 22h2v1h-2zM15 22h4v1h-4zM22 22h4v1h-4zM27 22h2v1h-2zM30 22h3v1h-3zM36 22h1v1h-1zM2 23h1v1h-1zM4 23h1v1h-1zM7 23h2v1h-2zM13 23h1v1h-1zM15 23h3v1h-3zM20 23h3v1h-3zM26 23h2v1h-2zM30 23h1v1h-1zM33 23h2v1h-2zM36 23h1v1h-1zM0 24h1v1h-1zM2 24h2v1h-2zM5 24h2v1h-2zM13 24h1v1h-1zM15 24h4v1h-4zM21 24h1v1h-1zM26 24h1v1h-1zM30 24h1v1h-1zM33 24h1v1h-1zM0 25h1v1h-1zM3 25h1v1h-1zM7 25h1v1h-1zM9 25h2v1h-2zM13 25h2v1h-2zM16 25h1v1h-1zM19 25h2v1h-2zM23 25h3v1h-3zM27 25h2v1h-2zM32 25h1v1h-1zM0 26h7v1h-7zM9 26h2v1h-2zM12 26h1v1h-1zM14 26h1v1h-1zM16 26h1v1h-1zM19 26h2v1h-2zM25 26h5v1h-5zM32 26h1v1h-1zM35 26h2v1h-2zM0 27h1v1h-1zM2 27h4v1h-4zM8 27h3v1h-3zM12 27h1v1h-1zM14 27h2v1h-2zM20 27h1v1h-1zM22 27h1v1h-1zM24 27h1v1h-1zM26 27h2v1h-2zM29 27h1v1h-1zM31 27h1v1h-1zM33 27h3v1h-3zM0 28h1v1h-1zM2 28h3v1h-3zM6 28h2v1h-2zM11 28h2v1h-2zM16 28h1v1h-1zM22 28h1v1h-1zM24 28h2v1h-2zM28 28h5v1h-5zM34 28h3v1h-3zM8 29h1v1h-1zM10 29h1v1h-1zM13 29h3v1h-3zM19 29h1v1h-1zM22 29h1v1h-1zM25 29h1v1h-1zM27 29h2v1h-2zM32 29h1v1h-1zM34 29h2v1h-2zM0 30h7v1h-7zM8 30h1v1h-1zM14 30h3v1h-3zM19 30h6v1h-6zM26 30h1v1h-1zM28 30h1v1h-1zM30 30h1v1h-1zM32 30h1v1h-1zM36 30h1v1h-1zM0 31h1v1h-1zM6 31h1v1h-1zM8 31h1v1h-1zM10 31h1v1h-1zM12 31h1v1h-1zM14 31h1v1h-1zM16 31h3v1h-3zM20 31h1v1h-1zM22 31h5v1h-5zM28 31h1v1h-1zM32 31h2v1h-2zM36 31h1v1h-1zM0 32h1v1h-1zM2 32h3v1h-3zM6 32h1v1h-1zM8 32h1v1h-1zM11 32h1v1h-1zM13 32h1v1h-1zM19 32h1v1h-1zM21 32h2v1h-2zM27 32h6v1h-6zM35 32h1v1h-1zM0 33h1v1h-1zM2 33h3v1h-3zM6 33h1v1h-1zM8 33h2v1h-2zM12 33h1v1h-1zM14 33h1v1h-1zM16 33h1v1h-1zM18 33h1v1h-1zM23 33h2v1h-2zM27 33h1v1h-1zM30 33h1v1h-1zM34 33h1v1h-1zM36 33h1v1h-1zM0 34h1v1h-1zM2 34h3v1h-3zM6 34h1v1h-1zM10 34h3v1h-3zM14 34h3v1h-3zM19 34h5v1h-5zM28 34h2v1h-2zM31 34h4v1h-4zM36 34h1v1h-1zM0 35h1v1h-1zM6 35h1v1h-1zM9 35h4v1h-4zM16 35h2v1h-2zM19 35h2v1h-2zM23 35h2v1h-2zM26 35h1v1h-1zM32 35h5v1h-5zM0 36h7v1h-7zM8 36h1v1h-1zM11 36h1v1h-1zM13 36h1v1h-1zM15 36h1v1h-1zM23 36h1v1h-1zM27 36h3v1h-3zM31 36h3v1h-3zM36 36h1v1h-1z" };
 /** A real code, for "minecraft://?addExternalServer=Preview|salmon-crop.tun.ply.gg:19132". */
-export const phoneCode = () => simulate(() => Promise.resolve(PHONE_CODE));
+export const phoneCode = () => simulate(() => Promise.resolve({ play: PHONE_CODE, add: PHONE_CODE }));
 
 // The phone app (&phone=1 shows one linked).
 let linkedPhones: LinkedPhone[] = previewParams.has("phone") ? [{ id: "a1", name: "My iPhone", model: "iPhone 17 Pro", linkedAt: Date.now() - 86_400_000, lastSeen: Date.now() - 240_000, here: false, direct: false }] : [];
@@ -1122,9 +1124,19 @@ function hostedPreview(): HostedView | null {
           lanPort: 19132,
           state: state === "running" ? (phonesMode === "on" || phonesMode === "here" ? "ready" : "restart") : "stopped",
           problem: null,
+          // &knock shows two phone players the whitelist turned away.
+          knocks: previewParams.has("knock") ? [".Mr_Fox", ".SkyBuilder77"].filter((name) => !previewLists.whitelist.some((entry) => entry.name === name)) : [],
         }
       : null,
     phonesCannot: phonesMode === "no" ? "A plain Vanilla server can't take phones. A Paper server plays the same and can." : null,
+    // &phones=version shows a Fabric server on a version Geyser isn't on.
+    phonesNeed:
+      phonesMode === "version"
+        ? "Phones can join Paper servers on Minecraft 1.20.5 to 26.3 for now, and this one is 26.4.1. Geyser, which lets them in, isn't on it yet: this works once it is."
+        : previewParams.get("software") === "paper"
+          ? "Minecraft on phones, tablets and Windows, whatever version they're on. Wisp adds what lets them in and keeps it up to date. Consoles mostly can't."
+          : "Minecraft on phones, tablets and Windows. On Fabric servers this works on Minecraft 26.3 for now, with mods that add no blocks or items. Consoles mostly can't.",
+    phonesFit: phonesMode !== "version",
     software: previewParams.get("software") === "paper" ? "paper" : undefined,
     setAside: previewParams.get("aside") === "1" ? [{ file: "xaeros-minimap-25.2.jar", name: "Xaero's Minimap", sha1: "0".repeat(40), at: now - 600_000 }] : [],
   };
@@ -1294,8 +1306,20 @@ export const pickServerIcon = () => Promise.resolve<string | null>(null);
 /** The browser has no copy of the game: put a letters.json in local storage to draw with the real ones. */
 export const gameLetters = (): Promise<GameLetters | null> => Promise.resolve(readStorage<GameLetters | null>("wisp-preview-letters", null));
 
-export const serverPlayers = (): Promise<ServerPlayers> =>
-  Promise.resolve({ whitelist: [{ uuid: "9a439d5f-cb53-3739-aca3-f8e1ccb9148b", name: "Preview_Player" }], ops: [], banned: [], online: hostingState === "running" ? ["Preview_Player"] : [] });
+const previewLists: Omit<ServerPlayers, "online"> = { whitelist: [{ uuid: "9a439d5f-cb53-3739-aca3-f8e1ccb9148b", name: "Preview_Player" }], ops: [], banned: [], waiting: [] };
+export const serverPlayers = (): Promise<ServerPlayers> => Promise.resolve(structuredClone({ ...previewLists, online: hostingState === "running" ? ["Preview_Player"] : [] }));
+/** ".Nobody" is a gamertag Xbox doesn't have, and ".Later" one that couldn't be looked up. */
+export const setServerPlayer = (list: PlayerList, typed: string, add: boolean) =>
+  simulate(async () => {
+    await new Promise((resolve) => window.setTimeout(resolve, 500));
+    const name = typed.trim().replace(/ /g, "_");
+    if (add && name === ".Nobody") throw new Error("Xbox has no player called Nobody. Check the spelling: it's the name Minecraft shows on their phone.");
+    previewLists[list] = previewLists[list].filter((entry) => entry.name !== name);
+    previewLists.waiting = previewLists.waiting.filter((entry) => entry.list !== list || entry.name !== name);
+    if (add && name === ".Later") previewLists.waiting.push({ list, name });
+    else if (add) previewLists[list].push({ uuid: "00000000-0000-0000-0009-01eed05d15bf", name });
+    return serverPlayers();
+  });
 
 // ── Preview unified logs (browser dev mode only) ──
 

@@ -163,12 +163,10 @@ struct JoinSheet: View {
             if let host = phone.host.some ?? phone.lanHost.some, phone.state.text == "ready" {
                 Button("Play on this iPhone") {
                     let port = phone.host.some == nil ? phone.lanPort.int : phone.port.int
-                    let name = server.name.text.filter { $0.isLetter || $0.isNumber || " -_'".contains($0) }.prefix(32)
-                    var plain = CharacterSet.urlQueryAllowed
-                    plain.remove(charactersIn: "|&=+")
-                    let title = String(name).addingPercentEncoding(withAllowedCharacters: plain) ?? "Minecraft"
                     dismiss()
-                    guard let link = URL(string: "minecraft://?addExternalServer=\(title)%7C\(host):\(port)") else { return }
+                    // Minecraft on iPhone opens the link that adds a server and then adds nothing
+                    // (Mojang's bug MCPE-244672); this one joins.
+                    guard let link = URL(string: "minecraft://connect?serverUrl=\(host)&serverPort=\(port)") else { return }
                     openURL(link) { opened in if !opened { wisp.say("Minecraft isn't on this iPhone", bad: true) } }
                 }
                 .buttonStyle(.shrine(.paper, wide: true))

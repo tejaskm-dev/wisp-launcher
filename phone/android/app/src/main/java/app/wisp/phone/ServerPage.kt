@@ -247,11 +247,17 @@ fun Players(id: ServerID) {
     val doing = Doing(server)
     val roles = server["roles"]
     LaunchedEffect(doing.players) { Wisp.attempt { lists = Wisp.ask(id, "get_server_players") } }
-    fun set(list: String, name: String, add: Boolean) = go { Wisp.attempt { lists = Wisp.ask(id, "set_server_player", json("list" to list, "name" to name, "add" to add)) } }
+    fun set(list: String, name: String, add: Boolean) = go {
+        Wisp.attempt {
+            lists = Wisp.ask(id, "set_server_player", json("list" to list, "name" to name, "add" to add))
+            val known = name.replace(' ', '_')
+            if (add && lists["waiting"].all.any { it["list"].text == list && it["name"].text.equals(known, true) }) Wisp.say("Ask ${playerLabel(name)} to join now. They're turned away once, then let in.")
+        }
+    }
     Page(if (id.computer == Here.ID) "Players" else "Players and roles", server["name"].text) {
         if (doing.on && doing.players.isNotEmpty()) {
             Heading("Playing now")
-            Frame { doing.players.forEach { one -> Line(one.removePrefix("."), null, Modifier.row { player = one }, lead = { Face(one) }) { Pic("i-more", Modifier.size(22.dp)) } } }
+            Frame { doing.players.forEach { one -> Line(playerLabel(one), null, Modifier.row { player = one }, lead = { Face(one) }) { Pic("i-more", Modifier.size(22.dp)) } } }
         }
         Heading("Who gets in")
         Frame {
@@ -259,9 +265,14 @@ fun Players(id: ServerID) {
                 go { if (Wisp.attempt { Wisp.ask(id, "set_server_properties", json("values" to listOf(listOf("white-list", "$on")))) }) Wisp.readServers(id.computer) }
             }
         }
-        AddLine("Minecraft name") { set("whitelist", it, true) }
+        val knocks = server["phonePlay"]["knocks"].texts
+        if (knocks.isNotEmpty() && server["whitelist"].on) {
+            Heading("At the door")
+            Frame { knocks.forEach { one -> Offer(playerLabel(one), "Tried to join on a phone", "Let in", lead = { Face(one, size = 34.dp) }) { set("whitelist", one, true) } } }
+        }
+        AddPlayer(server["phonePlay"].exists) { set("whitelist", it, true) }
         if (!lists.exists) return@Page Waiting()
-        if (lists["whitelist"].all.isNotEmpty()) Frame { gradually(lists["whitelist"].all, 12).forEach { one -> one["name"].text.let { name -> Offer(name, null, "Take off", lead = { Face(name, size = 34.dp) }) { set("whitelist", name, false) } } } }
+        if (lists["whitelist"].all.isNotEmpty()) Frame { gradually(lists["whitelist"].all, 12).forEach { one -> one["name"].text.let { name -> Offer(playerLabel(name), playsOn(name), "Take off", lead = { Face(name, size = 34.dp) }) { set("whitelist", name, false) } } } }
         if (id.computer == Here.ID) {
             Heading("Operators")
             Small("They may do everything in the game: commands, game modes, sending people out.", Modifier.padding(bottom = 10.dp))
@@ -270,14 +281,14 @@ fun Players(id: ServerID) {
         } else Heading("Roles")
         if (id.computer != Here.ID) Frame {
             roles["roles"].all.forEach { role ->
-                val who = roles["members"].all.filter { it["role"] == role["id"] }.joinToString(", ") { it["name"].text }.ifEmpty { "Nobody" }
+                val who = roles["members"].all.filter { it["role"] == role["id"] }.joinToString(", ") { playerLabel(it["name"].text) }.ifEmpty { "Nobody" }
                 Door("i-lantern", role["name"].text, "$who. ${Powers.words(role["powers"].texts)}", Route.Role(id, role["id"].text))
             }
             Line("New role", null, Modifier.row { adding = true }, lead = { Pic("i-plus", Modifier.padding(horizontal = 4.dp).size(26.dp)) })
         }
         if (lists["banned"].all.isNotEmpty()) {
             Heading("Banned")
-            Frame { lists["banned"].all.forEach { one -> one["name"].text.let { name -> Offer(name, null, "Let back in", lead = { Face(name, size = 34.dp) }) { set("banned", name, false) } } } }
+            Frame { lists["banned"].all.forEach { one -> one["name"].text.let { name -> Offer(playerLabel(name), playsOn(name), "Let back in", lead = { Face(name, size = 34.dp) }) { set("banned", name, false) } } } }
         }
     }
     ClothSheet(player, { player = null }) { PlayerSheet(id, it) { player = null } }
@@ -293,6 +304,20 @@ fun Players(id: ServerID) {
     }
 }
 
+/** A player's name as people know it: a phone player's gamertag, without what the server needs. */
+fun playerLabel(name: String) = if (name.startsWith(".")) name.drop(1).replace('_', ' ') else name
+
+private fun playsOn(name: String) = if (name.startsWith(".")) "Plays on a phone" else null
+
+/** Where someone's name goes, and whether they play on a phone: those are found by their gamertag. */
+@Composable
+private fun AddPlayer(phones: Boolean, add: (String) -> Unit) {
+    var onPhone by remember { mutableStateOf(false) }
+    val tag = phones && onPhone
+    if (phones) Frame(Modifier.padding(top = 10.dp)) { Switch("They play on a phone or tablet", null, onPhone) { onPhone = it } }
+    AddLine(if (tag) "Their gamertag" else "Minecraft name") { add(if (tag && !it.startsWith(".")) ".$it" else it) }
+}
+
 private fun saveRoles(id: ServerID, roles: List<JSON>) = go { Wisp.attempt { Wisp.take(Wisp.ask(id, "set_server_roles", json("roles" to roles)), id) } }
 
 @Composable
@@ -305,9 +330,9 @@ fun RolePage(id: ServerID, role: String) {
         Heading("Who has it")
         Frame {
             if (members.isEmpty()) Line("Nobody yet")
-            members.forEach { one -> one["name"].text.let { name -> Offer(name, null, "Take away", lead = { Face(name, size = 34.dp) }) { go { Wisp.setMember(id, name, null) } } } }
+            members.forEach { one -> one["name"].text.let { name -> Offer(playerLabel(name), playsOn(name), "Take away", lead = { Face(name, size = 34.dp) }) { go { Wisp.setMember(id, name, null) } } } }
         }
-        AddLine("Minecraft name") { go { Wisp.setMember(id, it, role) } }
+        AddPlayer(server["phonePlay"].exists) { go { Wisp.setMember(id, it, role) } }
         Heading("What it may do")
         Frame {
             Powers.all.forEach { (power, name) ->

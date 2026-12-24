@@ -1,4 +1,4 @@
-import type { HostedView, PlayitView, ServerSoftware } from "../../data/types";
+import type { HostedView, Loader, PlayitView, ServerSoftware } from "../../data/types";
 import { loaderName, timeAgo } from "../../lib/format";
 
 const SOFTWARE_NAMES: Record<ServerSoftware, string> = { paper: "Paper", purpur: "Purpur", folia: "Folia", spigot: "Spigot" };
@@ -106,4 +106,29 @@ export function missingAddress(
   if (server.addressProblem) return server.accountFull ? "full" : "stuck";
   if (server.addressAsking) return "asking";
   return server.addressWentTo ? "given" : "missing";
+}
+
+/** Phone players have a dot before their name on the server (Floodgate's doing). */
+export const onPhone = (name: string) => name.startsWith(".");
+
+/** A player's name as people know it: a phone player's gamertag, without the server's changes. */
+export const playerLabel = (name: string) => (onPhone(name) ? name.slice(1).replace(/_/g, " ") : name);
+
+const versionParts = (version: string) => version.split(".").map(Number);
+
+/** Whether phones could join a server that's about to be made, and what they'd need instead. */
+export function phonesNote(server: { software: ServerSoftware | null; loader: Loader; version: string | null }, phonesVersion: string | null): string {
+  if (server.software) {
+    const [major = 0, minor = 0, patch = 0] = versionParts(server.version ?? phonesVersion ?? "26");
+    const old = major === 1 && (minor < 20 || (minor === 20 && patch < 5));
+    const [theirs = major, theirMinor = minor] = phonesVersion ? versionParts(phonesVersion) : [];
+    if (major > theirs || (major === theirs && minor > theirMinor)) return `Phones and tablets can join up to Minecraft ${phonesVersion} for now, so not this one yet.`;
+    return old ? "Phones and tablets can't join this one: they need Minecraft 1.20.5 or newer here." : "Phones and tablets can join too, whatever version they're on. Turn it on from the server's page.";
+  }
+  if (server.loader === "vanilla") return "Phones and tablets can't join a Vanilla server. Paper, under Plugins, plays the same and lets them in.";
+  const runs = loaderName(server.loader);
+  if (server.loader !== "fabric" && server.loader !== "neoforge") return `Phones and tablets can't join a ${runs} server. Paper, Fabric and NeoForge servers can take them.`;
+  if (!phonesVersion) return "Phones and tablets can join too, when the mods add no blocks or items.";
+  if (server.version && server.version !== phonesVersion) return `Phones and tablets can join ${runs} servers on Minecraft ${phonesVersion} for now, so not this one. Paper takes them on 1.20.5 to ${phonesVersion}.`;
+  return `Phones and tablets can join too on Minecraft ${phonesVersion}, when the mods add no blocks or items. Turn it on from the server's page.`;
 }

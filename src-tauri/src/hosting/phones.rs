@@ -2,20 +2,24 @@
 //! `wisp_core::hosting::phones`): what they come in through goes in the server, playit gives them
 //! an address, and both are put right again each time the server starts.
 
+use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, UdpSocket};
-use std::sync::Arc;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
 use wisp_core::hosting::HostedServer;
-use wisp_core::hosting::phones::{self, Phones, Said, Way};
-use wisp_core::hosting::process::ConsoleLine;
+use wisp_core::hosting::gamertags::{self, Door, Found};
+use wisp_core::hosting::phones::{self, Phones, Said, Versions, Waiting, Way};
+use wisp_core::hosting::players::{self, List};
+use wisp_core::hosting::process::{ConsoleLine, ServerProcess};
 use wisp_core::launch::LaunchUpdate;
 use wisp_core::netlog::Level;
 use wisp_core::tunnel;
 
-use super::{Change, GONE, HostedView, Hosting, STOP_FIRST, emit, is_live, lock, netlog, now_ms, store, view};
+use super::{Change, GONE, HostedView, Hosting, STOP_FIRST, emit, forget_removal, is_live, list_name, lock, netlog, now_ms, process_of, remember_removal, store, view};
 use crate::{Network, Paths};
 
 /// How a server's phones are doing while it runs.
@@ -23,9 +27,20 @@ use crate::{Network, Paths};
 pub(super) struct Running {
     /// Geyser said it takes them.
     ready: bool,
+    /// The server turned it off as it started.
+    broken: bool,
     /// The router's openings (TCP and UDP), when they come in that way.
     openings: Vec<Arc<tunnel::upnp::Mapping>>,
+    /// Phone players seen at the door this run, by name, and their UUIDs.
+    seen: HashMap<String, String>,
+    /// The whitelist just turned somebody away; the next line says who.
+    refused: bool,
+    /// Phone players it turned away, latest last.
+    knocks: Vec<String>,
 }
+
+/// More than this many at the door are somebody making a nuisance of themselves.
+const MOST_KNOCKS: usize = 5;
 
 /// What the server's page says about phones.
 #[derive(Serialize)]
@@ -37,10 +52,13 @@ pub struct PhoneView {
     /// The same on this network.
     lan_host: Option<String>,
     lan_port: u16,
-    /// "stopped", "restart" (it runs from before phones were turned on), "starting" or "ready".
+    /// "stopped", "restart" (it runs from before phones were turned on), "starting", "ready" or
+    /// "broken" (Geyser doesn't run on this version yet).
     state: &'static str,
     /// Why they can't come in from anywhere.
     problem: Option<String>,
+    /// Phone players the whitelist turned away, by their name on the server.
+    knocks: Vec<String>,
 }
 
 /// How phones reach a server, as it's set up now.
@@ -66,9 +84,11 @@ pub(super) fn seen(app: &AppHandle, server: &HostedServer, live: Option<&super::
             None => "stopped",
             Some(None) => "restart",
             Some(Some(running)) if running.ready => "ready",
+            Some(Some(running)) if running.broken => "broken",
             Some(Some(_)) => "starting",
         },
         problem,
+        knocks: running.flatten().map(|running| running.knocks.clone()).unwrap_or_default(),
     })
 }
 
@@ -132,6 +152,49 @@ async fn connect(app: &AppHandle, id: &str, server: &HostedServer, phones: &mut 
     Ok(())
 }
 
+/// The Minecraft versions Geyser takes phones to, as last asked, and when that was.
+static VERSIONS: Mutex<(i64, Option<Versions>)> = Mutex::new((0, None));
+const ASK_AGAIN_MS: i64 = 6 * 60 * 60 * 1000;
+
+/// What phones need to join a server, in words, and whether they could now. Geyser's versions
+/// are asked for behind it, and the page hears when they're in.
+pub(super) fn needs(app: &AppHandle, server: &HostedServer) -> (String, bool) {
+    let known = {
+        let mut kept = lock(&VERSIONS);
+        if now_ms() - kept.0 > ASK_AGAIN_MS && phones::cannot(server).is_none() {
+            kept.0 = now_ms();
+            let (app, id) = (app.clone(), server.id.clone());
+            tauri::async_runtime::spawn(async move {
+                match phones::versions(&app.state::<Network>().client).await {
+                    Ok(versions) => {
+                        lock(&VERSIONS).1 = Some(versions);
+                        emit(&app, &id, Change::Changed);
+                    }
+                    // In a minute, rather than in hours.
+                    Err(_) => lock(&VERSIONS).0 = now_ms() - ASK_AGAIN_MS + 60_000,
+                }
+            });
+        }
+        kept.1.clone()
+    };
+    let fits = known.as_ref().is_none_or(|versions| phones::fits(server, versions));
+    (phones::needs(server, known.as_ref()), fits)
+}
+
+/// The newest Minecraft version phones can join servers on now, for making a new one.
+#[tauri::command]
+pub async fn get_phones_version(app: AppHandle) -> Result<String, String> {
+    let kept = lock(&VERSIONS).clone();
+    if let (at, Some(versions)) = kept
+        && now_ms() - at <= ASK_AGAIN_MS
+    {
+        return Ok(versions.geysers);
+    }
+    let versions = phones::versions(&app.state::<Network>().client).await?;
+    *lock(&VERSIONS) = (now_ms(), Some(versions.clone()));
+    Ok(versions.geysers)
+}
+
 /// The mods that would keep phones out, so turning them on can say so first.
 #[tauri::command]
 pub async fn check_phones(id: String, app: AppHandle) -> Result<Vec<String>, String> {
@@ -177,18 +240,28 @@ pub async fn set_phones(id: String, on: bool, app: AppHandle) -> Result<HostedVi
     Ok(view(&app, store.get(&id).ok_or(GONE)?))
 }
 
-/// The code to scan with a phone, for where it can join from now.
+/// The codes to scan with a phone.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PhoneCodes {
+    /// Joins straight away: for iPhones and iPads, where Minecraft can't add servers from a link.
+    play: phones::Code,
+    /// Adds the server to Minecraft's list: for Android and Windows.
+    add: phones::Code,
+}
+
+/// The codes to scan with a phone, for where it can join from now.
 #[tauri::command]
-pub async fn get_phone_code(id: String, app: AppHandle) -> Result<Option<phones::Code>, String> {
+pub async fn get_phone_code(id: String, app: AppHandle) -> Result<Option<PhoneCodes>, String> {
     let view = view(&app, store(&app.state::<Paths>()).get(&id).ok_or(GONE)?);
     let Some(seen) = &view.phone_play else {
         return Ok(None);
     };
     let at = seen.host.as_deref().map(|host| (host, seen.port)).or(seen.lan_host.as_deref().map(|host| (host, seen.lan_port)));
-    Ok(at.and_then(|(host, port)| phones::code(&phones::join_link(&view.server.name, host, port))))
+    Ok(at.and_then(|(host, port)| Some(PhoneCodes { play: phones::code(&phones::play_link(host, port))?, add: phones::code(&phones::join_link(&view.server.name, host, port))? })))
 }
 
-/// Before the server starts: newer builds every few days (phones update themselves and leave an
+/// Before the server starts: newer builds every few hours (phones update themselves and leave an
 /// old Geyser behind), a free port, its tunnel, and the settings to match. None of it stops the
 /// server from starting.
 pub(super) async fn before_start(app: &AppHandle, id: &str) {
@@ -312,30 +385,270 @@ pub(super) async fn ended(running: Option<Running>) {
     }
 }
 
-/// What Geyser says in the console: whether phones can join yet, and from where.
+/// What Geyser and Floodgate say in the console: whether phones can join yet and from where, and
+/// who the whitelist turned away.
 pub(super) fn console(app: &AppHandle, id: &str, lines: &[ConsoleLine]) {
-    let said: Vec<Said> = lines.iter().filter_map(|line| phones::read_line(&line.text)).collect();
-    if said.is_empty() {
-        return;
+    let mut changed = false;
+    for line in lines {
+        if let Some(door) = gamertags::door(&line.text) {
+            changed |= at_the_door(app, id, door);
+        } else if let Some(said) = phones::read_line(&line.text) {
+            changed = true;
+            geyser_said(app, id, said);
+        }
     }
-    for said in said {
-        match said {
-            Said::Ready => {
-                let hosting = app.state::<Hosting>();
-                if let Some(phones) = lock(&hosting.live).get_mut(id).and_then(|live| live.phones.as_mut()) {
-                    phones.ready = true;
+    if changed {
+        emit(app, id, Change::Changed);
+    }
+}
+
+fn geyser_said(app: &AppHandle, id: &str, said: Said) {
+    match said {
+        Said::Ready => {
+            let hosting = app.state::<Hosting>();
+            if let Some(phones) = lock(&hosting.live).get_mut(id).and_then(|live| live.phones.as_mut()) {
+                phones.ready = true;
+            }
+            netlog(app, Some(id), Level::Info, "phones", "Geyser is up: phones can join.");
+        }
+        Said::Registered => {
+            netlog(app, Some(id), Level::Info, "phones", "playit answers for this server: phones can join from anywhere.");
+            set_problem(app, id, None);
+        }
+        Said::Broken => {
+            if let Some(phones) = lock(&app.state::<Hosting>().live).get_mut(id).and_then(|live| live.phones.as_mut()) {
+                phones.broken = true;
+            }
+            // The next start looks for a newer one, however lately this one came.
+            let version = store(&app.state::<Paths>())
+                .update(id, |server| {
+                    if let Some(phones) = &mut server.phones {
+                        phones.checked = 0;
+                    }
+                })
+                .map(|server| server.game_version)
+                .unwrap_or_default();
+            netlog(app, Some(id), Level::Problem, "phones", &format!("The server turned Geyser off as it started: it doesn't run on Minecraft {version} yet."));
+            set_problem(app, id, Some(format!("Geyser, which lets phones in, doesn't run on Minecraft {version} yet. Wisp looks for a newer one each time the server starts.")));
+        }
+        Said::NotRegistered => {
+            netlog(app, Some(id), Level::Problem, "phones", "playit didn't take this server's phone address, so phones can join on this network only.");
+            set_problem(app, id, Some("playit isn't answering for phones right now, so they can join on this network only.".into()));
+        }
+    }
+}
+
+// ── Phone players on the server's lists ──
+
+/// Someone on a phone came to the door. True when the page has something new to show.
+fn at_the_door(app: &AppHandle, id: &str, door: Door) -> bool {
+    let hosting = app.state::<Hosting>();
+    let turned_away = {
+        let mut live = lock(&hosting.live);
+        let Some(running) = live.get_mut(id).and_then(|live| live.phones.as_mut()) else {
+            return false;
+        };
+        match door {
+            Door::Seen { name, uuid } => {
+                if running.seen.len() < 500 {
+                    running.seen.insert(name, uuid);
                 }
-                netlog(app, Some(id), Level::Info, "phones", "Geyser is up: phones can join.");
+                return false;
             }
-            Said::Registered => {
-                netlog(app, Some(id), Level::Info, "phones", "playit answers for this server: phones can join from anywhere.");
-                set_problem(app, id, None);
+            Door::Refused => {
+                running.refused = true;
+                return false;
             }
-            Said::NotRegistered => {
-                netlog(app, Some(id), Level::Problem, "phones", "playit didn't take this server's phone address, so phones can join on this network only.");
-                set_problem(app, id, Some("playit isn't answering for phones right now, so they can join on this network only.".into()));
+            Door::Gone(name) if std::mem::take(&mut running.refused) => name,
+            Door::Gone(_) => return false,
+        }
+    };
+    let expected = waiting(app, id).iter().any(|waiting| waiting.list == List::Whitelist && waiting.name.eq_ignore_ascii_case(&turned_away));
+    if expected {
+        // Now the server knows who they are.
+        let (app, id) = (app.clone(), id.to_string());
+        tauri::async_runtime::spawn(async move {
+            if matches!(set_player(&app, &id, List::Whitelist, &turned_away, true).await, Ok(Put::Done)) {
+                emit(&app, &id, Change::Fixed { message: format!("{} is on the whitelist now. Ask them to join once more.", gamertag_of(&turned_away)) });
+            } else {
+                knocked(&app, &id, &turned_away);
+                emit(&app, &id, Change::Changed);
+            }
+        });
+        return false;
+    }
+    knocked(app, id, &turned_away);
+    netlog(app, Some(id), Level::Info, "phones", &format!("{turned_away} tried to join on a phone, and isn't on the whitelist."));
+    true
+}
+
+fn knocked(app: &AppHandle, id: &str, name: &str) {
+    if let Some(running) = lock(&app.state::<Hosting>().live).get_mut(id).and_then(|live| live.phones.as_mut()) {
+        running.knocks.retain(|knock| !knock.eq_ignore_ascii_case(name));
+        running.knocks.push(name.to_string());
+        let over = running.knocks.len().saturating_sub(MOST_KNOCKS);
+        running.knocks.drain(..over);
+    }
+}
+
+/// A phone player's gamertag, from their name on the server.
+fn gamertag_of(name: &str) -> String {
+    gamertags::clean(name).unwrap_or_else(|| name.to_string())
+}
+
+/// Phone players to be put on a list once the server knows who they are.
+pub(super) fn waiting(app: &AppHandle, id: &str) -> Vec<Waiting> {
+    store(&app.state::<Paths>()).get(id).and_then(|server| server.phones).map(|phones| phones.waiting).unwrap_or_default()
+}
+
+fn stop_waiting(app: &AppHandle, id: &str, list: List, name: &str) {
+    let ours = |waiting: &Waiting| waiting.list == list && waiting.name.eq_ignore_ascii_case(name);
+    if waiting(app, id).iter().any(ours) {
+        let _ = store(&app.state::<Paths>()).update(id, |server| {
+            if let Some(phones) = &mut server.phones {
+                phones.waiting.retain(|waiting| !ours(waiting));
+            }
+        });
+    }
+}
+
+/// A phone player's UUID, when it's known here: they were at the door, or the server's own files
+/// have it.
+pub(super) fn known_uuid(app: &AppHandle, id: &str, dir: &Path, name: &str) -> Option<String> {
+    seen_uuid(app, id, name).or_else(|| gamertags::known(dir, name))
+}
+
+fn seen_uuid(app: &AppHandle, id: &str, name: &str) -> Option<String> {
+    let hosting = app.state::<Hosting>();
+    let live = lock(&hosting.live);
+    let running = live.get(id)?.phones.as_ref()?;
+    running.seen.iter().find(|(seen, _)| seen.eq_ignore_ascii_case(name)).map(|(_, uuid)| uuid.clone())
+}
+
+/// Whether the whitelist turned them away this run, and they haven't been let in since.
+fn at_door(app: &AppHandle, id: &str, name: &str) -> bool {
+    lock(&app.state::<Hosting>().live).get(id).and_then(|live| live.phones.as_ref()).is_some_and(|running| running.knocks.iter().any(|knock| knock.eq_ignore_ascii_case(name)))
+}
+
+/// The same, or as looked up. When the whitelist just turned them away, what the server's files
+/// have by that name is somebody else, so only the door and Xbox count.
+pub(super) async fn uuid_of(app: &AppHandle, id: &str, dir: &Path, name: &str) -> Found {
+    let known = if at_door(app, id, name) { seen_uuid(app, id, name) } else { known_uuid(app, id, dir, name) };
+    match known {
+        Some(uuid) => Found::Player(uuid),
+        None => gamertags::find(&app.state::<Network>().client, &gamertag_of(name)).await,
+    }
+}
+
+/// What came of putting a phone player on a list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Put {
+    /// They're on it (or off it), as the server's own file says.
+    Done,
+    /// They will be once the server has seen them.
+    Waiting,
+}
+
+/// Puts a phone player on one of the server's lists or takes them off, and looks that it
+/// happened. `name` is theirs on the server or their gamertag, with a dot before it.
+pub(super) async fn set_player(app: &AppHandle, id: &str, list: List, name: &str, add: bool) -> Result<Put, String> {
+    let tag = gamertags::clean(name).ok_or("Gamertags are letters, numbers and spaces.")?;
+    let name = gamertags::player_name(&tag);
+    let store = store(&app.state::<Paths>());
+    let server = store.get(id).ok_or(GONE)?;
+    let dir = store.dir_of(id).ok_or(GONE)?;
+    let process = process_of(app, id).filter(|process| !process.state().is_over());
+    if !add {
+        stop_waiting(app, id, list, &name);
+        return take_off(&dir, list, &name, process.as_deref()).await;
+    }
+    forget_removal(&dir, list, &name);
+    let wait = || {
+        if server.phones.is_none() {
+            return Err(format!("Wisp couldn't look {tag} up. Turn on phones and tablets for this server first, and it lets them in when they join."));
+        }
+        store
+            .update(id, |server| {
+                if let Some(phones) = &mut server.phones {
+                    phones.waiting.retain(|waiting| waiting.list != list || !waiting.name.eq_ignore_ascii_case(&name));
+                    phones.waiting.push(Waiting { list, name: name.clone() });
+                }
+            })
+            .map_err(|error| error.to_string())?;
+        netlog(app, Some(id), Level::Info, "phones", &format!("{name} goes on the {} once the server has seen them.", list_name(list)));
+        emit(app, id, Change::Changed);
+        Ok(Put::Waiting)
+    };
+    let uuid = match uuid_of(app, id, &dir, &name).await {
+        Found::Player(uuid) => uuid,
+        Found::NotNow => return wait(),
+        // The server cuts long ones short.
+        Found::Nobody if at_door(app, id, &name) => return Err(format!("Xbox has no player called {tag}. Type their whole gamertag instead: long ones look cut short here.")),
+        Found::Nobody => return Err(format!("Xbox has no player called {tag}. Check the spelling: it's the name Minecraft shows on their phone.")),
+    };
+    match &process {
+        None => players::add(&dir, list, &name, &uuid, now_ms()).map_err(|error| error.to_string())?,
+        // The running server reads this list again when it's told to.
+        Some(process) if list == List::Whitelist => {
+            for _ in 0..3 {
+                if !players::has(&dir, list, &uuid) {
+                    players::add(&dir, list, &name, &uuid, now_ms()).map_err(|error| error.to_string())?;
+                }
+                process.send("whitelist reload").await.map_err(|error| error.to_string())?;
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                if players::has(&dir, list, &uuid) {
+                    break;
+                }
+            }
+            if !players::has(&dir, list, &uuid) {
+                return Err(format!("The server didn't keep {tag} on its whitelist. Try again."));
+            }
+        }
+        // The others only through the console, which knows whoever has played here.
+        Some(process) => {
+            process.send(&list.command(true, &name)).await.map_err(|error| error.to_string())?;
+            tokio::time::sleep(Duration::from_millis(700)).await;
+            if !players::has(&dir, list, &uuid) {
+                return wait();
             }
         }
     }
+    stop_waiting(app, id, list, &name);
+    if list == List::Whitelist {
+        if let Some(running) = lock(&app.state::<Hosting>().live).get_mut(id).and_then(|live| live.phones.as_mut()) {
+            running.knocks.retain(|knock| !knock.eq_ignore_ascii_case(&name));
+        }
+        netlog(app, Some(id), Level::Info, "phones", &format!("{name} is on the whitelist ({uuid})."));
+    }
+    // Who's at the door, or waiting, has changed.
     emit(app, id, Change::Changed);
+    Ok(Put::Done)
+}
+
+async fn take_off(dir: &Path, list: List, name: &str, process: Option<&ServerProcess>) -> Result<Put, String> {
+    let entries = || players::read(dir, list).into_iter().map(|entry| entry.name).filter(|found| found.eq_ignore_ascii_case(name)).collect::<Vec<_>>();
+    if let Some(process) = process.filter(|_| list != List::Whitelist) {
+        process.send(&list.command(false, name)).await.map_err(|error| error.to_string())?;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        if !entries().is_empty() {
+            remember_removal(dir, list, name);
+        }
+        return Ok(Put::Done);
+    }
+    for entry in entries() {
+        players::remove(dir, list, &entry).map_err(|error| error.to_string())?;
+    }
+    if let Some(process) = process {
+        process.send("whitelist reload").await.map_err(|error| error.to_string())?;
+    }
+    Ok(Put::Done)
+}
+
+/// A phone player is in: whatever was waiting for the server to know them.
+pub(super) async fn joined(app: &AppHandle, id: &str, name: &str) {
+    for waiting in waiting(app, id).into_iter().filter(|waiting| waiting.name.eq_ignore_ascii_case(name)) {
+        if let Err(problem) = set_player(app, id, waiting.list, name, true).await {
+            netlog(app, Some(id), Level::Warn, "phones", &format!("Couldn't put {name} on the {}: {problem}", list_name(waiting.list)));
+        }
+    }
 }

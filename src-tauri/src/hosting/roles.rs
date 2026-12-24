@@ -9,6 +9,7 @@ use std::sync::{LazyLock, Mutex as SyncMutex};
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
+use wisp_core::hosting::gamertags::{self, Found};
 use wisp_core::hosting::permissions::{self, Got};
 use wisp_core::hosting::players::{self, List};
 use wisp_core::hosting::roles::{self, Enforcement, Member, Power, Role};
@@ -71,6 +72,12 @@ async fn tell(app: &AppHandle, id: &str, commands: Vec<String>) {
     }
 }
 
+/// Who LuckPerms is told about: it takes no names with a dot, so phone players go by UUID.
+fn called(app: &AppHandle, id: &str, name: &str) -> String {
+    let known = || super::phones::known_uuid(app, id, &store(&app.state::<Paths>()).dir_of(id)?, name);
+    if name.starts_with('.') { known().unwrap_or_else(|| name.to_string()) } else { name.to_string() }
+}
+
 /// The server is up: what LuckPerms was waiting to hear, and every member put in their group
 /// (LuckPerms only finds players it has seen, so this is done again when they join).
 pub(super) async fn ready(app: &AppHandle, id: &str) {
@@ -91,7 +98,7 @@ pub(super) async fn ready(app: &AppHandle, id: &str) {
         let _ = store.update(id, |server| server.roles.queued.clear());
         netlog(app, Some(id), Level::Info, "roles", &format!("Told LuckPerms about the roles ({} changes).", queued.len()));
     }
-    let members: Vec<String> = server.roles.members.iter().flat_map(|member| roles::member_commands(&member.name, None, server.roles.role(&member.role))).collect();
+    let members: Vec<String> = server.roles.members.iter().flat_map(|member| roles::member_commands(&called(app, id, &member.name), None, server.roles.role(&member.role))).collect();
     for command in queued.into_iter().chain(members) {
         let _ = process.send(&command).await;
     }
@@ -108,7 +115,7 @@ pub(super) async fn joined(app: &AppHandle, id: &str, name: &str) {
     let Some(member) = server.roles.member(name) else {
         return;
     };
-    let commands = roles::member_commands(&member.name, None, server.roles.role(&member.role));
+    let commands = roles::member_commands(&called(app, id, &member.name), None, server.roles.role(&member.role));
     if let Some(process) = process_of(app, id) {
         for command in commands {
             let _ = process.send(&command).await;
@@ -126,7 +133,13 @@ fn level_of(server: &HostedServer, role: Option<&Role>) -> Option<u8> {
 }
 
 /// Who a name is to the server, for its operator list.
-async fn uuid_for(app: &AppHandle, dir: &Path, name: &str) -> Result<String, String> {
+async fn uuid_for(app: &AppHandle, id: &str, dir: &Path, name: &str) -> Result<String, String> {
+    if name.starts_with('.') {
+        return match super::phones::uuid_of(app, id, dir, name).await {
+            Found::Player(uuid) => Ok(uuid),
+            _ => Err("they play on a phone and haven't joined yet".into()),
+        };
+    }
     if let Some(entry) = players::read(dir, List::Ops).into_iter().find(|entry| entry.name.eq_ignore_ascii_case(name)) {
         return Ok(entry.uuid);
     }
@@ -171,7 +184,7 @@ async fn write_operators(app: &AppHandle, id: &str, dir: &Path) {
     let levels = server.roles.levels(enforcement_of(&server));
     let mut opped = Vec::new();
     for (name, level) in &levels {
-        match uuid_for(app, dir, name).await {
+        match uuid_for(app, id, dir, name).await {
             Ok(uuid) => {
                 if players::set_op_level(dir, name, &uuid, *level).is_ok() {
                     opped.push(name.clone());
@@ -204,7 +217,12 @@ async fn operators_now(app: &AppHandle, id: &str, name: &str, before: Option<u8>
     let server_level = Properties::read(&dir).get("op-permission-level").and_then(|level| level.trim().parse::<u8>().ok()).unwrap_or(4);
     match after {
         Some(level) if level == server_level => {
-            let _ = process.send(&List::Ops.command(true, name)).await;
+            if name.starts_with('.') {
+                // Found their own way, and kept for later when the server hasn't seen them yet.
+                let _ = super::phones::set_player(app, id, List::Ops, name, true).await;
+            } else {
+                let _ = process.send(&List::Ops.command(true, name)).await;
+            }
             let _ = store.update(id, |server| {
                 if !server.roles.opped.iter().any(|opped| opped.eq_ignore_ascii_case(name)) {
                     server.roles.opped.push(name.to_string());
@@ -309,10 +327,13 @@ fn needs_letting_in(dir: &Path, name: &str) -> bool {
 #[tauri::command]
 pub async fn set_server_member(id: String, name: String, role: Option<String>, friend: Option<String>, app: AppHandle) -> Result<RolesChanged, String> {
     let name = name.trim().to_string();
-    if !wisp_core::accounts::valid_username(&name) {
+    let name = if name.starts_with('.') {
+        gamertags::player_name(&gamertags::clean(&name).ok_or("Gamertags are letters, numbers and spaces.")?)
+    } else if wisp_core::accounts::valid_username(&name) {
+        written_as(&app, &name)
+    } else {
         return Err("Minecraft names are 3 to 16 letters, numbers or underscores.".into());
-    }
-    let name = written_as(&app, &name);
+    };
     let store = store(&app.state::<Paths>());
     let server = store.get(&id).ok_or(GONE)?;
     let dir = store.dir_of(&id).ok_or(GONE)?;
@@ -341,7 +362,7 @@ pub async fn set_server_member(id: String, name: String, role: Option<String>, f
     // Adding it (or finding it isn't out for this version) changes what enforces roles.
     let server = store.get(&id).ok_or(GONE)?;
     if has_luckperms(&server, &dir) {
-        tell(&app, &id, roles::member_commands(&name, before.as_ref(), after.as_ref())).await;
+        tell(&app, &id, roles::member_commands(&called(&app, &id, &name), before.as_ref(), after.as_ref())).await;
     }
     let restart = operators_now(&app, &id, &name, had_level, level_of(&server, after.as_ref())).await;
     // A friend with Wisp hears about it, so their Wisp lists the server to moderate.
@@ -417,14 +438,14 @@ pub async fn set_server_roles(id: String, roles_sent: Vec<RoleEdit>, app: AppHan
             commands.push(format!("lp deletegroup {}", role.group()));
         }
         for member in &gone {
-            commands.extend(roles::member_commands(&member.name, before.iter().find(|role| role.id == member.role), None));
+            commands.extend(roles::member_commands(&called(&app, &id, &member.name), before.iter().find(|role| role.id == member.role), None));
         }
         // A role that became (or stopped being) Operator moves its members in or out of the group.
         for member in &server.roles.members {
             let was = before.iter().find(|role| role.id == member.role);
             let now = after.iter().find(|role| role.id == member.role);
             if was.map(|role| role.has(Power::Operator)) != now.map(|role| role.has(Power::Operator)) {
-                commands.extend(roles::member_commands(&member.name, was, now));
+                commands.extend(roles::member_commands(&called(&app, &id, &member.name), was, now));
             }
         }
         tell(&app, &id, commands).await;

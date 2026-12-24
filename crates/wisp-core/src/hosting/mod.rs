@@ -11,6 +11,7 @@
 //! player's router opens.
 
 pub mod content;
+pub mod gamertags;
 pub mod install;
 pub mod look;
 pub mod mods;

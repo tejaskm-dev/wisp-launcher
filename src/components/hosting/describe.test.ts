@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { missingAddress, playitWorks, retryIn } from "./describe";
+import { missingAddress, onPhone, phonesNote, playerLabel, playitWorks, retryIn } from "./describe";
 
 describe("playitWorks", () => {
   it("is off for a link playit.gg forgot, which stays saved", () => {
@@ -44,5 +44,28 @@ describe("missingAddress", () => {
   it("asks for the link first", () => {
     expect(missingAddress({ ...server, addressProblem: "anything" }, { ...linked, linked: false })).toBe("setup");
     expect(missingAddress(server, null)).toBe("setup");
+  });
+});
+
+describe("phonesNote", () => {
+  const note = (software: "paper" | null, loader: "vanilla" | "fabric" | "neoforge" | "quilt", version: string) => phonesNote({ software, loader, version }, "26.3");
+  it("says which servers take phones, and what to pick instead", () => {
+    expect(note("paper", "vanilla", "26.4.1")).toContain("up to Minecraft 26.3 for now");
+    expect(note("paper", "vanilla", "26.3.1")).toContain("whatever version");
+    expect(note("paper", "vanilla", "1.21.11")).toContain("whatever version");
+    expect(note("paper", "vanilla", "1.20.4")).toContain("1.20.5");
+    expect(note("paper", "vanilla", "1.20.6")).toContain("whatever version");
+    expect(note(null, "vanilla", "26.3")).toContain("Paper");
+    expect(note(null, "fabric", "26.3")).toContain("can join too on Minecraft 26.3");
+    expect(note(null, "fabric", "26.4.1")).toContain("not this one");
+    expect(note(null, "quilt", "26.3")).toContain("can't join a Quilt server");
+  });
+});
+
+describe("playerLabel", () => {
+  it("shows phone players by their gamertag", () => {
+    expect(playerLabel(".Mr_Fox")).toBe("Mr Fox");
+    expect(playerLabel("Mr_Fox")).toBe("Mr_Fox");
+    expect([onPhone(".Mr_Fox"), onPhone("Mr_Fox")]).toEqual([true, false]);
   });
 });

@@ -253,7 +253,6 @@ struct Players: View {
     let id: ServerID
     @State private var wisp = Wisp.shared
     @State private var lists: JSON = .null
-    @State private var name = ""
     @State private var player: Named?
     @State private var adding = false
     @State private var roleName = ""
@@ -275,11 +274,18 @@ struct Players: View {
                     Task { await wisp.attempt { _ = try await wisp.ask(id, "set_server_properties", ["values": [["white-list", on ? "true" : "false"]]]); wisp.readServers(of: id.computer) } }
                 }
             }
-            HStack(spacing: 8) {
-                Field(placeholder: "Minecraft name", text: $name).textInputAutocapitalization(.never).autocorrectionDisabled().onSubmit(add)
-                Button("Add", action: add).buttonStyle(.shrine(.paper, small: true)).disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
+            if !server.phonePlay.knocks.texts.isEmpty, server.whitelist.on {
+                Heading("At the door")
+                Frame {
+                    ForEach(server.phonePlay.knocks.texts, id: \.self) { one in
+                        HStack {
+                            Line(title: playerLabel(one), sub: "Tried to join on a phone") { Face(name: one, size: 34) } end: { EmptyView() }
+                            Button("Let in") { set("whitelist", one, true) }.buttonStyle(.shrine(.paper, small: true))
+                        }
+                    }
+                }
             }
-            .padding(.vertical, 10)
+            AddPlayer(phones: server.phonePlay.exists) { set("whitelist", $0, true) }
             if lists.exists {
                 if !lists.whitelist.all.isEmpty { Frame { ForEach(lists.whitelist.all, id: \.["name"]) { one in entry(one.name.text, "whitelist", "Take off") } } }
                 Heading("Roles")
@@ -314,26 +320,59 @@ struct Players: View {
     }
 
     private func who(_ role: JSON, _ server: JSON) -> String {
-        let names = server.roles.members.all.filter { $0.role.text == role.id.text }.map(\.name.text)
+        let names = server.roles.members.all.filter { $0.role.text == role.id.text }.map { playerLabel($0.name.text) }
         return names.isEmpty ? "Nobody" : names.joined(separator: ", ")
     }
 
     private func entry(_ name: String, _ list: String, _ off: String) -> some View {
         HStack {
-            Line(title: name) { Face(name: name, size: 34) } end: { EmptyView() }
+            Line(title: playerLabel(name), sub: name.hasPrefix(".") ? "Plays on a phone" : nil) { Face(name: name, size: 34) } end: { EmptyView() }
             Button(off) { set(list, name, false) }.buttonStyle(.shrine(.wood, small: true))
         }
     }
 
     private func read() async { await wisp.attempt { lists = try await wisp.ask(id, "get_server_players") } }
-    private func add() {
+    private func set(_ list: String, _ name: String, _ add: Bool) {
+        Task {
+            await wisp.attempt {
+                lists = try await wisp.ask(id, "set_server_player", ["list": .string(list), "name": .string(name), "add": .flag(add)])
+                let known = name.replacingOccurrences(of: " ", with: "_").lowercased()
+                if add, lists.waiting.all.contains(where: { $0.list.text == list && $0.name.text.lowercased() == known }) {
+                    wisp.say("Ask \(playerLabel(name)) to join now. They're turned away once, then let in.")
+                }
+            }
+        }
+    }
+}
+
+/// A player's name as people know it: a phone player's gamertag, without what the server needs.
+func playerLabel(_ name: String) -> String {
+    name.hasPrefix(".") ? name.dropFirst().replacingOccurrences(of: "_", with: " ") : name
+}
+
+/// Where someone's name goes, and whether they play on a phone: those are found by their gamertag.
+struct AddPlayer: View {
+    let phones: Bool
+    let add: (String) -> Void
+    @State private var name = ""
+    @State private var onPhone = false
+
+    var body: some View {
+        VStack(spacing: 8) {
+            if phones { Frame { Switch(title: "They play on a phone or tablet", on: onPhone) { onPhone = $0 } } }
+            HStack(spacing: 8) {
+                Field(placeholder: phones && onPhone ? "Their gamertag" : "Minecraft name", text: $name).textInputAutocapitalization(.never).autocorrectionDisabled().onSubmit(done)
+                Button("Add", action: done).buttonStyle(.shrine(.paper, small: true)).disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+        }
+        .padding(.vertical, 10)
+    }
+
+    private func done() {
         let who = name.trimmingCharacters(in: .whitespaces)
         guard !who.isEmpty else { return }
         name = ""
-        set("whitelist", who, true)
-    }
-    private func set(_ list: String, _ name: String, _ add: Bool) {
-        Task { await wisp.attempt { lists = try await wisp.ask(id, "set_server_player", ["list": .string(list), "name": .string(name), "add": .flag(add)]) } }
+        add(phones && onPhone && !who.hasPrefix(".") ? ".\(who)" : who)
     }
 }
 
@@ -341,7 +380,6 @@ struct RolePage: View {
     let id: ServerID
     let role: String
     @State private var wisp = Wisp.shared
-    @State private var name = ""
 
     var body: some View {
         let server = wisp.server(id), mine = server.roles.roles.all.first { $0.id.text == role } ?? .null
@@ -352,21 +390,12 @@ struct RolePage: View {
                 if members.isEmpty { Line("Nobody yet") }
                 ForEach(members, id: \.["name"]) { member in
                     HStack {
-                        Line(title: member.name.text) { Face(name: member.name.text, size: 34) } end: { EmptyView() }
+                        Line(title: playerLabel(member.name.text), sub: member.name.text.hasPrefix(".") ? "Plays on a phone" : nil) { Face(name: member.name.text, size: 34) } end: { EmptyView() }
                         Button("Take away") { Task { await wisp.setMember(id, member.name.text, role: nil) } }.buttonStyle(.shrine(.wood, small: true))
                     }
                 }
             }
-            HStack(spacing: 8) {
-                Field(placeholder: "Minecraft name", text: $name).textInputAutocapitalization(.never).autocorrectionDisabled()
-                Button("Add") {
-                    let who = name.trimmingCharacters(in: .whitespaces)
-                    name = ""
-                    Task { await wisp.setMember(id, who, role: role) }
-                }
-                .buttonStyle(.shrine(.paper, small: true)).disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
-            }
-            .padding(.vertical, 10)
+            AddPlayer(phones: server.phonePlay.exists) { who in Task { await wisp.setMember(id, who, role: role) } }
             Heading("What it may do")
             Frame {
                 ForEach(Powers.all, id: \.id) { power in

@@ -504,10 +504,10 @@ fun Connections(id: ServerID) {
         if (playit["builtIn"].on && playit["linked"].on && trouble == null && !link) Playit(id)
         if (check.exists) Small(if (check["reachable"].on) "It answers from the internet, as a game would see it." else check["hint"].text)
 
-        if (!phone) Heading("Phones and consoles")
+        if (!phone) Heading("Phones and tablets")
         if (!phone) Frame {
-            val words = server["phonesCannot"].some ?: if (!phones.exists) "Minecraft on phones, tablets and consoles." else phones["problem"].some ?: when (phones["state"].text) { "ready" -> "Ready"; "starting" -> "Getting ready"; "restart" -> "Restart the server once"; "stopped" -> "Ready when the server is on"; else -> "" }
-            Switch("Phones can join", words, phones.exists, enabled = server["phonesCannot"].some == null) { on -> go { Wisp.act(id, "set_phones", json("on" to on)) } }
+            val words = server["phonesCannot"].some ?: if (!phones.exists) server["phonesNeed"].some ?: "Minecraft on phones, tablets and Windows." else phones["problem"].some ?: when (phones["state"].text) { "ready" -> "Ready"; "starting" -> "Getting ready"; "restart" -> "Restart the server once"; "stopped" -> "Ready when the server is on"; else -> "" }
+            Switch("Phones can join", words, phones.exists, enabled = server["phonesCannot"].some == null && (phones.exists || !server["phonesFit"].exists || server["phonesFit"].on)) { on -> go { Wisp.act(id, "set_phones", json("on" to on)) } }
             val outside = phones["host"].some
             (outside ?: phones["lanHost"].some)?.let { Copy("Address for phones", "$it, port ${phones[if (outside == null) "lanPort" else "port"].int}") }
         }
