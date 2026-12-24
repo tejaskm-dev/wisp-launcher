@@ -1,17 +1,21 @@
 package app.wisp.phone
 
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -25,7 +29,7 @@ import androidx.compose.ui.unit.dp
 /** Who's asked where: one friend to any of your places, or any friend to one of them. */
 sealed interface Inviting {
     data class Friend(val code: String) : Inviting
-    data object Group : Inviting
+    data class Group(val id: String) : Inviting
     data class Server(val id: ServerID) : Inviting
 }
 
@@ -104,50 +108,53 @@ object Links {
 @Composable
 fun ColumnScope.InviteSheet(to: Inviting) = when (to) {
     is Inviting.Server -> ServerInvites(to.id)
-    Inviting.Group -> GroupInvites()
+    is Inviting.Group -> GroupInvites(to.id)
     is Inviting.Friend -> {
         SheetTitle("Ask ${Wisp.friends["friends"].all.firstOrNull { it["code"].text == to.code }?.get("name")?.text ?: "them"} over", "They get it in your chat, and join from there.")
         AskOver(to.code)
     }
 }
 
-private fun leader(party: JSON) = party["membersShown"].all.firstOrNull { it["leader"].on }?.get("name")?.text ?: "whoever started it"
-
-/** Your group and your servers, to ask one friend to. */
+/** Your groups and your servers, to ask one friend to. */
 @Composable
 fun AskOver(code: String) {
     var asked by remember { mutableStateOf(setOf<String>()) }
-    val party = Wisp.friends["party"]
     val name = Wisp.friends["friends"].all.firstOrNull { it["code"].text == code }?.get("name")?.text ?: "them"
     // Another computer's servers are asked to by who you are there.
     val mine = Wisp.everyServer.filter { Wisp.here(it.first) && (!Wisp.several || it.first.computer == Wisp.account["computer"].text) }
-    @Composable fun row(title: String, sub: String?, icon: String, key: String, work: suspend () -> Boolean) {
+    @Composable fun row(title: String, sub: String?, key: String, face: @Composable () -> Unit, work: suspend () -> Boolean) {
         val done = key in asked
-        Line(title, sub, if (done) Modifier else Modifier.row { asked = asked + key; go { if (!work()) asked = asked - key } }, lead = { Pic(icon, Modifier.size(32.dp)) }) { Text(if (done) "Asked" else "Ask", style = fig(15, Bold, if (done) Ink.soft else Ink.amber)) }
+        Line(title, sub, if (done) Modifier else Modifier.row { asked = asked + key; go { if (!work()) asked = asked - key } }, lead = face) { Text(if (done) "Asked" else "Ask", style = fig(15, Bold, if (done) Ink.soft else Ink.amber)) }
     }
+    @Composable fun icon(name: String) = Box(Modifier.width(44.dp), Alignment.Center) { Pic(name, Modifier.size(32.dp)) }
     Frame {
-        val group = party["name"].some ?: "Your group"
-        when {
-            !party.exists -> row("To a new group", "One chat for a few of you", "i-friends", "group") {
-                val me = Wisp.friends["profile"]["name"].text
-                Wisp.friend("create_party", json("name" to (if (me.isEmpty()) "Our group" else "$me's group").take(32))) && Wisp.friend("invite_to_party", json("code" to code), "Asked $name")
-            }
-            code in party["members"].texts -> Line(group, "They're in it", lead = { Pic("i-friends", Modifier.size(32.dp)) }) {}
-            party["leading"].on -> row("To $group", null, "i-friends", "group") { Wisp.friend("invite_to_party", json("code" to code), "Asked $name") }
-            else -> Line(group, "Only ${leader(party)} can ask people in", lead = { Pic("i-friends", Modifier.size(32.dp)) }) {}
+        if (Wisp.friends.roomForGroups) row("To a new group", "One chat for a few of you", "new", { icon("i-friends") }) {
+            val me = Wisp.friends["profile"]["name"].text
+            val made = Wisp.makeGroup((if (me.isEmpty()) "$name's group" else "$me and $name").take(32))
+            // It's in the list below from now on, and they've been asked to it.
+            if (made != null) asked = asked + made["id"].text
+            made != null && Wisp.friend("invite_to_party", json("code" to code, "partyId" to made["id"]), "Asked $name")
         }
-        mine.forEach { (id, server) -> row("To ${server["name"].text}", if (code in server["invited"].texts) "Asked before" else null, "i-server", id.key) { Wisp.act(id, "invite_to_server", json("code" to code), "Asked $name") } }
+        Wisp.friends.groupsIn.forEach { group ->
+            val title = group["name"].some ?: "Your group"
+            val why = if (code in group["members"].texts) "They're in it" else group.closedBecause
+            key(group["id"].text) {
+                if (why != null) Line(title, why, lead = { GroupFace(group) }) {}
+                else row("To $title", null, group["id"].text, { GroupFace(group) }) { Wisp.friend("invite_to_party", json("code" to code, "partyId" to group["id"]), "Asked $name") }
+            }
+        }
+        mine.forEach { (id, server) -> row("To ${server["name"].text}", if (code in server["invited"].texts) "Asked before" else null, id.key, { icon("i-server") }) { Wisp.act(id, "invite_to_server", json("code" to code), "Asked $name") } }
     }
 }
 
 /** Friends, to bring into the group. */
 @Composable
-private fun ColumnScope.GroupInvites() {
-    val party = Wisp.friends["party"]
-    val leads = party["leading"].on
-    SheetTitle("Invite to ${party["name"].some ?: "your group"}", if (leads) "They get it in your chat with them." else null)
-    if (!leads) return Small("Only ${leader(party)} can ask people in, because they started the group. Ask them to bring your friend.", color = Ink.cream)
-    PickFriends(Wisp.friends["friends"].all, { if (it["code"].text in party["members"].texts) "In the group" else null }) { Wisp.friend("invite_to_party", json("code" to it["code"].text)) }
+private fun ColumnScope.GroupInvites(id: String) {
+    val group = Wisp.friends.group("party:$id")
+    val why = group.closedBecause
+    SheetTitle("Invite to ${group["name"].some ?: "your group"}", if (why == null) "They get it in your chat with them." else null)
+    if (why != null) return Small(if (group["leading"].on || group["open"].on) "$why." else "$why. Ask them to bring your friend.", color = Ink.cream)
+    PickFriends(Wisp.friends["friends"].all, { if (it["code"].text in group["members"].texts) "In the group" else null }) { Wisp.friend("invite_to_party", json("code" to it["code"].text, "partyId" to id)) }
     Wisp.friends["friendCode"].some?.let {
         Copy("Not a friend yet? Send your link", Links.to(it), Modifier.padding(top = 10.dp))
         Small("It adds you as a friend. Then you can ask them in.")

@@ -134,7 +134,7 @@ impl Friends {
         let seen = !matches!(lock(&self.0.data).availability, Availability::Invisible);
         if self.is_own() && seen && self.0.net.lock().await.is_some() {
             let profile = lock(&self.0.data).profile.clone();
-            let message = Message::Presence { profile, status: Status::Offline, hosting: Vec::new(), hello: false, availability: Availability::Online, note: None, sent: Some(now_ms()) };
+            let message = Message::Presence { profile, status: Status::Offline, hosting: Vec::new(), hello: false, availability: Availability::Online, note: None, sent: Some(now_ms()), groups: true };
             let _ = tokio::time::timeout(GOODBYE, self.send_all(self.codes(), &message)).await;
         }
     }
@@ -145,7 +145,10 @@ impl Friends {
             let Some(net) = self.net().await else {
                 return;
             };
-            self.leave_party().await;
+            let groups: Vec<String> = lock(&self.0.data).parties.iter().map(|party| party.id.clone()).collect();
+            for id in groups {
+                self.leave_party(Some(&id)).await;
+            }
             self.send_all(self.codes(), &Message::Remove).await;
             let listed = lock(&self.0.data).listed_name.clone();
             if let Some(listed) = listed {
@@ -182,13 +185,11 @@ impl Friends {
                 self.forget_servers_of(code, false);
             }
             Applied::Presence { .. } => self.look_over().await,
-            Applied::Invited { from, party } => {
-                let id = lock(&self.0.data).invites.iter().rev().find(|invite| invite.from == *from && invite.party.name == *party).map(|invite| invite.party.id.clone());
-                if let Some(party_id) = id {
-                    self.note(&format!("friend:{from}"), from, &format!("Invited you to {party}"), ChatKind::PartyInvite { party_id, party_name: party.clone() });
-                }
+            Applied::Invited { from, party_id, party } => {
+                self.note(&format!("friend:{from}"), from, &format!("Invited you to {party}"), ChatKind::PartyInvite { party_id: party_id.clone(), party_name: party.clone() });
             }
-            Applied::PartyChanged => self.share_party().await,
+            Applied::PartyChanged { id } => self.share_party(id).await,
+            Applied::PartyEnded { id, .. } => self.change_chat(|log| log.forget(&format!("party:{id}"))),
             Applied::ServerInvited { from, server } => {
                 let card = lock(&self.0.data).server_invites.iter().rev().find(|invite| invite.from == *from && invite.server.name == *server).map(|invite| invite.server.clone());
                 if let Some(server) = card {
@@ -199,26 +200,40 @@ impl Friends {
         }
     }
 
-    /// Everyone in the party we lead hears who's in it.
-    async fn share_party(&self) {
-        let (Some(me), Some(party)) = (self.me(), lock(&self.0.data).party.clone()) else {
+    /// Everyone in a group we lead hears how it is now.
+    pub(super) async fn share_party(&self, id: &str) {
+        let Some(me) = self.me() else {
             return;
         };
-        let others = party.members.iter().filter(|member| **member != me).cloned().collect();
-        self.send_all(others, &Message::PartyUpdate { party }).await;
+        let party = {
+            let data = lock(&self.0.data);
+            data.roster(id, &me, &data.profile.name)
+        };
+        if let Some(party) = party {
+            self.send_all(party.others(&me), &Message::PartyUpdate { party }).await;
+        }
     }
 
-    async fn leave_party(&self) {
-        let (Some(me), Some(party)) = (self.me(), self.change(|data| data.party.take())) else {
+    /// What changed in our groups, said in their chats.
+    pub(super) fn note_news(&self, before: &[Party], me: &str) {
+        let news = lock(&self.0.data).party_news(before, me);
+        for (conversation, about, words) in news {
+            self.note(&conversation, &about, &words, ChatKind::Notice);
+        }
+    }
+
+    async fn leave_party(&self, id: Option<&str>) {
+        let Some(me) = self.me() else {
             return;
         };
-        if party.leader == me {
-            // The leader leaving ends it for everyone.
-            let others = party.members.iter().filter(|member| **member != me).cloned().collect();
-            self.send_all(others, &Message::PartyUpdate { party: Party { members: Vec::new(), ..party } }).await;
-        } else {
-            self.send(&party.leader, &Message::PartyLeave { party_id: party.id.clone() }).await;
-        }
+        let Some(leaving) = self.change(|data| {
+            let name = data.profile.name.clone();
+            data.leave_party(id, &me, &name)
+        }) else {
+            return;
+        };
+        self.change_chat(|log| log.forget(&format!("party:{}", leaving.party.id)));
+        self.send_all(leaving.to, &leaving.message).await;
     }
 
     /// Who a friend code (or a whole key) belongs to.
@@ -329,22 +344,40 @@ impl Friends {
             "set_friend_muted" => drop(self.change(|data| data.set_muted(code, on("muted")))),
             "create_party" => drop(self.change(|data| data.create_party(text(params, "name"), &me, now_ms()))),
             "invite_to_party" => {
-                let party = lock(&self.0.data).party.clone().ok_or("Start a group first.")?;
-                if party.leader != me {
-                    return Err("Only the group's leader can invite people.".into());
-                }
+                let party = self.change(|data| {
+                    let name = data.profile.name.clone();
+                    data.ask_in(Some(party_id), code, &me, &name)
+                })?;
                 if !self.send(code, &Message::PartyInvite { party: party.clone() }).await {
                     return Err(NO_WAY_OUT.into());
                 }
+                self.send_all(party.others(&me), &Message::PartyAsked { party_id: party.id.clone(), code: code.to_string() }).await;
                 self.note(&format!("friend:{code}"), &me, &format!("Invited them to {}", party.name), ChatKind::PartyInvite { party_id: party.id, party_name: party.name });
             }
             "join_party" => {
-                self.leave_party().await;
                 let party = self.change(|data| data.join(party_id, &me)).ok_or("That invite is gone.")?;
-                self.send(&party.leader, &Message::PartyJoin { party_id: party.id.clone() }).await;
+                let name = lock(&self.0.data).profile.name.clone();
+                self.send_all(party.others(&me), &Message::PartyJoin { party_id: party.id.clone(), name: Some(name), able: true }).await;
             }
             "decline_party" => self.change(|data| data.invites.retain(|invite| invite.party.id != party_id)),
-            "leave_party" => self.leave_party().await,
+            "leave_party" => self.leave_party(Some(party_id)).await,
+            "edit_party" => {
+                let picture = params["picture"].as_str().map(str::to_string);
+                let before = lock(&self.0.data).parties.clone();
+                self.change(|data| data.edit_party(party_id, &me, text(params, "name"), picture, on("open")))?;
+                self.note_news(&before, &me);
+                self.share_party(party_id).await;
+            }
+            "put_out_of_party" => {
+                let before = lock(&self.0.data).parties.clone();
+                self.change(|data| data.put_out(party_id, code, &me))?;
+                self.note_news(&before, &me);
+                self.share_party(party_id).await;
+                let party = lock(&self.0.data).party(party_id).cloned();
+                if let Some(party) = party {
+                    self.send(code, &Message::PartyUpdate { party }).await;
+                }
+            }
             "decline_server_invite" => {
                 let (from, server) = (text(params, "from"), text(params, "serverId"));
                 self.change(|data| data.server_invites.retain(|invite| !(invite.from == from && invite.server.id == server)));

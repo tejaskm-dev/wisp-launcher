@@ -13,6 +13,8 @@ struct Pretend {
     servers: Mutex<Value>,
     data: Mutex<SocialData>,
     chat: Mutex<ChatLog>,
+    /// Groups made while it runs.
+    made: Mutex<Vec<Value>>,
 }
 
 fn now() -> i64 {
@@ -60,9 +62,28 @@ impl Pretend {
         let member = |n: usize| json!({ "code": friends[n]["code"], "name": friends[n]["name"], "face": null, "status": friends[n]["status"], "me": false, "leader": false });
         let party = busy.then(|| json!({ "id": "crew", "name": "Nether crew", "created": now(), "members": [me, friends[0]["code"], friends[1]["code"], friends[2]["code"]], "leading": true, "leader": me, "membersShown": [json!({ "code": me, "name": data.profile.name, "face": null, "status": { "state": "online" }, "me": true, "leader": true }), member(0), member(1), member(2)] }));
         let party_chat = busy.then(|| json!({ "conversation": "party:crew", "unread": 1, "last": { "id": "p1", "from": friends[2]["code"], "text": "The hub is done, bring gold blocks", "at": now() - 8 * 60_000 } }));
+        let mut groups = if busy {
+            let group = |id: &str, name: &str, picture: Option<&str>, who: &[usize], leading: bool, said: &str, ago: i64, unread: u32| {
+                let mut members = vec![json!({ "code": me, "name": data.profile.name, "face": null, "status": { "state": "online" }, "me": true, "leader": leading })];
+                members.extend(who.iter().map(|n| member(*n)));
+                if !leading {
+                    members[1]["leader"] = json!(true);
+                }
+                let codes: Vec<Value> = members.iter().map(|one| one["code"].clone()).collect();
+                json!({ "id": id, "name": name, "picture": picture, "open": true, "created": now() - ago, "leading": leading, "leader": if leading { json!(me) } else { codes[1].clone() }, "members": codes, "membersShown": members, "limit": 20, "nextLeader": friends[who[0]]["name"],
+                    "chat": { "conversation": format!("party:{id}"), "unread": unread, "last": { "id": format!("{id}1"), "from": friends[who[0]]["code"], "text": said, "at": now() - ago } } })
+            };
+            json!([
+                group("crew", "Nether crew", None, &[0, 1, 2], true, "The hub is done, bring gold blocks", 8 * 60_000, 1),
+                group("sunday", "Sunday builders", Some("tea"), &[1, 3], false, "same time next week?", 26 * 3_600_000, 0),
+            ])
+        } else {
+            json!([])
+        };
+        groups.as_array_mut().unwrap().extend(self.made.lock().unwrap().iter().cloned());
         let someone = |name: &str| json!({ "code": format!("npub-{name}"), "profile": { "name": name, "face": null }, "at": now() - 3 * 3_600_000, "note": null });
         let (incoming, outgoing) = if busy { (vec![someone("Hazel")], vec![someone("Thistle")]) } else { Default::default() };
-        json!({ "enabled": true, "code": me, "friendCode": format!("PRETEND-{}", &me[..8]), "profile": data.profile, "availability": "online", "statusText": null, "friends": friends, "incoming": incoming, "outgoing": outgoing, "party": party, "partyChat": party_chat, "invites": [], "serverInvites": [], "conversations": conversations })
+        json!({ "enabled": true, "code": me, "friendCode": format!("PRETEND-{}", &me[..8]), "profile": data.profile, "availability": "online", "statusText": null, "friends": friends, "incoming": incoming, "outgoing": outgoing, "groups": groups, "party": party, "partyChat": party_chat, "invites": [], "serverInvites": [], "conversations": conversations })
     }
 
     /// Two servers' chats, and two friends' servers this one helps run: one whose host is off, and
@@ -91,9 +112,11 @@ impl Pretend {
             "get_notifications" => json!({ "items": [{ "id": self.me(), "at": now() - 60_000, "read": false, "category": "servers", "title": format!("{} backed up its worlds", self.data.lock().unwrap().profile.name), "body": null }] }),
             "get_social" => self.view(),
             "companion_friends" => {
+                // Always the friends first: two phones asking at once would wait for each other.
+                let data = self.data.lock().unwrap().clone();
                 let log = self.chat.lock().unwrap();
                 let chats: Vec<Value> = log.conversations.iter().map(|(one, messages)| json!({ "conversation": one, "read": log.read.get(one).copied().unwrap_or(0), "messages": messages })).collect();
-                json!({ "enabled": true, "data": *self.data.lock().unwrap(), "chats": chats })
+                json!({ "enabled": true, "data": data, "chats": chats })
             }
             "companion_read" => {
                 println!("{} hears a chat was read", self.data.lock().unwrap().profile.name);
@@ -108,6 +131,29 @@ impl Pretend {
                 Value::Null
             }
             "companion_seen" => Value::Null,
+            "create_party" => {
+                let me = self.me();
+                let mut made = self.made.lock().unwrap();
+                let id = format!("made{}", made.len());
+                made.push(json!({ "id": id, "name": params["name"], "picture": null, "open": true, "created": now(), "leading": true, "leader": me, "members": [me], "membersShown": [{ "code": me, "name": "Ash", "face": null, "status": { "state": "online" }, "me": true, "leader": true }], "limit": 20, "nextLeader": null, "chat": { "conversation": format!("party:{id}"), "unread": 0, "last": null } }));
+                Value::Null
+            }
+            "edit_party" => {
+                if let Some(one) = self.made.lock().unwrap().iter_mut().find(|one| one["id"] == params["partyId"]) {
+                    for what in ["name", "picture", "open"] {
+                        one[what] = params[what].clone();
+                    }
+                }
+                Value::Null
+            }
+            "leave_party" => {
+                self.made.lock().unwrap().retain(|one| one["id"] != params["partyId"]);
+                Value::Null
+            }
+            "invite_to_party" | "put_out_of_party" => {
+                println!("{method} {}", params["partyId"]);
+                Value::Null
+            }
             "invite_to_server" => {
                 let (code, data) = (params["code"].as_str().unwrap_or_default(), self.data.lock().unwrap());
                 let friend = data.friends.iter().find(|friend| friend.code == code).ok_or("You aren't friends with them.")?;
@@ -149,7 +195,7 @@ async fn pretend(dir: PathBuf, name: &str, player: &str, friends: &[&str], serve
         store.save(&data).unwrap();
     }
     let desk = Desk::new(&dir, name).unwrap();
-    let one = Arc::new(Pretend { desk: desk.clone(), servers: Mutex::new(servers), data: Mutex::new(data), chat: Mutex::new(ChatLog::default()) });
+    let one = Arc::new(Pretend { desk: desk.clone(), servers: Mutex::new(servers), data: Mutex::new(data), chat: Mutex::new(ChatLog::default()), made: Mutex::default() });
     one.said(&format!("Hi {player}, you on later?"));
     // Older chats with a few others, read already.
     let others: Vec<String> = one.data.lock().unwrap().friends.iter().skip(1).take(7).map(|friend| friend.code.clone()).collect();

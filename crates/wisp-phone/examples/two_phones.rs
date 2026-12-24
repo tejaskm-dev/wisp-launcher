@@ -76,10 +76,23 @@ async fn main() {
     friend(&one, "invite_to_party", json!({ "code": bee["code"] })).await;
     let invited = until("the invite arrives", &two, |view| view["invites"][0]["party"]["name"] == "Phones").await;
     friend(&two, "join_party", json!({ "partyId": invited["invites"][0]["party"]["id"] })).await;
-    until("both are in the group", &two, |view| view["party"]["members"].as_array().is_some_and(|members| members.len() == 2)).await;
-    let party = until("its leader sees that too", &one, |view| view["party"]["members"].as_array().is_some_and(|members| members.len() == 2)).await;
-    call(&two, "say", json!({ "conversation": format!("party:{}", party["party"]["id"].as_str().unwrap()), "text": "in" })).await;
-    until("the group chat works", &one, |view| view["partyChat"]["last"]["text"] == "in").await;
+    until("both are in the group", &two, |view| view["groups"][0]["members"].as_array().is_some_and(|members| members.len() == 2)).await;
+    let first = until("its leader sees that too", &one, |view| view["groups"][0]["members"].as_array().is_some_and(|members| members.len() == 2)).await["groups"][0]["id"].clone();
+    call(&two, "say", json!({ "conversation": format!("party:{}", first.as_str().unwrap()), "text": "in" })).await;
+    until("the group chat works", &one, |view| view["groups"][0]["chat"]["last"]["text"] == "in").await;
+    friend(&two, "create_party", json!({ "name": "Second" })).await;
+    let second = until("a second one, and the first is still there", &two, |view| view["groups"].as_array().is_some_and(|groups| groups.len() == 2)).await["groups"][1]["id"].clone();
+    friend(&two, "invite_to_party", json!({ "code": fox, "partyId": second })).await;
+    until("its invite arrives", &one, |view| view["invites"][0]["party"]["name"] == "Second").await;
+    friend(&one, "join_party", json!({ "partyId": second })).await;
+    until("one is in both", &one, |view| view["groups"].as_array().is_some_and(|groups| groups.len() == 2)).await;
+    until("and two sees it", &two, |view| view["groups"][1]["members"].as_array().is_some_and(|members| members.len() == 2)).await;
+    friend(&two, "edit_party", json!({ "partyId": second, "name": "Second home", "picture": "tea", "open": false })).await;
+    until("its new name and picture arrive", &one, |view| view["groups"][1]["name"] == "Second home" && view["groups"][1]["picture"] == "tea" && view["groups"][1]["chat"]["last"]["kind"]["type"] == "notice").await;
+    friend(&one, "leave_party", json!({ "partyId": first })).await;
+    until("a group outlives its leader", &two, |view| view["groups"][0]["leading"] == true && view["groups"][0]["members"].as_array().is_some_and(|members| members.len() == 1)).await;
+    friend(&two, "put_out_of_party", json!({ "partyId": second, "code": fox })).await;
+    until("who's taken out is out", &one, |view| view["groups"] == json!([])).await;
 
     friend(&two, "set_availability", json!({ "availability": "invisible" })).await;
     until("someone invisible looks offline", &one, |view| view["friends"][0]["status"]["state"] == "offline").await;

@@ -499,6 +499,10 @@ export interface Party {
   leader: string;
   members: string[];
   created: number;
+  /** Everyone in it can invite friends, not just who leads it. */
+  open?: boolean;
+  /** Its picture, by name (components/friends/GroupFace). None: its people's faces. */
+  picture?: string | null;
 }
 
 export interface PartyMember {
@@ -513,6 +517,11 @@ export interface PartyMember {
 export interface PartyView extends Party {
   membersShown: PartyMember[];
   leading: boolean;
+  /** Who leads it if you go. Nobody: it would end. */
+  nextLeader: string | null;
+  /** How many people it holds. */
+  limit: number;
+  chat: ChatSummary;
 }
 
 export interface PartyInvite {
@@ -543,12 +552,11 @@ export interface SocialView {
   friends: Friend[];
   incoming: FriendRequest[];
   outgoing: FriendRequest[];
-  party: PartyView | null;
+  /** The groups you're in, the one last written in first. */
+  groups: PartyView[];
   invites: PartyInvite[];
   /** Invites to friends' servers. */
   serverInvites: ServerInvite[];
-  /** The party's chat, when you're in a party. */
-  partyChat: ChatSummary | null;
   /** Every conversation with messages, most recent first. */
   conversations: ChatSummary[];
 }

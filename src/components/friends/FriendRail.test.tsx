@@ -20,12 +20,14 @@ vi.mock("../../data/api", async () => {
 
 const NOW = Date.now();
 
-async function setup() {
+async function setup(change?: (social: SocialView) => void) {
   preview.reset(NOW);
   const social: SocialView = await preview.view();
+  change?.(social);
   const handlers = {
     onSelect: vi.fn(),
     onAddFriend: vi.fn(),
+    onNewGroup: vi.fn(),
     onJoin: vi.fn(),
     act: vi.fn(async (_label: string, work: () => Promise<SocialView>) => (await work(), true)),
   };
@@ -44,6 +46,19 @@ describe("the friends list", () => {
     const juniper = social.friends.find((friend) => friend.name === "Juniper")!;
     expect(onJoin).toHaveBeenCalledWith(juniper.code, expect.objectContaining({ id: "cozy-isles" }));
     expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it("lists every group, and always offers a new one", async () => {
+    const { user, onSelect, onNewGroup } = await setup((social) => {
+      social.groups = [...social.groups, { ...social.groups[0], id: "second", name: "Nether run", picture: null }];
+    });
+    const groups = within(screen.getByRole("region", { name: "Groups" })).getAllByRole("button");
+    expect(groups.map((group) => group.textContent)).toEqual([expect.stringContaining("Sunday builders"), expect.stringContaining("Nether run")]);
+    expect(groups[0].textContent).toContain("Juniper: yes!! bringing the tea");
+    await user.click(groups[1]);
+    expect(onSelect).toHaveBeenCalledWith({ kind: "party", id: "second" });
+    await user.click(screen.getByRole("button", { name: "New group" }));
+    expect(onNewGroup).toHaveBeenCalledOnce();
   });
 
   it("opens a menu on right-click with what you can do with them", async () => {
@@ -78,13 +93,13 @@ describe("the friends list", () => {
     expect(act).toHaveBeenCalledWith(expect.stringContaining("remove-"), expect.any(Function), "Couldn't remove them");
   });
 
-  it("answers the keyboard: / searches, Alt+Down steps through friends, the shortcut adds one", async () => {
+  it("answers the keyboard: / searches, Alt+Down steps through chats, the shortcut adds one", async () => {
     const { user, onSelect, onAddFriend } = await setup();
     await user.keyboard("/");
     expect(document.activeElement).toBe(screen.getByPlaceholderText("Search friends"));
     (document.activeElement as HTMLElement).blur();
     await user.keyboard("{Alt>}{ArrowDown}{/Alt}");
-    expect(onSelect).toHaveBeenCalledWith({ kind: "friend", code: expect.stringContaining("npub1juniper") });
+    expect(onSelect).toHaveBeenCalledWith({ kind: "party", id: "sunday" });
     await user.keyboard("{Control>}{Shift>}A{/Shift}{/Control}");
     expect(onAddFriend).toHaveBeenCalled();
   });

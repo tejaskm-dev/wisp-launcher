@@ -7,8 +7,10 @@ import { ChatView } from "../components/friends/ChatView";
 import { FriendAvatar } from "../components/friends/FriendAvatar";
 import { FriendRail } from "../components/friends/FriendRail";
 import { FriendsHome } from "../components/friends/FriendsHome";
+import { GroupDialog, type Grouping } from "../components/friends/GroupDialog";
+import { GroupFace } from "../components/friends/GroupFace";
 import { InviteButton, InviteDialog, type Inviting } from "../components/friends/InviteDialog";
-import { PartyPane, ProfilePane } from "../components/friends/ProfilePane";
+import { GroupPane, ProfilePane } from "../components/friends/ProfilePane";
 import { selectionKey, selectionOf, type Selection } from "../components/friends/selection";
 import { ServersRail, type ServerDoes } from "../components/friends/ServerList";
 import { PaneToggle, ServerHeader, ServerPane } from "../components/friends/ServerPane";
@@ -42,6 +44,7 @@ export function FriendsPage() {
   const [selected, setSelected] = useState<Selection>({ kind: "home" });
   const [adding, setAdding] = useState(false);
   const [inviting, setInviting] = useState<Inviting | null>(null);
+  const [grouping, setGrouping] = useState<Grouping | null>(null);
   // The details pane sits beside the chat when there's room for both, and slides over it when
   // there isn't (the chat keeps a readable width either way).
   const [frame, setFrame] = useState<HTMLDivElement | null>(null);
@@ -94,12 +97,24 @@ export function FriendsPage() {
     [],
   );
 
-  // The friend or party that's open went away (removed, blocked, the party ended): back home.
+  // The friend or group that's open went away (removed, blocked, the group ended): back home. A group
+  // just joined from a notification can be newer than what's here, so it's looked for once more.
   const friend = selected.kind === "friend" ? (social?.friends.find((candidate) => candidate.code === selected.code) ?? null) : null;
+  const openGroup = selected.kind === "party" ? (social?.groups.find((group) => group.id === selected.id) ?? null) : null;
+  const seenGroup = useRef<string | null>(null);
   useEffect(() => {
     if (!social) return;
-    if ((selected.kind === "friend" && !friend) || (selected.kind === "party" && !social.party)) setSelected({ kind: "home" });
-  }, [social, selected, friend]);
+    if (selected.kind === "friend" && !friend) setSelected({ kind: "home" });
+    if (selected.kind !== "party") return;
+    if (openGroup) {
+      seenGroup.current = selected.id;
+    } else if (seenGroup.current === selected.id) {
+      setSelected({ kind: "home" });
+    } else {
+      seenGroup.current = selected.id;
+      reload();
+    }
+  }, [social, selected, friend, openGroup, reload]);
 
   // The server that's open went away (removed, deleted): back home. One a notification just opened
   // can be newer than the list here, so it's looked for once more first.
@@ -141,7 +156,14 @@ export function FriendsPage() {
     setSocial((current) => (current && current.friends.some((f) => f.code === openCode && f.unread > 0) ? { ...current, friends: current.friends.map((f) => (f.code === openCode ? { ...f, unread: 0 } : f)), conversations: current.conversations.map((c) => (c.conversation === `friend:${openCode}` ? { ...c, unread: 0 } : c)) } : current));
   }, [openCode, social?.friends, setSocial]);
 
-  const nameOf = useCallback((code: string) => (social?.code === code ? (social.profile.name || "You") : (social?.friends.find((candidate) => candidate.code === code)?.name ?? social?.party?.membersShown.find((member) => member.code === code)?.name ?? shortKey(code))), [social]);
+  const openGroupId = openGroup?.id ?? null;
+  useEffect(() => {
+    if (!openGroupId) return;
+    const read = (group: SocialView["groups"][number]) => (group.id === openGroupId && group.chat.unread > 0 ? { ...group, chat: { ...group.chat, unread: 0 } } : group);
+    setSocial((current) => (current?.groups.some((group) => read(group) !== group) ? { ...current, groups: current.groups.map(read) } : current));
+  }, [openGroupId, social?.groups, setSocial]);
+
+  const nameOf = useCallback((code: string) => (social?.code === code ? (social.profile.name || "You") : (social?.friends.find((candidate) => candidate.code === code)?.name ?? social?.groups.flatMap((group) => group.membersShown).find((member) => member.code === code)?.name ?? shortKey(code))), [social]);
   const faceOf = useCallback((code: string) => (social?.code === code ? social.profile.face : (social?.friends.find((candidate) => candidate.code === code)?.profile.face ?? null)), [social]);
 
   // On a server, everyone goes by their Minecraft name. A friend's face goes with theirs on servers
@@ -274,19 +296,19 @@ export function FriendsPage() {
     );
   }
 
-  const party = social.party;
+  const group = openGroup;
   const pane =
     selected.kind === "friend" && friend ? (
       <ProfilePane friend={friend} social={social} act={act} now={now} joining={joining !== null} onInvite={() => setInviting({ kind: "friend", code: friend.code })} onJoin={(code, server) => void join(code, server)} onGone={() => setSelected({ kind: "home" })} />
-    ) : selected.kind === "party" && party ? (
-      <PartyPane party={party} busy={busy} act={act} faceOf={faceOf} onInvite={() => setInviting({ kind: "party" })} onLeft={() => setSelected({ kind: "home" })} />
+    ) : group ? (
+      <GroupPane group={group} busy={busy} act={act} faceOf={faceOf} onInvite={() => setInviting({ kind: "party", id: group.id })} onEdit={() => setGrouping({ kind: "edit", id: group.id })} onLeft={() => setSelected({ kind: "home" })} />
     ) : (
       serverPane
     );
 
   return (
     <Shell frameRef={setFrame}>
-      <FriendRail social={social} servers={listed} serverDoes={serverDoes} selected={selected} onSelect={setSelected} onAddFriend={() => setAdding(true)} busy={busy} act={act} now={now} onJoin={(code, server) => void join(code, server)} joining={joining !== null} />
+      <FriendRail social={social} servers={listed} serverDoes={serverDoes} selected={selected} onSelect={setSelected} onAddFriend={() => setAdding(true)} onNewGroup={() => setGrouping({ kind: "new" })} busy={busy} act={act} now={now} onJoin={(code, server) => void join(code, server)} joining={joining !== null} />
 
       <div className="relative flex min-w-0 flex-1 flex-col">
         {/* It has no bearing on servers that don't go through a friend's Wisp. */}
@@ -310,19 +332,25 @@ export function FriendsPage() {
               now={now}
               onJoinServer={(code, server) => void join(code, server)}
               onReport={(message) => report({ name: friend.name, key: friend.code, friendCode: friend.friendCode, message, canBlock: true })}
-              onJoinParty={(partyId) => void act(`join-${partyId}`, () => joinParty(partyId), "Couldn't join it").then((ok) => ok && setSelected({ kind: "party" }))}
+              onJoinParty={(partyId) =>
+                social.groups.some((one) => one.id === partyId)
+                  ? setSelected({ kind: "party", id: partyId })
+                  : void act(`join-${partyId}`, () => joinParty(partyId), "Couldn't join it").then((ok) => ok && setSelected({ kind: "party", id: partyId }))
+              }
               onFailed={(title, message) => notify({ tone: "info", title, body: message })}
               header={<ChatHeader friendName={friend.name} face={friend.profile.face} line={presenceOf(friend, now)} showProfile={paneOpen} onToggleProfile={togglePane} onInvite={() => setInviting({ kind: "friend", code: friend.code })} />}
             />
-          ) : selected.kind === "party" && party ? (
+          ) : group ? (
             <ChatView
-              key={`party-${party.id}`}
-              conversation={`party:${party.id}`}
+              key={`party-${group.id}`}
+              conversation={`party:${group.id}`}
+              unreadAtOpen={group.chat.unread}
+              emptyLine={group.members.length === 1 ? "Just you in here so far. Invite your friends, then say hi." : undefined}
               me={social.code}
               nameOf={nameOf}
               faceOf={faceOf}
               group
-              placeholder={`Message ${party.name}`}
+              placeholder={`Message ${group.name}`}
               onReport={(message) => report({ name: nameOf(message.from), key: message.from, friendCode: social.friends.find((friend) => friend.code === message.from)?.friendCode, message, canBlock: true })}
               now={now}
               onJoinServer={(code, server) => void join(code, server)}
@@ -330,11 +358,12 @@ export function FriendsPage() {
               onFailed={(title, message) => notify({ tone: "info", title, body: message })}
               header={
                 <header className="flex h-16 shrink-0 items-center gap-3 border-b border-cream/7 px-6">
+                  <GroupFace picture={group.picture} members={group.membersShown} faceOf={faceOf} />
                   <div className="min-w-0 flex-1">
-                    <p className="truncate font-display text-base font-bold leading-tight">{party.name}</p>
-                    <p className="truncate text-xs text-mute">Party, {party.members.length} in it</p>
+                    <p className="truncate font-display text-base font-bold leading-tight">{group.name}</p>
+                    <p className="truncate text-xs text-mute">{group.members.length === 1 ? "Group, just you so far" : `Group, ${group.members.length} people`}</p>
                   </div>
-                  <InviteButton onClick={() => setInviting({ kind: "party" })} />
+                  <InviteButton onClick={() => setInviting({ kind: "party", id: group.id })} />
                   <PaneToggle open={paneOpen} onToggle={togglePane} />
                 </header>
               }
@@ -351,7 +380,8 @@ export function FriendsPage() {
               onChat={(code) => setSelected({ kind: "friend", code })}
               onJoin={(code, server) => void join(code, server)}
               onAddFriend={() => setAdding(true)}
-              onOpenParty={() => setSelected({ kind: "party" })}
+              onOpenGroup={(id) => setSelected({ kind: "party", id })}
+              onNewGroup={() => setGrouping({ kind: "new" })}
             />
           )}
         </div>
@@ -362,6 +392,18 @@ export function FriendsPage() {
       </SidePane>
 
       {inviteDialog}
+      <GroupDialog
+        grouping={grouping}
+        onClose={() => setGrouping(null)}
+        social={social}
+        busy={busy}
+        act={act}
+        faceOf={faceOf}
+        onMade={(id) => {
+          setSelected({ kind: "party", id });
+          setInviting({ kind: "party", id });
+        }}
+      />
       <AddFriendDialog
         open={adding}
         onClose={() => setAdding(false)}
@@ -527,7 +569,7 @@ function Intro({ relays, busy, bare = false, onEnable }: { relays: string[]; bus
   const points: { icon: ReactNode; title: string; body: string }[] = [
     { icon: <KeyRound size={18} aria-hidden="true" />, title: "A friend code, not an account", body: "Twelve letters to share. No sign-up, no email, nothing to remember." },
     { icon: <Lock size={18} aria-hidden="true" />, title: "Private by design", body: "Messages and requests are end-to-end encrypted and sent from a throwaway key: the relays carrying them can't read them or tell who sent them." },
-    { icon: <Gamepad2 size={18} aria-hidden="true" />, title: "Play together in a click", body: "See who's on and what they're playing, chat, start a party, and join a friend's server with its mods set up for you." },
+    { icon: <Gamepad2 size={18} aria-hidden="true" />, title: "Play together in a click", body: "See who's on and what they're playing, chat, make groups, and join a friend's server with its mods set up for you." },
   ];
   return (
     <section className={cn("relative flex min-h-full items-center overflow-hidden p-10", !bare && "wisp-surface rounded-[26px]")}>

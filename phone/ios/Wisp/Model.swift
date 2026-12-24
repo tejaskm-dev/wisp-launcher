@@ -473,7 +473,7 @@ final class Wisp {
         let muted = Set(friends.friends.all.filter(\.muted.on).map { "friend:\($0.code.text)" })
         let chats = friends.conversations.all.filter { !muted.contains($0.conversation.text) && !$0.conversation.text.hasPrefix("party:") }.reduce(0) { $0 + $1.unread.int }
         let servers = friends.serverChats.all.filter { !$0.muted.on }.reduce(0) { $0 + $1.unread.int }
-        return chats + servers + friends.partyChat.unread.int
+        return chats + servers + friends.groupsIn.reduce(0) { $0 + $1.chat.unread.int }
     }
 
     /// Friends who ask you something.

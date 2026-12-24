@@ -1,11 +1,12 @@
-import { Ban, Bell, BellOff, Crown, Flag, LogIn, LogOut, PartyPopper, Pencil, Server, Star, UserPlus, UserRoundX } from "lucide-react";
+import { Ban, Bell, BellOff, Crown, Flag, LogIn, LogOut, Pencil, Server, Star, UserMinus, UserPlus, UserRoundX, Users } from "lucide-react";
 import { useEffect, useState } from "react";
-import { blockFriend, leaveParty, removeFriend, setFriendFavorite, setFriendMuted, setFriendNickname } from "../../data/api";
+import { blockFriend, leaveParty, putOutOfParty, removeFriend, setFriendFavorite, setFriendMuted, setFriendNickname } from "../../data/api";
 import type { Friend, PartyView, ServerCard, SocialView } from "../../data/types";
 import { cn } from "../../lib/cn";
 import { presenceOf, serverLine, shortKey } from "../../lib/friends";
 import { report } from "../../state/legal";
 import { FriendAvatar } from "./FriendAvatar";
+import { GroupFace } from "./GroupFace";
 import type { Act } from "./useSocial";
 
 const since = (at: number) => new Date(at).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" });
@@ -21,7 +22,7 @@ export function ProfilePane({ friend, social, act, now, joining, onInvite, onJoi
     setConfirm(null);
     setEditing(false);
   }, [friend.code, friend.nickname]);
-  const inParty = social.party?.members.includes(friend.code) ?? false;
+  const together = social.groups.filter((group) => group.members.includes(friend.code)).map((group) => group.name);
 
   const saveNickname = () => {
     setEditing(false);
@@ -85,14 +86,16 @@ export function ProfilePane({ friend, social, act, now, joining, onInvite, onJoi
       )}
 
       <section className="mt-6 flex flex-col gap-1">
-        {inParty && (
+        {together.length > 0 && (
           <p className="flex items-center gap-2 rounded-xl px-3 py-2 text-[13px] font-semibold text-cream-400">
-            <PartyPopper size={15} aria-hidden="true" />
-            In your party
+            <Users size={15} className="shrink-0" aria-hidden="true" />
+            <span className="min-w-0 truncate" title={together.join(", ")}>
+              Both in {together.join(", ")}
+            </span>
           </p>
         )}
         <PaneButton icon={<UserPlus size={15} aria-hidden="true" />} onClick={onInvite}>
-          Invite to a party or server
+          Invite to a group or server
         </PaneButton>
         <PaneButton icon={<Star size={15} className={friend.favorite ? "fill-amber text-amber" : undefined} aria-hidden="true" />} onClick={() => void act("favorite", () => setFriendFavorite(friend.code, !friend.favorite), "Couldn't change that")}>
           {friend.favorite ? "Favourite" : "Add to favourites"}
@@ -146,47 +149,93 @@ export function ProfilePane({ friend, social, act, now, joining, onInvite, onJoi
   );
 }
 
-/** The right of the Friends page with the party open: who's in it. */
-export function PartyPane({ party, busy, act, faceOf, onInvite, onLeft }: { party: PartyView; busy: string | null; act: Act; faceOf: (code: string) => string | null; onInvite: () => void; onLeft: () => void }) {
+/** The right of the Friends page with a group open: who's in it, and what you can do. */
+export function GroupPane({ group, busy, act, faceOf, onInvite, onEdit, onLeft }: { group: PartyView; busy: string | null; act: Act; faceOf: (code: string) => string | null; onInvite: () => void; onEdit: () => void; onLeft: () => void }) {
+  const [asking, setAsking] = useState<"leave" | { code: string; name: string } | null>(null);
+  useEffect(() => setAsking(null), [group.id]);
+  const alone = group.members.length === 1;
+  const full = group.members.length >= group.limit;
+  const after = alone ? "Nobody else is in it, so that's the end of it." : group.leading ? (group.nextLeader ? `${group.nextLeader} leads it from then on.` : "It ends for everyone: nobody else in it has the newest Wisp, so nobody can take over.") : "To come back, someone in it has to invite you.";
   return (
-    <aside aria-label={party.name} className="flex h-full min-h-0 w-[300px] shrink-0 flex-col overflow-y-auto border-l border-cream/7 p-5">
-      <h3 className="mb-3 text-[11px] font-bold uppercase tracking-[0.13em] text-mute-2">In the party · {party.membersShown.length}</h3>
-      <ul className="flex flex-col gap-2.5">
-        {party.membersShown.map((member) => {
+    <aside aria-label={group.name} className="flex h-full min-h-0 w-[300px] shrink-0 flex-col overflow-y-auto border-l border-cream/7 p-5">
+      <div className="flex flex-col items-center gap-3 pb-5 text-center">
+        <GroupFace picture={group.picture} members={group.membersShown} faceOf={faceOf} size="xl" />
+        <div className="w-full">
+          <p className="break-words font-display text-xl font-extrabold leading-tight">{group.name}</p>
+          <p className="mt-1 text-xs text-mute">{alone ? "Just you so far" : `${group.members.length} people`}</p>
+        </div>
+      </div>
+      <div className="flex flex-col gap-1">
+        <PaneButton icon={<UserPlus size={15} aria-hidden="true" />} onClick={onInvite} disabled={full}>
+          {full ? `It's full (${group.limit} people)` : "Invite friends"}
+        </PaneButton>
+        {group.leading && (
+          <PaneButton icon={<Pencil size={15} aria-hidden="true" />} onClick={onEdit}>
+            Name, picture and invites
+          </PaneButton>
+        )}
+      </div>
+      <h3 className="mb-3 mt-5 text-[11px] font-bold uppercase tracking-[0.13em] text-mute-2">In the group</h3>
+      <ul className="flex flex-col gap-2.5 pb-5">
+        {group.membersShown.map((member) => {
           const playing = member.status.state === "playing";
           return (
-            <li key={member.code} className="flex items-center gap-3">
+            <li key={member.code} className="group/member flex items-center gap-3">
               <FriendAvatar face={member.face ?? faceOf(member.code)} name={member.name} tone={playing ? "playing" : member.status.state === "online" ? "online" : "offline"} />
               <div className="min-w-0 flex-1">
-                <p className="flex items-center gap-1.5 truncate text-sm font-bold">
-                  {member.name}
+                <p className="flex items-center gap-1.5 text-sm font-bold">
+                  <span className="truncate">{member.name}</span>
                   {member.me && <span className="font-normal text-mute">(you)</span>}
-                  {member.leader && <Crown size={12} className="text-amber-soft" aria-label="Leader" />}
+                  {member.leader && <Crown size={12} className="shrink-0 text-amber-soft" aria-label="Leads the group" />}
                 </p>
                 <p className={cn("truncate text-xs", playing ? "font-semibold text-moss-soft" : "text-mute")}>
                   {member.status.state === "playing" ? [member.status.label, member.status.world].filter(Boolean).join(" · ") || "Playing" : member.status.state === "online" ? "In Wisp" : "Offline"}
                 </p>
               </div>
+              {group.leading && !member.me && (
+                <button
+                  type="button"
+                  aria-label={`Take ${member.name} out of the group`}
+                  title="Take them out"
+                  onClick={() => setAsking({ code: member.code, name: member.name })}
+                  className="grid size-8 shrink-0 place-items-center rounded-lg text-mute transition-colors hover:bg-coral/10 hover:text-coral"
+                >
+                  <UserMinus size={15} aria-hidden="true" />
+                </button>
+              )}
             </li>
           );
         })}
       </ul>
-      {party.leading && (
-        <div className="mt-3 flex flex-col">
-          <PaneButton icon={<UserPlus size={15} aria-hidden="true" />} onClick={onInvite}>
-            Invite friends
+      <section className="mt-auto flex flex-col gap-1 border-t border-cream/7 pt-4">
+        {asking ? (
+          <div className="rounded-2xl bg-coral/10 p-3.5">
+            <p className="text-[13px] font-bold">{asking === "leave" ? `Leave ${group.name}?` : `Take ${asking.name} out?`}</p>
+            <p className="mt-1 text-xs leading-relaxed text-mute">{asking === "leave" ? `${after} Its chat goes from your Wisp.` : "They stop getting its messages. They can be invited again later."}</p>
+            <div className="mt-3 flex gap-2">
+              <button
+                type="button"
+                disabled={busy === "group"}
+                onClick={() =>
+                  asking === "leave"
+                    ? void act("group", () => leaveParty(group.id), "Couldn't leave the group").then((ok) => ok && onLeft())
+                    : void act("group", () => putOutOfParty(group.id, asking.code), "Couldn't take them out").then((ok) => ok && setAsking(null))
+                }
+                className="h-8 rounded-full bg-coral px-3.5 text-xs font-bold text-ink-900 disabled:opacity-50"
+              >
+                {asking === "leave" ? "Leave" : "Take out"}
+              </button>
+              <button type="button" onClick={() => setAsking(null)} className="h-8 rounded-full px-3 text-xs font-bold text-cream-300 hover:bg-cream/8">
+                Cancel
+              </button>
+            </div>
+          </div>
+        ) : (
+          <PaneButton danger icon={<LogOut size={15} aria-hidden="true" />} onClick={() => setAsking("leave")}>
+            Leave the group
           </PaneButton>
-        </div>
-      )}
-      <button
-        type="button"
-        onClick={() => void act("leave", leaveParty, "Couldn't leave the party").then((ok) => ok && onLeft())}
-        disabled={busy === "leave"}
-        className="mt-auto flex h-10 items-center justify-center gap-1.5 rounded-full border border-cream/15 text-xs font-bold text-cream-300 transition-colors hover:border-cream/35 hover:text-cream"
-      >
-        <LogOut size={13} aria-hidden="true" />
-        {party.leading ? "End the party" : "Leave the party"}
-      </button>
+        )}
+      </section>
     </aside>
   );
 }

@@ -5,11 +5,11 @@ import SwiftUI
 
 /// Who's asked where: one friend to any of your places, or any friend to one of them.
 enum Inviting: Identifiable, Equatable {
-    case friend(String), group, server(ServerID)
+    case friend(String), group(String), server(ServerID)
     var id: String {
         switch self {
         case .friend(let code): "friend \(code)"
-        case .group: "group"
+        case .group(let id): "group \(id)"
         case .server(let id): "server \(id.key)"
         }
     }
@@ -80,7 +80,7 @@ struct InviteSheet: View {
     var body: some View {
         switch to {
         case .server(let id): ServerInvites(id: id)
-        case .group: GroupInvites()
+        case .group(let id): GroupInvites(id: id)
         case .friend(let code):
             SheetTitle(title: "Ask \(wisp.friends.friends.all.first { $0.code.text == code }?.name.text ?? "them") over", sub: "They get it in your chat, and join from there.")
             AskOver(code: code)
@@ -88,29 +88,35 @@ struct InviteSheet: View {
     }
 }
 
-/// Your group and your servers, to ask one friend to.
+/// Your groups and your servers, to ask one friend to.
 struct AskOver: View {
     let code: String
     @State private var wisp = Wisp.shared
     @State private var asked: Set<String> = []
 
     var body: some View {
-        let party = wisp.friends.party, name = wisp.friends.friends.all.first { $0.code.text == code }?.name.text ?? "them"
+        let name = wisp.friends.friends.all.first { $0.code.text == code }?.name.text ?? "them"
         // Another computer's servers are asked to by who you are there.
         let mine = wisp.everyServer.filter { wisp.computer($0.id.computer)?.reachable == true && (!wisp.several || $0.id.computer == wisp.account.computer.text) }
         Frame {
-            if !party.exists {
-                row("To a new group", "One chat for a few of you", "i-friends", "group") {
-                    let mine = wisp.friends.profile.name.text
-                    guard await wisp.friend("create_party", ["name": .string(String((mine.isEmpty ? "Our group" : "\(mine)'s group").prefix(32)))]) else { return false }
-                    return await wisp.friend("invite_to_party", ["code": .string(code)], done: "Asked \(name)")
+            if wisp.friends.roomForGroups {
+                row("To a new group", "One chat for a few of you", "i-friends", "new") {
+                    let me = wisp.friends.profile.name.text
+                    guard let made = await wisp.makeGroup(String((me.isEmpty ? "\(name)'s group" : "\(me) and \(name)").prefix(32))) else { return false }
+                    // It's in the list below from now on, and they've been asked to it.
+                    asked.insert(made.id.text)
+                    return await wisp.friend("invite_to_party", ["code": .string(code), "partyId": made.id], done: "Asked \(name)")
                 }
-            } else if party.members.texts.contains(code) {
-                Line(title: party.name.some ?? "Your group", sub: "They're in it") { Pic("i-friends").frame(width: 32, height: 32) } end: { EmptyView() }
-            } else if party.leading.on {
-                row("To \(party.name.some ?? "your group")", nil, "i-friends", "group") { await wisp.friend("invite_to_party", ["code": .string(code)], done: "Asked \(name)") }
-            } else {
-                Line(title: party.name.some ?? "Your group", sub: "Only \(GroupInvites.leader(party)) can ask people in") { Pic("i-friends").frame(width: 32, height: 32) } end: { EmptyView() }
+            }
+            ForEach(wisp.friends.groupsIn, id: \.["id"]) { group in
+                let title = group.name.some ?? "Your group"
+                if group.members.texts.contains(code) {
+                    Line(title: title, sub: "They're in it") { GroupFace(group) } end: { EmptyView() }
+                } else if let why = group.closedBecause {
+                    Line(title: title, sub: why) { GroupFace(group) } end: { EmptyView() }
+                } else {
+                    row("To \(title)", nil, nil, group.id.text, face: GroupFace(group)) { await wisp.friend("invite_to_party", ["code": .string(code), "partyId": group.id], done: "Asked \(name)") }
+                }
             }
             ForEach(mine, id: \.id) { one in
                 row("To \(one.server.name.text)", one.server.invited.texts.contains(code) ? "Asked before" : nil, "i-server", one.id.key) { await wisp.act(one.id, "invite_to_server", ["code": .string(code)], done: "Asked \(name)") }
@@ -118,13 +124,13 @@ struct AskOver: View {
         }
     }
 
-    private func row(_ title: String, _ sub: String?, _ icon: String, _ key: String, _ work: @escaping () async -> Bool) -> some View {
+    private func row(_ title: String, _ sub: String?, _ icon: String?, _ key: String, face: GroupFace? = nil, _ work: @escaping () async -> Bool) -> some View {
         let done = asked.contains(key)
         return Button {
             asked.insert(key)
             Task { if await !work() { asked.remove(key) } }
         } label: {
-            Line(title: title, sub: sub) { Pic(icon).frame(width: 32, height: 32) } end: { Text(done ? "Asked" : "Ask").font(.fig(15, .bold)).foregroundStyle(done ? Color.soft : .amber) }
+            Line(title: title, sub: sub) { if let face { face } else if let icon { Pic(icon).frame(width: 32, height: 32).frame(width: 44) } } end: { Text(done ? "Asked" : "Ask").font(.fig(15, .bold)).foregroundStyle(done ? Color.soft : .amber) }
         }
         .buttonStyle(RowButton())
         .disabled(done)
@@ -133,21 +139,20 @@ struct AskOver: View {
 
 /// Friends, to bring into the group.
 private struct GroupInvites: View {
+    let id: String
     @State private var wisp = Wisp.shared
 
-    static func leader(_ party: JSON) -> String { party.membersShown.all.first { $0.leader.on }?.name.text ?? "whoever started it" }
-
     var body: some View {
-        let party = wisp.friends.party, members = party.members.texts
-        SheetTitle(title: "Invite to \(party.name.some ?? "your group")", sub: party.leading.on ? "They get it in your chat with them." : nil)
-        if party.leading.on {
-            PickFriends(friends: wisp.friends.friends.all, inside: { members.contains($0.code.text) ? "In the group" : nil }) { await wisp.friend("invite_to_party", ["code": $0.code]) }
+        let group = wisp.friends.group("party:\(id)"), members = group.members.texts
+        SheetTitle(title: "Invite to \(group.name.some ?? "your group")", sub: group.closedBecause == nil ? "They get it in your chat with them." : nil)
+        if let why = group.closedBecause {
+            Small(group.leading.on || group["open"].on ? "\(why)." : "\(why). Ask them to bring your friend.", color: .cream)
+        } else {
+            PickFriends(friends: wisp.friends.friends.all, inside: { members.contains($0.code.text) ? "In the group" : nil }) { await wisp.friend("invite_to_party", ["code": $0.code, "partyId": .string(id)]) }
             if let code = wisp.friends.friendCode.some {
                 Copy(label: "Not a friend yet? Send your link", value: Links.to(code)).padding(.top, 10)
                 Small("It adds you as a friend. Then you can ask them in.")
             }
-        } else {
-            Small("Only \(Self.leader(party)) can ask people in, because they started the group. Ask them to bring your friend.", color: .cream)
         }
     }
 }

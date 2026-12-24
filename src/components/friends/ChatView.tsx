@@ -1,4 +1,4 @@
-import { AlertCircle, ArrowDown, Check, CheckCheck, Clock3, Copy, CornerUpLeft, Flag, LogIn, MessageCircleOff, PartyPopper, RotateCcw, SendHorizontal, Server, Trash2, X } from "lucide-react";
+import { AlertCircle, ArrowDown, Check, CheckCheck, Clock3, Copy, CornerUpLeft, Flag, LogIn, MessageCircleOff, Users, RotateCcw, SendHorizontal, Server, Trash2, X } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent, type ReactNode } from "react";
 import { deleteChatMessage, getChat, onChat, onTyping, retryChat, sendChat, sendTyping, setOpenConversation } from "../../data/api";
@@ -18,7 +18,7 @@ interface ChatViewProps {
   me: string;
   nameOf: (code: string) => string;
   faceOf: (code: string) => string | null;
-  /** A party: names over their messages, "Read by 2". */
+  /** A group: names over their messages, "Read by 2". */
   group?: boolean;
   /** A Minecraft server's chat: one line at a time, with no replies, typing or ticks (the game's has none). */
   server?: boolean;
@@ -666,7 +666,7 @@ function InviteCard({ fresh, message, mine, from, onJoinServer, onJoinParty }: {
     <li className={cn("my-2 flex", mine ? "justify-end" : "justify-start pl-10", fresh && "bubble-in")}>
       <div className="wisp-card flex w-[min(300px,100%)] flex-col gap-3 p-4 [--tail:26px]">
         <div className="flex items-center gap-3">
-          <span className="grid size-11 shrink-0 place-items-center rounded-2xl bg-ember/15 text-ember-soft">{server ? <Server size={20} aria-hidden="true" /> : <PartyPopper size={20} aria-hidden="true" />}</span>
+          <span className="grid size-11 shrink-0 place-items-center rounded-2xl bg-ember/15 text-ember-soft">{server ? <Server size={20} aria-hidden="true" /> : <Users size={20} aria-hidden="true" />}</span>
           <div className="min-w-0 flex-1">
             <p className="text-[11px] font-bold uppercase tracking-[0.12em] text-mute-2">{mine ? "You invited them" : `${from} invited you`}</p>
             <p className="truncate font-display text-base font-bold">{server ? server.name : kind.type === "party-invite" ? kind.partyName : ""}</p>
@@ -680,7 +680,7 @@ function InviteCard({ fresh, message, mine, from, onJoinServer, onJoinParty }: {
             className="flex h-9 items-center justify-center gap-1.5 rounded-full bg-cream text-[13px] font-bold text-ink-900 transition-transform active:scale-[0.98]"
           >
             <LogIn size={14} aria-hidden="true" />
-            {server ? "Join server" : "Join party"}
+            {server ? "Join server" : "Join group"}
           </button>
         )}
         <span className="text-[11px] text-mute-2">{clockTime(message.at)}</span>

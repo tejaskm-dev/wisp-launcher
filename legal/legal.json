@@ -55,6 +55,7 @@
               "Whether you're around, and which instance and world you're playing. You can turn the instance and world off.",
               "The servers you host for friends, and when you've read their messages. You can turn read receipts off too."
             ] },
+            { "text": "In a group, everyone sees the names of the others and what's said there, also people who aren't their friends. Everyone in it can invite their own friends, unless whoever runs the group turns that off." },
             { "text": "A relay can see your internet address, that a message arrived for someone's key, and when. It can't see who wrote it or what it says." },
             { "text": "Wisp asks relays to delete things by themselves: whether you're online after 15 minutes, messages and friend requests after 30 days, and the locked card that lets a friend code or Minecraft name find you after 45 days. Relays belong to others, so we can't promise that every one of them does." },
             { "text": "People can find you by your Minecraft name unless you turn that off in Settings, Notifications." }

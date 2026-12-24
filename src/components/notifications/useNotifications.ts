@@ -11,7 +11,7 @@ const EMPTY: NotificationList = { items: [], unread: 0 };
 
 /**
  * The bell's list, kept current from the Rust side, and what its clicks do: go where it happened,
- * accept a request, join a party or server. A new one that should show in the app (its alert rule
+ * accept a request, join a group or server. A new one that should show in the app (its alert rule
  * says "in-app") pops up as a toast too.
  */
 export function useNotifications() {

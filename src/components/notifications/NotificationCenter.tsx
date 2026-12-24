@@ -23,7 +23,7 @@ const ICONS: Record<NotificationCategory, { icon: LucideIcon; tone: string }> = 
 const ACTION_LABELS: Record<NotificationAction["kind"], string> = {
   "accept-friend": "Accept",
   "decline-friend": "Decline",
-  "join-party": "Join party",
+  "join-party": "Join group",
   "join-server": "Join",
   "open-chat": "Reply",
   "get-setup": "Get it",
@@ -222,7 +222,7 @@ export function BellIcon({ unread }: { unread: number }) {
   );
 }
 
-/** The things an action button does that need no page: accept, decline, join a party. Joins and chats go through the Friends page. */
+/** The things an action button does that need no page: accept, decline, join a group. Joins and chats go through the Friends page. */
 export async function runSocialAction(action: NotificationAction): Promise<"done" | "open-friends"> {
   switch (action.kind) {
     case "accept-friend":

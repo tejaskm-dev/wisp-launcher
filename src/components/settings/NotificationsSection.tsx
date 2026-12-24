@@ -9,8 +9,8 @@ import { Divider, Note, type SectionProps } from "./parts";
 
 const KINDS: { key: keyof NotificationPrefs; label: string; description: string }[] = [
   { key: "friendRequests", label: "Friend requests", description: "Someone asks to be friends, or accepts your request." },
-  { key: "messages", label: "Messages", description: "A friend or your party writes. Muted friends never alert." },
-  { key: "invites", label: "Invites", description: "A friend invites you to their server or a party." },
+  { key: "messages", label: "Messages", description: "A friend writes, to you or in a group. Muted friends never alert." },
+  { key: "invites", label: "Invites", description: "A friend invites you to their server or a group." },
   { key: "servers", label: "Your servers", description: "Someone joins a server you host, or it stops unexpectedly." },
   { key: "friendActivity", label: "Friends coming online", description: "A friend opens Wisp or starts hosting. Off by default: it can get busy." },
 ];

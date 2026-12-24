@@ -6,7 +6,7 @@
 // `&servers=none` (you're in none yet), `&servers=many` (a long list), `&chat=busy` (a server
 // where a lot is said, with a full history).
 
-import type { ChatMessage, Friend, FriendLookup, NotificationList, ServerCard, ServerChatSummary, SocialView, WispNotification } from "./types";
+import type { ChatMessage, Friend, FriendLookup, NotificationList, PartyMember, PartyView, ServerCard, ServerChatSummary, SocialView, WispNotification } from "./types";
 
 export const ME = "npub1mewisppreview000000000000000000000000000000000000000000000";
 const HOUR = 3_600_000;
@@ -48,6 +48,11 @@ function friend(name: string, rest: Partial<Friend>, now: number): Friend {
   };
 }
 
+function group(id: string, name: string, picture: string | null, membersShown: PartyMember[], created: number): PartyView {
+  const leader = membersShown.find((member) => member.leader)!;
+  return { id, name, picture, open: true, leader: leader.code, members: membersShown.map((member) => member.code), created, membersShown, leading: leader.me, nextLeader: membersShown.find((member) => !member.leader)?.name ?? null, limit: 20, chat: { conversation: `party:${id}`, unread: 0, last: null } };
+}
+
 function freshView(now: number): SocialView {
   const juniper = friend("Juniper", { favorite: true, status: { state: "playing", label: "Cozy Isles", world: "Lighthouse", since: now - 50 * MINUTE }, hosting: [COZY_ISLES], unread: 2, note: "come build the docks" }, now);
   const friends: Friend[] = [
@@ -75,10 +80,11 @@ function freshView(now: number): SocialView {
     friends,
     incoming: [{ code: previewKey("Wren"), profile: { name: "Wren", face: null }, note: "from the discord!", at: now - 25 * MINUTE }],
     outgoing: [{ code: previewKey("Basil"), profile: { name: "Basil", face: null }, note: null, at: now - 26 * HOUR }],
-    party: null,
+    groups: [
+      group("sunday", "Sunday builders", "tea", [{ name: "Tess", code: ME, face: null, status: { state: "online" }, me: true, leader: false }, ...friends.slice(0, 3).map((one, index) => ({ name: one.name, code: one.code, face: null, status: one.status, me: false, leader: index === 0 }))], now - 6 * 24 * HOUR),
+    ],
     invites: [{ party: { id: "build-night", name: "Build night", leader: juniper.code, members: [juniper.code, previewKey("Arlo")], created: now - HOUR }, from: juniper.code, at: now - 40 * MINUTE }],
     serverInvites: [{ server: COZY_ISLES, from: juniper.code, at: now - 12 * MINUTE }],
-    partyChat: null,
     conversations: [],
   };
 }
@@ -98,6 +104,11 @@ function freshChats(view: SocialView, now: number): Record<string, ChatMessage[]
       { id: "m7", from: j, text: "bring wood", at: now - 13 * MINUTE },
       { id: "m8", from: ME, text: "on my way", at: now - 2 * MINUTE, delivery: "sent", deliveredTo: [j], replyTo: "m6" },
       { id: "m9", from: ME, text: "is the nether portal still by spawn?", at: now - MINUTE, delivery: "failed" },
+    ],
+    "party:sunday": [
+      { id: "g1", from: arlo.code, text: "Mika joined", at: now - 27 * HOUR, kind: { type: "notice" } },
+      { id: "g2", from: arlo.code, text: "same time next week?", at: now - 26 * HOUR },
+      { id: "g3", from: j, text: "yes!! bringing the tea", at: now - 26 * HOUR + 2 * MINUTE },
     ],
     [`friend:${arlo.code}`]: [
       { id: "a1", from: arlo.code, text: "castle walls are done", at: now - 5 * HOUR },
@@ -232,7 +243,8 @@ function summaries(): SocialView {
     .map(([conversation, messages]) => ({ conversation, unread: state.friends.find((f) => `friend:${f.code}` === conversation)?.unread ?? 0, last: messages[messages.length - 1] ?? null }))
     .filter((summary) => summary.last)
     .sort((a, b) => (b.last?.at ?? 0) - (a.last?.at ?? 0));
-  return { ...state, conversations };
+  const groups = state.groups.map((group) => ({ ...group, chat: conversations.find((one) => one.conversation === `party:${group.id}`) ?? group.chat })).sort((a, b) => Math.max(b.created, b.chat.last?.at ?? 0) - Math.max(a.created, a.chat.last?.at ?? 0));
+  return { ...state, groups, conversations };
 }
 
 export const view = async () => copy(summaries());
@@ -300,8 +312,16 @@ export async function block(code: string) {
 }
 
 export async function createParty(name: string) {
-  const party = { id: "my-party", name: name || "Party", leader: ME, members: [ME], created: Date.now() };
-  state.party = { ...party, leading: true, membersShown: [{ code: ME, name: state.profile.name, face: null, status: { state: "online" }, me: true, leader: true }] };
+  state.groups = [...state.groups, group(`mine-${Date.now()}`, name || "Group", null, [{ code: ME, name: state.profile.name, face: null, status: { state: "online" }, me: true, leader: true }], Date.now())];
+  return view();
+}
+
+export async function joinGroup(partyId: string) {
+  const invite = state.invites.find((one) => one.party.id === partyId);
+  if (!invite) throw new Error("That invite is gone.");
+  state.invites = state.invites.filter((one) => one !== invite);
+  const people = invite.party.members.flatMap((code) => state.friends.filter((friend) => friend.code === code));
+  state.groups = [...state.groups, group(partyId, invite.party.name, invite.party.picture ?? null, [...people.map((one) => ({ code: one.code, name: one.name, face: null, status: one.status, me: false, leader: one.code === invite.party.leader })), { code: ME, name: state.profile.name, face: null, status: { state: "online" as const }, me: true, leader: false }], invite.party.created)];
   return view();
 }
 

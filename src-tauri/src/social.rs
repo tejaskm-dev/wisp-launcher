@@ -142,6 +142,8 @@ pub(crate) fn for_phone(app: &AppHandle, since: i64) -> Result<ForPhone, String>
         data.clone()
     });
     data.profile = profile(app, &data);
+    // Phones that only know of one group.
+    data.party = data.parties.first().cloned().into_iter().collect();
     let chats = social.read_chat(|log| {
         log.conversations
             .iter()
@@ -285,7 +287,7 @@ fn my_status(app: &AppHandle, share: bool) -> Status {
 fn presence_for(app: &AppHandle, data: &SocialData, friend: &str, hello: bool) -> Message {
     let profile = profile(app, data);
     if data.availability == Availability::Invisible {
-        return Message::Presence { profile, status: Status::Offline, hosting: Vec::new(), hello, availability: Availability::Online, note: None, sent: Some(now_ms()) };
+        return Message::Presence { profile, status: Status::Offline, hosting: Vec::new(), hello, availability: Availability::Online, note: None, sent: Some(now_ms()), groups: true };
     }
     Message::Presence {
         profile,
@@ -294,7 +296,7 @@ fn presence_for(app: &AppHandle, data: &SocialData, friend: &str, hello: bool) -
         hello,
         availability: data.availability,
         note: data.status_text.clone(),
-        sent: Some(now_ms()),
+        sent: Some(now_ms()), groups: true
     }
 }
 
@@ -432,18 +434,49 @@ pub fn file_card_soon(app: &AppHandle) {
     tauri::async_runtime::spawn(async move { file_card(&app).await });
 }
 
-/// Sends the party's member list to everyone in it (we lead it).
-async fn share_party(app: &AppHandle) {
+/// The same to several people at once: each send waits for a relay to take it. How many it reached.
+async fn send_all(app: &AppHandle, to: &[String], message: &Message) -> usize {
+    let sends: Vec<_> = to
+        .iter()
+        .map(|code| {
+            let (app, code, message) = (app.clone(), code.clone(), message.clone());
+            tauri::async_runtime::spawn(async move { send(&app, &code, &message).await.is_ok() })
+        })
+        .collect();
+    let mut reached = 0;
+    for sending in sends {
+        reached += usize::from(sending.await.unwrap_or(false));
+    }
+    reached
+}
+
+fn my_name(app: &AppHandle) -> String {
+    let social = app.state::<Social>();
+    let data = social.data().clone();
+    profile(app, &data).name
+}
+
+/// Tells everyone in a group we lead how it is now.
+async fn share_party(app: &AppHandle, id: &str) {
+    let name = my_name(app);
     let (party, me) = {
         let social = app.state::<Social>();
-        let party = social.data().party.clone();
-        (party, social.my_code())
+        let me = social.my_code();
+        let party = social.data().roster(id, &me, &name);
+        (party, me)
     };
-    let Some(party) = party else {
-        return;
-    };
-    for member in party.members.iter().filter(|member| **member != me) {
-        let _ = send(app, member, &Message::PartyUpdate { party: party.clone() }).await;
+    if let Some(party) = party {
+        send_all(app, &party.others(&me), &Message::PartyUpdate { party }).await;
+    }
+}
+
+/// What changed in our groups, said in their chats.
+fn note_news(app: &AppHandle, before: &[Party]) {
+    let social = app.state::<Social>();
+    let me = social.my_code();
+    let news = social.data().party_news(before, &me);
+    for (conversation, about, words) in news {
+        note_in_chat(app, &conversation, &about, &words, ChatKind::Notice);
     }
 }
 
@@ -507,6 +540,8 @@ async fn handle(app: &AppHandle, received: Received) {
             crate::trust_skin_key(app, key);
         }
     }
+    let about_groups = matches!(received.message, Message::PartyJoin { .. } | Message::PartyAsked { .. } | Message::PartyUpdate { .. } | Message::PartyLeave { .. });
+    let groups = if about_groups { social.data().parties.clone() } else { Vec::new() };
     let applied = if received.message.is_server_chat() {
         // Nothing about it is kept there, and there's a lot of it: no writing it all to disk each time.
         let mut data = social.data();
@@ -516,6 +551,7 @@ async fn handle(app: &AppHandle, received: Received) {
         let me = social.my_code();
         social.change(|data| data.apply(&received.id, &from, &me, received.message, if is_presence { at } else { now }))
     };
+    note_news(app, &groups);
     let name_of = |code: &str| social.data().name_of(code);
     match applied {
         Applied::Nothing => return,
@@ -589,21 +625,24 @@ async fn handle(app: &AppHandle, received: Received) {
                 }
             }
         }
-        Applied::Invited { from, party } => {
-            let party_id = social.data().invites.iter().find(|invite| invite.from == from && invite.party.name == party).map(|invite| invite.party.id.clone()).unwrap_or_default();
+        Applied::Invited { from, party_id, party } => {
             note_in_chat(app, &format!("friend:{from}"), &from, &format!("Invited you to {party}"), ChatKind::PartyInvite { party_id: party_id.clone(), party_name: party.clone() });
             notify_social(
                 app,
                 Notification::new(note_id("party", &from), Category::Invites, format!("{} invited you to {party}", name_of(&from)), now)
-                    .body("Parties chat together and see each other in game.")
+                    .body("One chat for all of you. It stays until you leave it.")
                     .actor(&from)
                     .target(Target::Friends)
                     .action(Action::JoinParty { party_id }),
             );
         }
-        Applied::PartyChanged => share_party(app).await,
+        Applied::PartyChanged { id } => share_party(app, &id).await,
         Applied::PartyUpdated => {}
-        Applied::PartyEnded => notify_social(app, Notification::new(note_id("party-ended", ""), Category::Invites, "The party ended", now).target(Target::Friends)),
+        Applied::PartyEnded { id, name, out } => {
+            social.chat(|log| log.forget(&format!("party:{id}")));
+            let title = if out { format!("You're not in {name} anymore") } else { format!("{name} ended") };
+            notify_social(app, Notification::new(note_id("party-ended", &id), Category::Invites, title, now).target(Target::Friends));
+        }
         Applied::ServerInvited { from, server } => {
             let card = social.data().server_invites.iter().rev().find(|invite| invite.from == from && invite.server.name == server).map(|invite| invite.server.clone());
             if let Some(card) = &card {
@@ -716,13 +755,13 @@ async fn handle(app: &AppHandle, received: Received) {
     changed(app);
 }
 
-/// What a message's notification says: who wrote, or the party with who wrote in front. It's given
+/// What a message's notification says: who wrote, or the group with who wrote in front. It's given
 /// the data rather than the lock on it: asking for that twice in one go would wait for itself forever.
 fn headline(data: &SocialData, conversation: &str, from: &str, text: &str) -> (String, String) {
     let name = data.name_of(from);
-    if conversation.starts_with("party:") {
-        let party = data.party.as_ref().map_or_else(|| "Party".to_string(), |party| party.name.clone());
-        return (party, format!("{name}: {text}"));
+    if let Some(id) = conversation.strip_prefix("party:") {
+        let group = data.party(id).map_or_else(|| "Group".to_string(), |party| party.name.clone());
+        return (group, format!("{name}: {text}"));
     }
     (name, text.to_string())
 }
@@ -754,20 +793,7 @@ async fn deliver(app: &AppHandle, conversation: &str, message: &ChatMessage) {
         return;
     };
     let wire = Message::Chat { id: Some(message.id.clone()), party_id, text: message.text.clone(), reply_to: message.reply_to.clone(), sent: Some(message.at) };
-    // To everyone at once: each send waits for a relay to take it.
-    let sends: Vec<_> = to
-        .iter()
-        .map(|code| {
-            let (app, code, wire) = (app.clone(), code.clone(), wire.clone());
-            tauri::async_runtime::spawn(async move { send(&app, &code, &wire).await.is_ok() })
-        })
-        .collect();
-    let mut delivered = 0;
-    for sending in sends {
-        if sending.await.unwrap_or(false) {
-            delivered += 1;
-        }
-    }
+    let delivered = send_all(app, &to, &wire).await;
     let state = if delivered > 0 || to.is_empty() { Delivery::Sent } else { Delivery::Failed };
     social.chat(|log| log.set_delivery(conversation, &message.id, state));
     chat_changed(app, conversation);
@@ -781,7 +807,8 @@ pub async fn start(app: &AppHandle) -> Result<(), String> {
     }
     // The skin may have changed while Friends was off.
     refresh_face(app);
-    let (keys, relays) = social.change(|data| (data.keys(), data.relays.clone()));
+    let me = social.my_code();
+    let (keys, relays, renewed) = social.change(|data| (data.keys(), data.relays.clone(), data.renew_parties(&me)));
     let (net, mut events) = Net::connect(keys.clone(), &relays).await.map_err(|error| error.to_string())?;
     let net = Arc::new(net);
     *social.net.lock().await = Some(net);
@@ -807,6 +834,9 @@ pub async fn start(app: &AppHandle) -> Result<(), String> {
         tauri::async_runtime::spawn(async move {
             // Give the relays a moment to settle before the first hello.
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            for id in renewed {
+                share_party(&app, &id).await;
+            }
             // The first says hello: friends answer at once, so who's on shows straight away.
             let mut hello = true;
             loop {
@@ -858,7 +888,7 @@ pub async fn stop(app: &AppHandle) {
     };
     for code in friends {
         if let Ok(to) = social::parse_code(&code) {
-            let _ = net.send(&to, &Message::Presence { profile: profile.clone(), status: Status::Offline, hosting: Vec::new(), hello: false, availability: Availability::Online, note: None, sent: Some(now_ms()) }).await;
+            let _ = net.send(&to, &Message::Presence { profile: profile.clone(), status: Status::Offline, hosting: Vec::new(), hello: false, availability: Availability::Online, note: None, sent: Some(now_ms()), groups: true }).await;
         }
     }
     for task in social.tasks.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).drain(..) {
@@ -890,7 +920,7 @@ pub struct FriendView {
 }
 
 /// A conversation as the list shows it.
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatSummary {
     conversation: String,
@@ -898,7 +928,7 @@ pub struct ChatSummary {
     last: Option<ChatMessage>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MemberView {
     code: String,
@@ -909,13 +939,18 @@ pub struct MemberView {
     leader: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PartyView {
     #[serde(flatten)]
     party: Party,
     members_shown: Vec<MemberView>,
     leading: bool,
+    /// Who leads it if we go (we lead it now); nobody: it would end.
+    next_leader: Option<String>,
+    /// How many it holds.
+    limit: usize,
+    chat: ChatSummary,
 }
 
 #[derive(Serialize)]
@@ -941,11 +976,13 @@ pub struct SocialView {
     incoming: Vec<FriendRequest>,
     outgoing: Vec<FriendRequest>,
     blocked: Vec<Blocked>,
+    /// The groups we're in, the one last written in first.
+    groups: Vec<PartyView>,
+    /// The first group there was, for phones that only know of one.
     party: Option<PartyView>,
+    party_chat: Option<ChatSummary>,
     invites: Vec<PartyInvite>,
     server_invites: Vec<ServerInvite>,
-    /// The party's chat, when there's a party.
-    party_chat: Option<ChatSummary>,
     /// Every conversation with messages, most recent first.
     conversations: Vec<ChatSummary>,
 }
@@ -995,42 +1032,56 @@ async fn view(app: &AppHandle) -> SocialView {
         };
         (!view.friend.favorite, rank, std::cmp::Reverse(view.friend.last_seen.unwrap_or(0)))
     });
-    let party = data.party.clone().map(|party| {
-        let members_shown = party
-            .members
+    let (groups, conversations) = social.read_chat(|log| {
+        let groups: Vec<PartyView> = data
+            .parties
             .iter()
-            .map(|code| {
-                if *code == me {
-                    return MemberView { code: code.clone(), name: mine.name.clone(), face: mine.face.clone(), status: my_status.clone(), me: true, leader: party.leader == me };
-                }
-                let known = data.friend(code);
-                MemberView {
-                    code: code.clone(),
-                    name: data.name_of(code),
-                    face: known.and_then(|friend| friend.profile.face.clone()),
-                    status: seen_of(&social, code, now).map_or(Status::Offline, |seen| seen.status),
-                    me: false,
-                    leader: party.leader == *code,
+            .map(|party| {
+                let members_shown = party
+                    .members
+                    .iter()
+                    .map(|code| {
+                        if *code == me {
+                            return MemberView { code: code.clone(), name: mine.name.clone(), face: mine.face.clone(), status: my_status.clone(), me: true, leader: party.leader == me };
+                        }
+                        let known = data.friend(code);
+                        MemberView {
+                            code: code.clone(),
+                            name: data.name_of(code),
+                            face: known.and_then(|friend| friend.profile.face.clone()),
+                            status: seen_of(&social, code, now).map_or(Status::Offline, |seen| seen.status),
+                            me: false,
+                            leader: party.leader == *code,
+                        }
+                    })
+                    .collect();
+                PartyView {
+                    leading: party.leader == me,
+                    members_shown,
+                    next_leader: party.next_leader(&me).map(|code| data.name_of(code)),
+                    limit: social::PARTY_LIMIT,
+                    chat: summary(log, &format!("party:{}", party.id), &me),
+                    party: party.clone(),
                 }
             })
             .collect();
-        PartyView { leading: party.leader == me, members_shown, party }
-    });
-    let (party_chat, conversations) = social.read_chat(|log| {
-        let party_chat = party.as_ref().map(|party| summary(log, &format!("party:{}", party.party.id), &me));
         let mut conversations: Vec<ChatSummary> = log
             .conversations
             .keys()
-            .filter(|conversation| match conversation.strip_prefix("friend:") {
-                Some(code) => data.is_friend(code),
-                None => party.as_ref().is_some_and(|party| **conversation == format!("party:{}", party.party.id)),
+            .filter(|conversation| match (conversation.strip_prefix("friend:"), conversation.strip_prefix("party:")) {
+                (Some(code), _) => data.is_friend(code),
+                (_, Some(id)) => data.party(id).is_some(),
+                _ => false,
             })
             .map(|conversation| summary(log, conversation, &me))
             .filter(|summary| summary.last.is_some())
             .collect();
         conversations.sort_by_key(|summary| std::cmp::Reverse(summary.last.as_ref().map_or(0, |last| last.at)));
-        (party_chat, conversations)
+        (groups, conversations)
     });
+    let first = groups.first().cloned();
+    let mut groups = groups;
+    groups.sort_by_key(|group| std::cmp::Reverse(group.chat.last.as_ref().map_or(0, |last| last.at).max(group.party.created)));
     SocialView {
         enabled: data.enabled,
         relays_connected: connected,
@@ -1048,8 +1099,9 @@ async fn view(app: &AppHandle) -> SocialView {
         incoming: data.incoming.clone(),
         outgoing: data.outgoing.clone(),
         blocked: data.blocked.clone(),
-        party_chat,
-        party,
+        party_chat: first.as_ref().map(|group| group.chat.clone()),
+        party: first,
+        groups,
         invites: data.invites.clone(),
         server_invites: data.server_invites.clone(),
         conversations,
@@ -1298,14 +1350,15 @@ pub async fn create_party(name: String, app: AppHandle, social: State<'_, Social
     Ok(view(&app).await)
 }
 
+/// Asks a friend to a group (older phones don't say which: they know of one).
 #[tauri::command]
-pub async fn invite_to_party(code: String, app: AppHandle, social: State<'_, Social>) -> Result<SocialView, String> {
+pub async fn invite_to_party(code: String, party_id: Option<String>, app: AppHandle, social: State<'_, Social>) -> Result<SocialView, String> {
     let me = social.my_code();
-    let party = social.data().party.clone().ok_or("Start a party first.")?;
-    if party.leader != me {
-        return Err("Only the party's leader can invite people.".into());
-    }
+    let name = my_name(&app);
+    let party = social.change(|data| data.ask_in(party_id.as_deref(), &code, &me, &name))?;
     send(&app, &code, &Message::PartyInvite { party: party.clone() }).await?;
+    // So everyone in it lets them in, whoever's around when they say yes.
+    send_all(&app, &party.others(&me), &Message::PartyAsked { party_id: party.id.clone(), code: code.clone() }).await;
     note_in_chat(&app, &format!("friend:{code}"), &me, &format!("Invited them to {}", party.name), ChatKind::PartyInvite { party_id: party.id, party_name: party.name });
     Ok(view(&app).await)
 }
@@ -1313,13 +1366,44 @@ pub async fn invite_to_party(code: String, app: AppHandle, social: State<'_, Soc
 #[tauri::command]
 pub async fn join_party(party_id: String, app: AppHandle, social: State<'_, Social>) -> Result<SocialView, String> {
     let me = social.my_code();
-    // Joining one party leaves the one we're in.
-    if social.data().party.is_some() {
-        leave(&app).await;
-    }
+    let invite = social.data().invites.iter().find(|invite| invite.party.id == party_id).cloned();
     let party = social.change(|data| data.join(&party_id, &me)).ok_or("That invite is gone.")?;
-    send(&app, &party.leader, &Message::PartyJoin { party_id: party_id.clone() }).await?;
+    let join = Message::PartyJoin { party_id: party_id.clone(), name: Some(my_name(&app)), able: true };
+    if send_all(&app, &party.others(&me), &join).await == 0 {
+        // Nobody knows: the invite's still there to try again.
+        social.change(|data| {
+            data.parties.retain(|known| known.id != party_id);
+            data.invites.extend(invite);
+        });
+        return Err("Couldn't reach the relays. Try again in a moment.".into());
+    }
     notifications::settle(&app, |action| matches!(action, Action::JoinParty { party_id: done } if *done == party_id));
+    Ok(view(&app).await)
+}
+
+/// A group's name, picture, and whether everyone in it can bring friends (we lead it).
+#[tauri::command]
+pub async fn edit_party(party_id: String, name: String, picture: Option<String>, open: bool, app: AppHandle, social: State<'_, Social>) -> Result<SocialView, String> {
+    let me = social.my_code();
+    let before = social.data().parties.clone();
+    social.change(|data| data.edit_party(&party_id, &me, &name, picture, open))?;
+    note_news(&app, &before);
+    share_party(&app, &party_id).await;
+    Ok(view(&app).await)
+}
+
+/// Takes someone out of a group we lead.
+#[tauri::command]
+pub async fn put_out_of_party(party_id: String, code: String, app: AppHandle, social: State<'_, Social>) -> Result<SocialView, String> {
+    let me = social.my_code();
+    let before = social.data().parties.clone();
+    social.change(|data| data.put_out(&party_id, &code, &me))?;
+    note_news(&app, &before);
+    share_party(&app, &party_id).await;
+    let party = social.data().party(&party_id).cloned();
+    if let Some(party) = party {
+        let _ = send(&app, &code, &Message::PartyUpdate { party }).await;
+    }
     Ok(view(&app).await)
 }
 
@@ -1330,26 +1414,16 @@ pub async fn decline_party(party_id: String, app: AppHandle, social: State<'_, S
     Ok(view(&app).await)
 }
 
-async fn leave(app: &AppHandle) {
+/// Leaves a group. One we led goes on with someone else in front, if anyone's Wisp can.
+#[tauri::command]
+pub async fn leave_party(party_id: Option<String>, app: AppHandle) -> Result<SocialView, String> {
     let social = app.state::<Social>();
     let me = social.my_code();
-    let Some(party) = social.change(|data| data.party.take()) else {
-        return;
-    };
-    if party.leader == me {
-        // The leader leaving ends it for everyone.
-        let ended = Party { members: Vec::new(), ..party.clone() };
-        for member in party.members.iter().filter(|member| **member != me) {
-            let _ = send(app, member, &Message::PartyUpdate { party: ended.clone() }).await;
-        }
-    } else {
-        let _ = send(app, &party.leader, &Message::PartyLeave { party_id: party.id.clone() }).await;
+    let name = my_name(&app);
+    if let Some(leaving) = social.change(|data| data.leave_party(party_id.as_deref(), &me, &name)) {
+        social.chat(|log| log.forget(&format!("party:{}", leaving.party.id)));
+        send_all(&app, &leaving.to, &leaving.message).await;
     }
-}
-
-#[tauri::command]
-pub async fn leave_party(app: AppHandle) -> Result<SocialView, String> {
-    leave(&app).await;
     Ok(view(&app).await)
 }
 
@@ -1367,7 +1441,7 @@ pub(crate) fn note_server_invite(app: &AppHandle, code: &str, server: ServerCard
     note_in_chat(app, &format!("friend:{code}"), &me, &text, ChatKind::ServerInvite { server });
 }
 
-/// Who a conversation goes to: a friend, or everyone else in our party.
+/// Who a conversation goes to: a friend, or everyone else in one of our groups.
 fn recipients(social: &Social, conversation: &str, me: &str) -> Result<(Vec<String>, Option<String>), String> {
     if let Some(code) = conversation.strip_prefix("friend:") {
         if !social.data().is_friend(code) {
@@ -1376,8 +1450,9 @@ fn recipients(social: &Social, conversation: &str, me: &str) -> Result<(Vec<Stri
         return Ok((vec![code.to_string()], None));
     }
     if let Some(party_id) = conversation.strip_prefix("party:") {
-        let party = social.data().party.clone().filter(|party| party.id == party_id).ok_or("That party is over.")?;
-        return Ok((party.members.into_iter().filter(|member| member != me).collect(), Some(party.id)));
+        let data = social.data();
+        let party = data.party(party_id).ok_or("You aren't in that group anymore.")?;
+        return Ok((party.others(me).into_iter().filter(|member| !data.is_blocked(member)).collect(), Some(party.id.clone())));
     }
     Err("There's no such conversation.".into())
 }
@@ -1410,7 +1485,7 @@ pub(crate) fn read_conversation(app: &AppHandle, conversation: &str) {
     });
 }
 
-/// A conversation's messages: a friend's or the party's, or a server's (which carry a little more).
+/// A conversation's messages: a friend's or a group's, or a server's (which carry a little more).
 #[derive(Serialize)]
 #[serde(untagged)]
 pub enum Messages {
@@ -1543,8 +1618,9 @@ mod tests {
         let mut data = SocialData::default();
         data.friends.push(Friend::new("fox", Profile { name: "MapleFox".into(), face: None }, 1, None));
         assert_eq!(headline(&data, "friend:fox", "fox", "hi"), ("MapleFox".into(), "hi".into()));
-        assert_eq!(headline(&data, "party:p", "fox", "hi"), ("Party".into(), "MapleFox: hi".into()));
-        data.party = Some(Party { id: "p".into(), name: "Lantern crew".into(), leader: "fox".into(), members: vec!["fox".into()], created: 1 });
-        assert_eq!(headline(&data, "party:p", "fox", "hi"), ("Lantern crew".into(), "MapleFox: hi".into()));
+        assert_eq!(headline(&data, "party:p", "fox", "hi"), ("Group".into(), "MapleFox: hi".into()));
+        let id = data.create_party("Lantern crew", "fox", 1).id;
+        data.create_party("Another", "fox", 2);
+        assert_eq!(headline(&data, &format!("party:{id}"), "fox", "hi"), ("Lantern crew".into(), "MapleFox: hi".into()));
     }
 }

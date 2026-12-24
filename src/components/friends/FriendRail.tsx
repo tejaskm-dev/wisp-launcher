@@ -1,7 +1,7 @@
-import { Ban, Check, ChevronDown, Copy, Flag, Link2, LogIn, MessageCircle, PartyPopper, Search, Star, UserMinus, UserPlus, Volume2, VolumeX, X } from "lucide-react";
+import { Ban, Check, ChevronDown, Copy, Flag, Link2, LogIn, MessageCircle, MessageCirclePlus, Search, Star, UserMinus, UserPlus, Volume2, VolumeX, X } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { blockFriend, removeFriend, setAvailability, setFriendFavorite, setFriendMuted, setStatusText, unblockFriend } from "../../data/api";
-import type { Availability, Friend, ServerCard, ServerChatSummary, SocialView } from "../../data/types";
+import type { Availability, Friend, PartyView, ServerCard, ServerChatSummary, SocialView } from "../../data/types";
 import { cn } from "../../lib/cn";
 import { AVAILABILITY, filterFriends, firstServers, joinableServer, listServers, presenceOf, sectionFriends, type FriendTab, type PresenceTone } from "../../lib/friends";
 import { inviteLink } from "../../lib/links";
@@ -13,6 +13,7 @@ import { ContextMenu, type MenuAt, type MenuItem } from "../ui/ContextMenu";
 import { Dialog } from "../ui/Dialog";
 import { Popover } from "../ui/Popover";
 import { FriendAvatar, PresenceDot } from "./FriendAvatar";
+import { GroupFace } from "./GroupFace";
 import { RailRow } from "./RailRow";
 import { openServer, sameSelection, stepThrough, type Selection } from "./selection";
 import { ServerList, type ServerDoes } from "./ServerList";
@@ -28,6 +29,7 @@ interface FriendRailProps {
   selected: Selection;
   onSelect: (selection: Selection) => void;
   onAddFriend: () => void;
+  onNewGroup: () => void;
   busy: string | null;
   act: Act;
   now: number;
@@ -46,10 +48,10 @@ const NO_SERVERS: ServerChatSummary[] = [];
 
 /**
  * The left of the Friends page: you, then everyone, as a chat app lists them. Group chats come
- * first (the party, then the servers you're in: that's where friends are), then friends by who's
+ * first (your groups, then the servers you're in: that's where friends are), then friends by who's
  * around.
  */
-export function FriendRail({ social, servers = NO_SERVERS, serverDoes, selected, onSelect, onAddFriend, busy, act, now, onJoin, joining }: FriendRailProps) {
+export function FriendRail({ social, servers = NO_SERVERS, serverDoes, selected, onSelect, onAddFriend, onNewGroup, busy, act, now, onJoin, joining }: FriendRailProps) {
   const [tab, setTab] = useState<FriendTab>("online");
   const [query, setQuery] = useState("");
   const [menu, setMenu] = useState<{ at: MenuAt; friend: Friend } | null>(null);
@@ -58,6 +60,8 @@ export function FriendRail({ social, servers = NO_SERVERS, serverDoes, selected,
   const closeMenu = useCallback(() => setMenu(null), []);
   const pending = social.incoming.length + social.outgoing.length;
   const shown = filterFriends(social.friends, tab === "online" ? "online" : "all", query, now);
+  const wanted = query.trim().toLowerCase();
+  const groups = social.groups.filter((group) => !wanted || group.name.toLowerCase().includes(wanted));
   const [allServers, setAllServers] = useState(false);
   const open = openServer(selected);
   const matching = listServers(servers, tab, query, open);
@@ -90,6 +94,7 @@ export function FriendRail({ social, servers = NO_SERVERS, serverDoes, selected,
   const order: Selection[] =
     tab === "online" || tab === "all"
       ? [
+          ...groups.map((group): Selection => ({ kind: "party", id: group.id })),
           ...listed.map((server): Selection => ({ kind: "server", conversation: server.conversation })),
           ...sectionFriends(shown, now).flatMap((section) => section.friends.map((friend): Selection => ({ kind: "friend", code: friend.code }))),
         ]
@@ -168,15 +173,25 @@ export function FriendRail({ social, servers = NO_SERVERS, serverDoes, selected,
       <You social={social} act={act} busy={busy} onHome={() => onSelect({ kind: "home" })} homeSelected={selected.kind === "home"} />
 
       <div className="flex flex-col gap-2.5 px-4 pb-3">
-        <button
-          type="button"
-          onClick={onAddFriend}
-          title={`Add a friend (${MOD}Shift+A)`}
-          className="tail wag flex h-10 items-center justify-center gap-2 rounded-full bg-cream text-[13px] font-bold text-ink-900 transition-transform [--tail:20px] active:scale-[0.98]"
-        >
-          <UserPlus size={15} aria-hidden="true" />
-          Add a friend
-        </button>
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            onClick={onAddFriend}
+            title={`Add a friend (${MOD}Shift+A)`}
+            className="tail wag flex h-10 items-center justify-center gap-1.5 whitespace-nowrap rounded-full bg-cream text-[13px] font-bold text-ink-900 transition-transform [--tail:20px] active:scale-[0.98]"
+          >
+            <UserPlus size={15} aria-hidden="true" />
+            Add friend
+          </button>
+          <button
+            type="button"
+            onClick={onNewGroup}
+            className="ui-btn-secondary flex h-10 items-center justify-center gap-1.5 whitespace-nowrap rounded-full border border-cream/15 text-[13px] font-bold text-cream-300 transition-[color,border-color,transform] hover:border-cream/35 hover:text-cream active:scale-[0.98]"
+          >
+            <MessageCirclePlus size={15} aria-hidden="true" />
+            New group
+          </button>
+        </div>
         <label className="ui-field flex h-9 items-center gap-2 rounded-xl border border-cream/8 bg-ink-900/60 px-3 focus-within:border-cream/25">
           <Search size={14} className="shrink-0 text-mute" aria-hidden="true" />
           <span className="sr-only">{searches}</span>
@@ -230,21 +245,24 @@ export function FriendRail({ social, servers = NO_SERVERS, serverDoes, selected,
           <BlockedList social={social} act={act} busy={busy} now={now} />
         ) : (
           <>
-            {social.party && (
-              <RailRow selected={selected.kind === "party"} onClick={() => onSelect({ kind: "party" })} unread={social.partyChat?.unread ?? 0}>
-                <span className="grid size-10 shrink-0 place-items-center rounded-[14px] bg-ember/15 text-ember-soft">
-                  <PartyPopper size={18} aria-hidden="true" />
-                </span>
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-sm font-bold">{social.party.name}</span>
-                  <span className="block truncate text-xs text-mute">Party · {social.party.members.length} in it</span>
-                </span>
-              </RailRow>
+            {groups.length > 0 && (
+              <section aria-label="Groups" className="mt-2">
+                <h3 className="px-3 pb-1 pt-2 text-[11px] font-bold uppercase tracking-[0.13em] text-mute-2">
+                  Groups <span className="tabular-nums">· {groups.length}</span>
+                </h3>
+                <ul>
+                  {groups.map((group) => (
+                    <li key={group.id}>
+                      <GroupRow group={group} faceOf={(code) => social.friends.find((friend) => friend.code === code)?.profile.face ?? null} selected={sameSelection(selected, { kind: "party", id: group.id })} onClick={() => onSelect({ kind: "party", id: group.id })} />
+                    </li>
+                  ))}
+                </ul>
+              </section>
             )}
             {serverDoes && <ServerList servers={listed} count={matching.length} expanded={allServers} onExpand={setAllServers} selected={selected} onSelect={onSelect} does={serverDoes} />}
             {shown.length === 0 ? (
-              // With a server found, there's no need to say that no friend was.
-              query && matching.length > 0 ? null : (
+              // With a server or a group found, there's no need to say that no friend was.
+              query && matching.length + groups.length > 0 ? null : (
                 <p className="px-3 py-6 text-center text-[13px] leading-relaxed text-mute">
                   {query ? (servers.length > 0 ? `Nothing matches "${query}".` : `No friends match "${query}".`) : social.friends.length === 0 ? "No friends yet. Add one with their friend code." : matching.length > 0 ? "No friends are on right now." : "Nobody's on right now."}
                 </p>
@@ -276,6 +294,20 @@ export function FriendRail({ social, servers = NO_SERVERS, serverDoes, selected,
         )}
       </div>
     </aside>
+  );
+}
+
+function GroupRow({ group, faceOf, selected, onClick }: { group: PartyView; faceOf: (code: string) => string | null; selected: boolean; onClick: () => void }) {
+  const { last, unread } = group.chat;
+  const who = last && last.kind?.type !== "notice" ? group.membersShown.find((member) => member.code === last.from) : undefined;
+  return (
+    <RailRow selected={selected} onClick={onClick} unread={selected ? 0 : unread}>
+      <GroupFace picture={group.picture} members={group.membersShown} faceOf={faceOf} />
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-sm font-bold">{group.name}</span>
+        <span className="block truncate text-xs text-mute">{last ? `${who ? `${who.me ? "You" : who.name}: ` : ""}${last.text}` : group.members.length === 1 ? "Just you so far" : `${group.members.length} people`}</span>
+      </span>
+    </RailRow>
   );
 }
 

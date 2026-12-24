@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { cn } from "../../lib/cn";
 import type { MenuAt } from "../ui/ContextMenu";
 
-/** A row of the list on the left: a friend, the party, a server. Opens it on a click, its menu on a right-click. */
+/** A row of the list on the left: a friend, a group, a server. Opens it on a click, its menu on a right-click. */
 export function RailRow({ selected, onClick, onMenu, unread = 0, className, children }: { selected: boolean; onClick: () => void; onMenu?: (at: MenuAt) => void; unread?: number; className?: string; children: ReactNode }) {
   return (
     <button

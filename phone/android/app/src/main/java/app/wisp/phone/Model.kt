@@ -526,6 +526,12 @@ object Wisp {
         noted()
     }
 
+    /** The same, for something that needs it now. */
+    suspend fun freshFriends(): JSON {
+        friends = Engine.call("friends")
+        return friends
+    }
+
     private suspend fun save() {
         val text = JSON.of(servers).sent
         withContext(Dispatchers.IO) { runCatching { saved.writeText(text) } }
@@ -652,13 +658,13 @@ object Wisp {
     /** Friends' and servers' messages not read yet, and who waits for an answer. */
     val unread get() = unreadChats + waiting
 
-    /** What was said that wasn't read: friends, your group and servers. */
+    /** What was said that wasn't read: friends, your groups and servers. */
     val unreadChats: Int
         get() {
             val muted = friends["friends"].all.filter { it["muted"].on }.map { "friend:${it["code"].text}" }.toSet()
             val chats = friends["conversations"].all.filter { it["conversation"].text !in muted && !it["conversation"].text.startsWith("party:") }.sumOf { it["unread"].int }
             val servers = friends["serverChats"].all.filter { !it["muted"].on }.sumOf { it["unread"].int }
-            return chats + servers + friends["partyChat"]["unread"].int
+            return chats + servers + friends.groupsIn.sumOf { friends.chatOf(it)["unread"].int }
         }
 
     /** Friends who ask you something. */

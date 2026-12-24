@@ -108,6 +108,9 @@ fn catch_up(view: &mut Value, log: &ChatLog, me: &str, now: i64) -> Vec<String> 
     if view["partyChat"].is_object() {
         settle(&mut view["partyChat"]);
     }
+    if let Some(groups) = view["groups"].as_array_mut() {
+        groups.iter_mut().for_each(|group| settle(&mut group["chat"]));
+    }
     read
 }
 
@@ -288,7 +291,7 @@ impl Friends {
             self.changed();
             return;
         }
-        let Ok(theirs) = serde_json::from_value::<SocialData>(found["data"].clone()) else {
+        let Ok(theirs) = serde_json::from_value::<SocialData>(found["data"].clone()).map(SocialData::settled) else {
             return;
         };
         self.take_over(&theirs);
@@ -442,6 +445,8 @@ impl Friends {
             let mut data = lock(&self.0.data);
             (data.keys(), social::settled_relays(&data.relays))
         };
+        // (A computer's own Wisp says what it knows, and sees to its groups itself.)
+        let renewed = if self.is_own() { self.me().map(|me| self.change(|data| data.renew_parties(&me))).unwrap_or_default() } else { Vec::new() };
         let Ok((net, mut arriving)) = Net::connect(keys.clone(), &relays).await else {
             return;
         };
@@ -488,6 +493,9 @@ impl Friends {
         // The computer greets everyone when it's on.
         let friends = self.clone();
         tokio::spawn(async move {
+            for id in renewed {
+                friends.share_party(&id).await;
+            }
             tokio::time::sleep(Duration::from_secs(6)).await;
             if !friends.is_own() && friends.computer().is_none() {
                 friends.greet(true).await;
@@ -501,9 +509,9 @@ impl Friends {
         let data = lock(&self.0.data);
         let profile = data.profile.clone();
         if data.availability == Availability::Invisible {
-            return Message::Presence { profile, status: Status::Offline, hosting: Vec::new(), hello, availability: Availability::Online, note: None, sent: Some(now_ms()) };
+            return Message::Presence { profile, status: Status::Offline, hosting: Vec::new(), hello, availability: Availability::Online, note: None, sent: Some(now_ms()), groups: data.several };
         }
-        Message::Presence { profile, status: Status::Online, hosting: Vec::new(), hello, availability: data.availability, note: data.status_text.clone(), sent: Some(now_ms()) }
+        Message::Presence { profile, status: Status::Online, hosting: Vec::new(), hello, availability: data.availability, note: data.status_text.clone(), sent: Some(now_ms()), groups: data.several }
     }
 
     async fn greet(&self, hello: bool) {
@@ -543,6 +551,7 @@ impl Friends {
         };
         let is_presence = matches!(received.message, Message::Presence { .. });
         let message_id = received.id.clone();
+        let groups = lock(&self.0.data).parties.clone();
         let applied = if server_chat {
             // Nothing about it is kept there, and there's a lot of it.
             lock(&self.0.data).apply(&received.id, &from, &me, received.message, now)
@@ -550,6 +559,7 @@ impl Friends {
             self.change(|data| data.apply(&received.id, &from, &me, received.message, if is_presence { at } else { now }))
         };
         if self.is_own() {
+            self.note_news(&groups, &me);
             let (friends, applied) = (self.clone(), applied.clone());
             tokio::spawn(async move { friends.see_to(&applied).await });
         }
@@ -666,7 +676,7 @@ impl Friends {
                 view
             })
             .collect();
-        let party = data.party.as_ref().map(|party| {
+        let groups: Vec<Value> = data.parties.iter().map(|party| {
             let members: Vec<Value> = party
                 .members
                 .iter()
@@ -680,8 +690,11 @@ impl Friends {
             let mut view = serde_json::to_value(party).unwrap_or_default();
             view["membersShown"] = json!(members);
             view["leading"] = json!(party.leader == me);
+            view["nextLeader"] = json!(party.next_leader(&me).map(|code| data.name_of(code)));
+            view["limit"] = json!(social::PARTY_LIMIT);
+            view["chat"] = summary(&format!("party:{}", party.id));
             view
-        });
+        }).collect();
         let conversations: Vec<Value> = log.conversations.keys().map(|conversation| summary(conversation)).collect();
         json!({
             "enabled": true,
@@ -693,8 +706,7 @@ impl Friends {
             "friends": friends,
             "incoming": data.incoming,
             "outgoing": data.outgoing,
-            "party": party,
-            "partyChat": data.party.as_ref().map(|party| summary(&format!("party:{}", party.id))),
+            "groups": groups,
             "invites": data.invites,
             "serverInvites": data.server_invites,
             "conversations": conversations,
@@ -760,8 +772,8 @@ impl Friends {
         if let Some(code) = conversation.strip_prefix("friend:") {
             return if data.is_friend(code) { Ok((vec![code.to_string()], None)) } else { Err("You aren't friends with them anymore.".into()) };
         }
-        let party = conversation.strip_prefix("party:").and_then(|id| data.party.as_ref().filter(|party| party.id == id)).ok_or("That party is over.")?;
-        Ok((party.members.iter().filter(|member| *member != me).cloned().collect(), Some(party.id.clone())))
+        let party = conversation.strip_prefix("party:").and_then(|id| data.party(id)).ok_or("You aren't in that group anymore.")?;
+        Ok((party.others(me).into_iter().filter(|member| !data.is_blocked(member)).collect(), Some(party.id.clone())))
     }
 
     /// Says something. It shows at once as sending, and moves on as it gets there.
@@ -924,7 +936,14 @@ impl Friends {
             }
             "join_party" => {
                 let party = self.change(|data| data.join(params["partyId"].as_str().unwrap_or_default(), &me)).ok_or("That invite is gone.")?;
-                self.send(&party.leader, &Message::PartyJoin { party_id: party.id.clone() }).await;
+                let (name, able) = {
+                    let data = lock(&self.0.data);
+                    (data.profile.name.clone(), data.several)
+                };
+                let join = Message::PartyJoin { party_id: party.id.clone(), name: Some(name), able };
+                for member in party.others(&me) {
+                    self.send(&member, &join).await;
+                }
             }
             _ => return Err("Your computer has to be on for that, with Wisp open.".into()),
         }
@@ -989,10 +1008,11 @@ mod tests {
         let party = json!({ "conversation": "party:p", "unread": 0, "last": null });
 
         // Read here, not there yet; and a group message only this phone has so far.
-        let mut view = json!({ "conversations": [theirs(1, json!({ "id": "a", "at": now - 500_000 }))], "partyChat": party });
+        let mut view = json!({ "conversations": [theirs(1, json!({ "id": "a", "at": now - 500_000 }))], "partyChat": party, "groups": [{ "id": "p", "chat": party }] });
         assert_eq!(catch_up(&mut view, &log, "me", now), vec!["friend:fox".to_string()]);
         assert_eq!(view["conversations"][0]["unread"], 0);
         assert_eq!((view["partyChat"]["unread"].as_u64(), view["partyChat"]["last"]["id"].as_str()), (Some(1), Some("b")));
+        assert_eq!(view["groups"][0]["chat"], view["partyChat"]);
 
         // Something newer there stays unread, and an old one that's gone there isn't brought back.
         let mut view = json!({ "conversations": [theirs(2, json!({ "id": "c", "at": now })), theirs(0, Value::Null)], "partyChat": null });

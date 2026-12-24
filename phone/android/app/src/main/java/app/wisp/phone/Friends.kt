@@ -92,6 +92,8 @@ class Talk(
     val id: String, val kind: Kind, val name: String, val face: String?, val sub: String, val unread: Int, val at: Date?, val lit: Boolean,
     /** Who's in a group, without you. */
     val members: List<Member> = emptyList(),
+    /** A group's own picture, by name. */
+    val picture: String? = null,
 ) {
     enum class Kind { Friend, Group, Server }
     class Member(val name: String, val face: String?)
@@ -102,6 +104,7 @@ class Talk(
             val me = friends["code"].text
             fun words(message: JSON, who: String?): String? {
                 if (!message.exists) return null
+                if (message["kind"]["type"].text == "notice") return message["text"].text
                 val mine = message["from"].text == me || message["from"].text == "me"
                 if (message["action"].on) return "${if (mine) "You" else who ?: "Someone"} ${message["text"].text}"
                 return ((if (mine) "You: " else who?.let { "$it: " }.orEmpty()) + message["text"].text).ifEmpty { null }
@@ -116,11 +119,12 @@ class Talk(
                 val state = if (!on) "Asleep" else if (inside == 0) "Nobody in the game" else "$inside in the game"
                 all += Talk(chat["conversation"].text, Kind.Server, chat["name"].text, null, listOfNotNull(state, words(message, if (from.startsWith("mc:")) from.drop(3).removePrefix(".") else null)).joinToString("\n"), if (chat["muted"].on) 0 else chat["unread"].int, message["at"].date, on)
             }
-            val party = friends["party"]
-            if (party.exists) {
-                val message = friends["partyChat"]["last"]
-                val from = party["membersShown"].all.firstOrNull { it["code"] == message["from"] }?.get("name")?.text
-                all += Talk("party:${party["id"].text}", Kind.Group, party["name"].some ?: "Your group", null, words(message, from) ?: "${party["members"].all.size} people", friends["partyChat"]["unread"].int, message["at"].date ?: party["created"].date, true, party["membersShown"].all.filter { !it["me"].on }.map { Member(it["name"].text, it["face"].some) })
+            for (group in friends.groupsIn) {
+                val chat = friends.chatOf(group)
+                val message = chat["last"]
+                val from = if (message["kind"]["type"].text == "notice") null else group["membersShown"].all.firstOrNull { it["code"] == message["from"] }?.get("name")?.text
+                val people = group["members"].all.size
+                all += Talk("party:${group["id"].text}", Kind.Group, group["name"].some ?: "Your group", null, words(message, from) ?: if (people == 1) "Just you so far" else "$people people", chat["unread"].int, message["at"].date ?: group["created"].date, true, group.others, group["picture"].some)
             }
             for (friend in friends["friends"].all) {
                 val id = "friend:${friend["code"].text}"
@@ -138,7 +142,7 @@ fun TalkRow(talk: Talk) {
     Line(talk.name, talk.sub, Modifier.opens(route).row { Wisp.open(route) }, lead = {
         when (talk.kind) {
             Talk.Kind.Server -> Box(Modifier.width(44.dp), Alignment.Center) { Lantern(talk.lit) }
-            Talk.Kind.Group -> Faces(talk.members)
+            Talk.Kind.Group -> GroupFace(talk.picture, talk.members)
             Talk.Kind.Friend -> Face(talk.name, talk.face)
         }
     }) {
@@ -151,7 +155,7 @@ fun TalkRow(talk: Talk) {
 
 /** The faces of a few people, close together: that's a group. */
 @Composable
-private fun Faces(members: List<Talk.Member>) = Box(Modifier.size(44.dp, 48.dp), Alignment.Center) {
+fun Faces(members: List<Talk.Member>) = Box(Modifier.size(44.dp, 48.dp), Alignment.Center) {
     val few = members.take(3)
     val spots = when (few.size) {
         1 -> listOf(0 to 0)
@@ -168,12 +172,11 @@ private val JSON.isOn get() = this["status"]["state"].text.let { it.isNotEmpty()
 fun Friends() {
     var naming by remember { mutableStateOf(false) }
     var writing by remember { mutableStateOf(false) }
-    var group by remember { mutableStateOf("") }
     val friends = Wisp.friends
     val calm = LocalCalm.current
     TabPage(Tab.Friends, if (Wisp.chatting) "Chats" else "Friends", 62.dp) {
         Top("Friends", true) {
-            if (friends["enabled"].on) { if (Wisp.chatting) Press("Write", Kind.Wood, small = true) { writing = true } else Press("Add friend", Kind.Wood, small = true) { Wisp.adding = true } }
+            if (friends["enabled"].on && !Wisp.chatting) Press("Add friend", Kind.Wood, small = true) { Wisp.adding = true }
             WhoButton(Modifier.padding(start = 6.dp))
         }
         Column(Modifier.padding(horizontal = 18.dp)) {
@@ -196,11 +199,7 @@ fun Friends() {
     }
     ClothSheet(Wisp.adding, { Wisp.adding = false }) { AddFriend() }
     ClothSheet(writing, { writing = false }) { WriteTo { writing = false } }
-    ClothSheet(naming, { naming = false }) {
-        SheetTitle("Start a group", "A chat for a few of you. Then ask friends in, right from the chat.")
-        Field("Name of the group", group, { group = it }, names = false)
-        Press("Start it", modifier = Modifier.padding(top = 14.dp).fillMaxWidth(), enabled = group.isNotBlank()) { naming = false; go { Wisp.friend("create_party", json("name" to group.trim())) } }
-    }
+    ClothSheet(naming, { naming = false }) { GroupSheet { naming = false } }
 }
 
 /** The page's two sides: who your friends are, and what's being said. */
@@ -281,12 +280,16 @@ private fun ColumnScope.Chats(write: () -> Unit, start: () -> Unit) {
     var all by remember { mutableStateOf(false) }
     val talks = Talk.list(Wisp.friends).groupBy { it.kind }
     val friends = talks[Talk.Kind.Friend].orEmpty()
-    val group = talks[Talk.Kind.Group].orEmpty()
+    val groups = talks[Talk.Kind.Group].orEmpty()
     val servers = talks[Talk.Kind.Server].orEmpty()
     // A heading that says how much is new under it.
     @Composable fun head(text: String, under: List<Talk>) = Row(horizontalArrangement = Arrangement.spacedBy(9.dp), verticalAlignment = Alignment.CenterVertically) {
         Heading(text)
         Seal(under.sumOf { it.unread }, Modifier.padding(top = 17.dp))
+    }
+    Row(Modifier.fillMaxWidth().padding(top = 20.dp), Arrangement.spacedBy(8.dp)) {
+        Press("Write to a friend", Kind.Wood, Modifier.weight(1f), small = true, press = write)
+        Press("New group", Kind.Wood, Modifier.weight(1f), small = true, icon = "i-plus", press = start)
     }
     head("With friends", friends)
     Frame {
@@ -294,8 +297,11 @@ private fun ColumnScope.Chats(write: () -> Unit, start: () -> Unit) {
         friends.take(if (all) friends.size else if (friends.size <= 6) 6 else 5).forEach { key(it.id) { TalkRow(it) } }
         if (!all && friends.size > 6) More(friends.size) { all = true }
     }
-    head("Your group", group)
-    Frame { if (group.isEmpty()) Line("Start a group", "One chat for a few friends", Modifier.row(press = start), lead = { Pic("g-pair", 44.dp) }) { Chevron() } else group.forEach { TalkRow(it) } }
+    head("Groups", groups)
+    Frame {
+        if (groups.isEmpty()) Line("Make a group", "One chat for a few friends", Modifier.row(press = start), lead = { Pic("g-pair", 44.dp) }) { Chevron() }
+        groups.forEach { key(it.id) { TalkRow(it) } }
+    }
     if (servers.isNotEmpty()) {
         head("Server chats", servers)
         Frame { servers.forEach { key(it.id) { TalkRow(it) } } }
@@ -431,7 +437,7 @@ private class Who(val name: String, val face: String? = null, val game: Boolean 
 
 private fun who(from: String): Who {
     if (from.startsWith("mc:")) return Who(from.drop(3).removePrefix("."), null, true)
-    Wisp.friends["party"]["membersShown"].all.firstOrNull { it["code"].text == from }?.let { return Who(it["name"].text, it["face"].some) }
+    Wisp.friends.groupsIn.firstNotNullOfOrNull { group -> group["membersShown"].all.firstOrNull { it["code"].text == from } }?.let { return Who(it["name"].text, it["face"].some) }
     Wisp.friends["friends"].all.firstOrNull { it["code"].text == from }?.let { return Who(it["name"].text, it["profile"]["face"].some) }
     return Who("Someone")
 }
@@ -451,22 +457,24 @@ fun Chat(conversation: String) {
     val friends = Wisp.friends
     val server = if (isServer) friends["serverChats"].all.firstOrNull { it["conversation"].text == conversation } ?: JSON.Null else JSON.Null
     val friend = if (isServer || isGroup) JSON.Null else friends["friends"].all.firstOrNull { "friend:${it["code"].text}" == conversation } ?: JSON.Null
-    val title = if (isServer) server["name"].text else if (isGroup) friends["party"]["name"].some ?: "Your group" else friend["name"].text
+    val group = if (isGroup) friends.group(conversation) else JSON.Null
+    val title = if (isServer) server["name"].text else if (isGroup) group["name"].some ?: "Your group" else friend["name"].text
     val people = when {
         isServer -> server["players"].texts.map { Person(it, it.removePrefix("."), null, true) }
-        isGroup -> friends["party"]["membersShown"].all.filter { !it["me"].on }.map { Person(it["code"].text, it["name"].text, it["face"].some, it.isOn) }
+        isGroup -> group["membersShown"].all.filter { !it["me"].on }.map { Person(it["code"].text, it["name"].text, it["face"].some, it.isOn) }
         else -> emptyList()
     }
     val running = server["state"].text == "running"
     val here = when {
         isServer -> maxOf(people.size, server["online"].int).let { inside -> if (!running) "The server is asleep" else if (inside == 0) "Nobody in the game" else "$inside in the game right now" }
-        isGroup -> "${people.size + 1} people"
+        isGroup -> if (!group.exists) "You aren't in it anymore" else if (people.isEmpty()) "Just you so far" else "${people.size + 1} people"
         else -> Presence.words(friend)
     }
     var messages by remember { mutableStateOf<List<JSON>?>(null) }
     var text by remember { mutableStateOf("") }
     var replying by remember { mutableStateOf<JSON?>(null) }
     var about by remember { mutableStateOf<String?>(null) }
+    var editing by remember { mutableStateOf(false) }
     val scroll = rememberLazyListState()
 
     suspend fun read() {
@@ -539,11 +547,11 @@ fun Chat(conversation: String) {
             }
             // Who can be asked over from here: this friend, or friends into the group or a server of yours.
             val asks = when {
-                isGroup -> Inviting.Group
+                isGroup -> if (group.exists) Inviting.Group(group["id"].text) else null
                 isServer -> if (server["kind"].text == "own") Wisp.everyServer.firstOrNull { it.first.id == server["serverId"].text }?.let { Inviting.Server(it.first) } else null
                 else -> if (friend.exists) Inviting.Friend(friend["code"].text) else null
             }
-            ChatTop(title, here, !isServer || running, people, asks, { about = it }) { close -> ChatMenu(conversation, title, server, friend, close) }
+            ChatTop(title, here, !isServer || running, people, asks, { about = it }) { close -> ChatMenu(conversation, title, server, friend, group, { editing = true }, close) }
             // The ghost looks over the edge, and ducks while you write.
             if (!isServer || server["canSend"].on) {
                 val duck by animateDpAsState(if (text.isEmpty()) 0.dp else 30.dp, if (LocalCalm.current) snap() else bouncy(300f, 0.75f), label = "duck")
@@ -565,6 +573,7 @@ fun Chat(conversation: String) {
             } else Text(server["why"].some ?: "You can read here, but not write.", Modifier.fillMaxWidth().padding(vertical = 14.dp), style = fig(14.5, color = Ink.soft), textAlign = TextAlign.Center)
         }
     }
+    ClothSheet(editing, { editing = false }) { GroupSheet(group) { editing = false } }
     ClothSheet(about, { about = null }) { key ->
         val one = server["serverId"].some?.let { id -> Wisp.everyServer.firstOrNull { it.first.id == id } }
         if (isServer && one != null) PlayerSheet(one.first, key) { about = null } else {
@@ -572,12 +581,16 @@ fun Chat(conversation: String) {
             Row(Modifier.padding(bottom = 10.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) { Face(person?.name ?: key, person?.face, 58.dp); Text(person?.name ?: key, style = pix(25)) }
             if (friends["friends"].all.any { it["code"].text == key }) Press("Open their page", modifier = Modifier.fillMaxWidth()) { about = null; Wisp.open(Route.Friend(key)) }
             else Small(if (isServer) "In the game right now." else "In this group.")
+            if (group["leading"].on && friends["groups"].exists) Press("Take them out of the group", Kind.Wood, Modifier.padding(top = 10.dp).fillMaxWidth()) {
+                about = null
+                Wisp.question = Question("Take ${person?.name ?: "them"} out?", "They stop getting its messages. They can be asked in again later.", "Take out") { go { Wisp.friend("put_out_of_party", json("partyId" to group["id"], "code" to key)) } }
+            }
         }
     }
 }
 
 @Composable
-private fun ColumnScope.ChatMenu(conversation: String, title: String, server: JSON, friend: JSON, close: () -> Unit) {
+private fun ColumnScope.ChatMenu(conversation: String, title: String, server: JSON, friend: JSON, group: JSON, edit: () -> Unit, close: () -> Unit) {
     fun through(method: String, params: JSON) { close(); go { Wisp.friend(method, params) } }
     when {
         server.exists -> {
@@ -591,9 +604,17 @@ private fun ColumnScope.ChatMenu(conversation: String, title: String, server: JS
             }
         }
         friend.exists -> Item("About $title") { close(); Wisp.open(Route.Friend(friend["code"].text)) }
-        else -> Item("Leave the group", danger = true) {
-            close()
-            Wisp.question = Question("Leave $title?", "Someone has to ask you in again.", "Leave", "Stay") { go { if (Wisp.friend("leave_party")) Wisp.back() } }
+        else -> {
+            if (group["leading"].on && Wisp.friends["groups"].exists) Item("Name and picture") { close(); edit() }
+            Item("Leave the group", danger = true) {
+                close()
+                val after = when {
+                    group["members"].all.size <= 1 -> "Nobody else is in it, so that's the end of it."
+                    !group["leading"].on -> "To come back, someone in it has to ask you in."
+                    else -> group["nextLeader"].some?.let { "$it leads it from then on." } ?: "It ends for everyone: nobody else in it has the newest Wisp, so nobody can take over."
+                }
+                Wisp.question = Question("Leave $title?", after, "Leave", "Stay") { go { if (Wisp.friend("leave_party", json("partyId" to group["id"]))) Wisp.back() } }
+            }
         }
     }
 }

@@ -430,10 +430,14 @@ export function onInvite(handler: (code: string) => void): () => void {
   };
 }
 export const createParty = (name: string) => social<SocialView>("create_party", { name }, (p) => p.createParty(name));
-export const inviteToParty = (code: string) => social<SocialView>("invite_to_party", { code }, (p) => p.view());
-export const joinParty = (partyId: string) => social<SocialView>("join_party", { partyId }, (p) => p.view());
+export const inviteToParty = (code: string, partyId: string) => social<SocialView>("invite_to_party", { code, partyId }, (p) => p.view());
+export const joinParty = (partyId: string) => social<SocialView>("join_party", { partyId }, (p) => p.joinGroup(partyId));
 export const declineParty = (partyId: string) => social<SocialView>("decline_party", { partyId }, (p) => p.change((v) => (v.invites = v.invites.filter((i) => i.party.id !== partyId))));
-export const leaveParty = () => social<SocialView>("leave_party", undefined, (p) => p.change((v) => ((v.party = null), (v.partyChat = null))));
+export const leaveParty = (partyId: string) => social<SocialView>("leave_party", { partyId }, (p) => p.change((v) => (v.groups = v.groups.filter((group) => group.id !== partyId))));
+/** A group's name, picture, and whether everyone in it can invite friends (you lead it). */
+export const editParty = (partyId: string, name: string, picture: string | null, open: boolean) => social<SocialView>("edit_party", { partyId, name, picture, open }, (p) => p.change((v) => (v.groups = v.groups.map((group) => (group.id === partyId ? { ...group, name, picture, open } : group)))));
+/** Takes someone out of a group you lead. */
+export const putOutOfParty = (partyId: string, code: string) => social<SocialView>("put_out_of_party", { partyId, code }, (p) => p.change((v) => (v.groups = v.groups.map((group) => (group.id === partyId ? { ...group, members: group.members.filter((member) => member !== code), membersShown: group.membersShown.filter((member) => member.code !== code) } : group)))));
 export const declineServerInvite = (from: string, serverId: string) =>
   social<SocialView>("decline_server_invite", { from, serverId }, (p) => p.change((v) => (v.serverInvites = v.serverInvites.filter((i) => !(i.from === from && i.server.id === serverId)))));
 /** A conversation's messages, oldest first; reading it marks it read. */

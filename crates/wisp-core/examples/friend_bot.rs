@@ -29,15 +29,20 @@ async fn main() {
     let chat = |party: Option<&str>, text: &str| Message::Chat { id: Some(format!("bot{}", now())), party_id: party.map(Into::into), text: text.into(), reply_to: None, sent: Some(now()) };
     net.send(&you, &Message::Request { profile: profile.clone(), note: Some("we built the lighthouse".into()) }).await.expect("asks");
     println!("asked");
-    let party = Party { id: format!("bot-party-{}", now()), name: "Lantern crew".into(), leader: me.clone(), members: vec![me], created: now() };
-    let mut members = party.members.clone();
+    // Asks to the next group each time it's written to.
+    let mut groups: Vec<Party> = [("Lantern crew", Some("lantern")), ("Sunday builders", None), ("Nether run", Some("map"))]
+        .iter()
+        .enumerate()
+        .map(|(n, (name, picture))| Party { id: format!("bot-{}-{n}", now()), name: name.to_string(), leader: me.clone(), members: vec![me.clone()], created: now(), open: true, picture: picture.map(str::to_string), able: vec![me.clone()], names: [(me.clone(), profile.name.clone())].into() })
+        .collect();
+    let mut asked = 0;
     let server: ServerCard = serde_json::from_value(serde_json::json!({
         "id": "lighthouse", "name": "Lighthouse", "gameVersion": "26.3", "loader": "vanilla", "software": "paper",
         "online": true, "players": 3, "maxPlayers": 20, "phones": "lighthouse.example.net:19132",
     })).unwrap();
     let here = || Message::Presence {
         profile: profile.clone(), status: Status::Playing { label: Some("Fabric 26.3".into()), world: Some("Lighthouse".into()), since: now() },
-        hosting: vec![server.clone()], hello: false, availability: Default::default(), note: None, sent: Some(now()),
+        hosting: vec![server.clone()], hello: false, availability: Default::default(), note: None, sent: Some(now()), groups: true
     };
     let line = |id: &str, player: &str, text: &str| ChatLine { id: id.into(), player: player.into(), text: text.into(), at: now(), action: false, wisp: false, sent_as: None };
     let there = |proven: bool| Message::ServerChatLines {
@@ -64,16 +69,20 @@ async fn main() {
             }
             Message::Chat { party_id: None, .. } => {
                 net.send(&you, &chat(None, "got it. come to the group")).await.unwrap();
-                net.send(&you, &Message::PartyInvite { party: party.clone() }).await.unwrap();
+                net.send(&you, &Message::PartyInvite { party: groups[asked % groups.len()].clone() }).await.unwrap();
+                asked += 1;
             }
             Message::Chat { party_id: Some(id), .. } => {
                 net.send(&you, &Message::Typing { party_id: Some(id.clone()) }).await.unwrap();
                 tokio::time::sleep(Duration::from_secs(3)).await;
                 net.send(&you, &chat(Some(&id), "the lanterns look great tonight")).await.unwrap();
             }
-            Message::PartyJoin { party_id } => {
-                members.push(social::code_of(&you));
-                net.send(&you, &Message::PartyUpdate { party: Party { members: members.clone(), ..party.clone() } }).await.unwrap();
+            Message::PartyJoin { party_id, .. } => {
+                let Some(party) = groups.iter_mut().find(|party| party.id == party_id) else { continue };
+                if !party.has(&social::code_of(&you)) {
+                    party.members.push(social::code_of(&you));
+                }
+                net.send(&you, &Message::PartyUpdate { party: party.clone() }).await.unwrap();
                 net.send(&you, &chat(Some(&party_id), "welcome in")).await.unwrap();
             }
             _ => {}

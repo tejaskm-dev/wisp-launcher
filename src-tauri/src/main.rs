@@ -2358,6 +2358,8 @@ fn main() {
             social::join_party,
             social::decline_party,
             social::leave_party,
+            social::edit_party,
+            social::put_out_of_party,
             social::decline_server_invite,
             social::get_chat,
             social::send_chat,

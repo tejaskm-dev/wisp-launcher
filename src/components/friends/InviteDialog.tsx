@@ -1,7 +1,7 @@
-import { Link2, PartyPopper, Search, Server, UserPlus } from "lucide-react";
+import { Link2, MessageCirclePlus, Search, Server, UserPlus } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { createParty, getHostedServers, inviteToParty, inviteToServer } from "../../data/api";
-import type { Friend, HostedView, SocialView } from "../../data/types";
+import type { Friend, HostedView, PartyView, SocialView } from "../../data/types";
 import { cn } from "../../lib/cn";
 import { filterFriends, presenceOf } from "../../lib/friends";
 import { inviteLink } from "../../lib/links";
@@ -10,10 +10,12 @@ import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import { CopyButton } from "./CopyButton";
 import { FriendAvatar } from "./FriendAvatar";
+import { newestOwn } from "./GroupDialog";
+import { GroupFace } from "./GroupFace";
 import { failureText, type Act } from "./useSocial";
 
 /** Who's invited where: one friend to any of your places, or any friend to one of them. */
-export type Inviting = { kind: "friend"; code: string } | { kind: "party" } | { kind: "server"; id: string };
+export type Inviting = { kind: "friend"; code: string } | { kind: "party"; id: string } | { kind: "server"; id: string };
 
 /** With more friends than this, there's a box to find one. */
 const MANY = 7;
@@ -41,14 +43,14 @@ interface InviteDialogProps {
 }
 
 /**
- * Inviting, from the chat you're in: a friend to your party or a server of yours, or friends to the
- * party or the server whose chat it is. Who isn't on your list yet gets a link.
+ * Inviting, from the chat you're in: a friend to a group or a server of yours, or friends to the
+ * group or the server whose chat it is. Who isn't on your list yet gets a link.
  */
 export function InviteDialog({ inviting, onClose, social, act, now }: InviteDialogProps) {
   const { notify } = useApp();
   const [servers, setServers] = useState<HostedView[] | null>(null);
   const [sending, setSending] = useState<string | null>(null);
-  /** Asked to the party since this opened (servers keep who was invited themselves). */
+  /** Asked to a group since this opened, `group-friend` (servers keep who was invited themselves). */
   const [asked, setAsked] = useState<string[]>([]);
   const [find, setFind] = useState("");
   // It keeps what it showed while it closes.
@@ -76,19 +78,30 @@ export function InviteDialog({ inviting, onClose, social, act, now }: InviteDial
 
   if (!shown) return null;
   const on = social?.enabled ?? false;
-  const party = social?.party ?? null;
+  const groups = social?.groups ?? [];
+  const party = shown.kind === "party" ? (groups.find((group) => group.id === shown.id) ?? null) : null;
   const friend = shown.kind === "friend" ? (social?.friends.find((candidate) => candidate.code === shown.code) ?? null) : null;
   const server = shown.kind === "server" ? (servers?.find((candidate) => candidate.id === shown.id) ?? null) : null;
 
-  const toParty = async (code: string) => {
-    setSending(`party-${code}`);
-    if (await act(`invite-${code}`, () => inviteToParty(code), "Couldn't invite them")) setAsked((before) => [...before, code]);
+  const toGroup = async (id: string, code: string) => {
+    setSending(`${id}-${code}`);
+    if (await act(`invite-${code}`, () => inviteToParty(code, id), "Couldn't invite them")) setAsked((before) => [...before, `${id}-${code}`]);
     setSending(null);
   };
-  const newParty = async (code: string) => {
-    setSending(`party-${code}`);
-    const name = `${social?.profile.name || "My"}${social?.profile.name ? "'s" : ""} party`.slice(0, 32);
-    if (await act("party", () => createParty(name), "Couldn't start a party")) await toParty(code);
+  const newGroup = async (one: Friend) => {
+    setSending("new");
+    let made: string | null = null;
+    const name = (social?.profile.name ? `${social.profile.name} and ${one.name}` : `${one.name}'s group`).slice(0, 32).trim();
+    const done = await act(
+      "group",
+      async () => {
+        const next = await createParty(name);
+        made = newestOwn(next)?.id ?? null;
+        return next;
+      },
+      "Couldn't make the group",
+    );
+    if (done && made) await toGroup(made, one.code);
     setSending(null);
   };
   const toServer = async (id: string, code: string) => {
@@ -103,7 +116,9 @@ export function InviteDialog({ inviting, onClose, social, act, now }: InviteDial
     }
   };
 
-  const leader = party?.membersShown.find((member) => member.leader)?.name ?? "its leader";
+  const leaderOf = (group: PartyView) => group.membersShown.find((member) => member.leader)?.name ?? "its leader";
+  /** Why nobody can be invited to a group from here, if so. */
+  const closed = (group: PartyView) => (!group.leading && !group.open ? `Only ${leaderOf(group)} can invite to it` : group.members.length >= group.limit ? `Full, with ${group.limit} people in it` : null);
   const people = filterFriends(social?.friends ?? [], "all", find, now);
 
   const pickFriends = (row: (one: Friend) => { line?: string; button: string; again?: boolean; done?: boolean; key: string; press: () => void }) =>
@@ -148,28 +163,28 @@ export function InviteDialog({ inviting, onClose, social, act, now }: InviteDial
   if (shown.kind === "friend") {
     title = friend ? `Invite ${friend.name}` : title;
     description = "They get it in your chat, with a button to join.";
-    const key = `party-${shown.code}`;
     body = friend && (
       <ul className="flex flex-col gap-1">
-        {!party ? (
-          <Row icon={<Tile icon={<PartyPopper size={18} aria-hidden="true" />} />} title="A new party" line="One chat for a few of you">
-            <Send busy={sending === key} disabled={sending !== null} onClick={() => void newParty(friend.code)}>
-              Start and invite
-            </Send>
-          </Row>
-        ) : (
-          <Row
-            icon={<Tile icon={<PartyPopper size={18} aria-hidden="true" />} />}
-            title={party.name}
-            line={party.members.includes(friend.code) ? "They're in it" : !party.leading ? `Only ${leader} can invite to it` : asked.includes(friend.code) ? "Invited" : `Party, ${party.members.length} in it`}
-          >
-            {party.leading && !party.members.includes(friend.code) && (
-              <Send busy={sending === key} disabled={sending !== null} again={asked.includes(friend.code)} onClick={() => void toParty(friend.code)}>
-                {asked.includes(friend.code) ? "Invite again" : "Invite"}
-              </Send>
-            )}
-          </Row>
-        )}
+        <Row icon={<Tile icon={<MessageCirclePlus size={18} aria-hidden="true" />} />} title="A new group" line="One chat for a few of you">
+          <Send busy={sending === "new"} disabled={sending !== null} onClick={() => void newGroup(friend)}>
+            Make and invite
+          </Send>
+        </Row>
+        {groups.map((group) => {
+          const inside = group.members.includes(friend.code);
+          const why = closed(group);
+          const key = `${group.id}-${friend.code}`;
+          const invited = asked.includes(key);
+          return (
+            <Row key={group.id} icon={<GroupFace picture={group.picture} members={group.membersShown} faceOf={(code) => social?.friends.find((one) => one.code === code)?.profile.face ?? null} />} title={group.name} line={inside ? "They're in it" : (why ?? (invited ? "Invited" : group.members.length === 1 ? "Group, just you so far" : `Group, ${group.members.length} people`))}>
+              {!inside && !why && (
+                <Send busy={sending === key} disabled={sending !== null} again={invited} onClick={() => void toGroup(group.id, friend.code)}>
+                  {invited ? "Invite again" : "Invite"}
+                </Send>
+              )}
+            </Row>
+          );
+        })}
         {servers?.map((one) => {
           const invited = one.invited.includes(friend.code);
           return (
@@ -192,16 +207,16 @@ export function InviteDialog({ inviting, onClose, social, act, now }: InviteDial
     );
   } else if (shown.kind === "party") {
     title = party ? `Invite to ${party.name}` : title;
-    if (party && !party.leading) {
-      body = <Said>{`Only ${leader} can invite people here, because they started the party. Ask them to bring your friend in.`}</Said>;
+    if (party && closed(party)) {
+      body = <Said>{!party.leading && !party.open ? `Only ${leaderOf(party)} can invite people here. Ask them to bring your friend in.` : `${closed(party)}.`}</Said>;
     } else {
       description = "They get it in your chat with them.";
       body = party && (
         <>
           {pickFriends((one) => {
             const inside = party.members.includes(one.code);
-            const invited = asked.includes(one.code);
-            return { line: inside ? "In the party" : invited ? "Invited" : undefined, done: inside, again: invited, button: invited ? "Invite again" : "Invite", key: `party-${one.code}`, press: () => void toParty(one.code) };
+            const invited = asked.includes(`${party.id}-${one.code}`);
+            return { line: inside ? "In the group" : invited ? "Invited" : undefined, done: inside, again: invited, button: invited ? "Invite again" : "Invite", key: `${party.id}-${one.code}`, press: () => void toGroup(party.id, one.code) };
           })}
           {yourLink}
         </>

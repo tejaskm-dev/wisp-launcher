@@ -1,4 +1,4 @@
-//! Friends and parties without a server.
+//! Friends and groups without a server.
 //!
 //! Each Wisp makes its own key; its public half, as an `npub…` code, is the friend code people
 //! swap. Friend requests, "what I'm playing" and party invites travel through public Nostr
@@ -9,6 +9,7 @@
 //! This module holds the state and the rules (pure, so they're tested without a network) and
 //! the wire format; the app drives the relay connection.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -47,7 +48,12 @@ const NOTE_LIMIT: usize = 200;
 pub const STATUS_TEXT_LIMIT: usize = 80;
 const NICKNAME_LIMIT: usize = 32;
 const BLOCKED_LIMIT: usize = 500;
-const PARTY_LIMIT: usize = 12;
+/// People in one group: every message goes to each of them on its own.
+pub const PARTY_LIMIT: usize = 20;
+/// Groups at once (a stranger can't add to them: only a friend's invite we took does).
+const PARTIES_LIMIT: usize = 50;
+/// Invites and joins still waiting for their other half.
+const PASSES_LIMIT: usize = 100;
 const SEEN_LIMIT: usize = 2000;
 /// The longest chat message.
 pub const CHAT_TEXT_LIMIT: usize = 1000;
@@ -190,6 +196,99 @@ pub struct Party {
     pub leader: String,
     pub members: Vec<String>,
     pub created: i64,
+    /// Everyone in it can bring friends, not only its leader. Older Wisps leave it out.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub open: bool,
+    /// One of Wisp's own pictures, by name. None: the faces of who's in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<String>,
+    /// Members whose Wisp knows how to lead one it didn't start: one of them takes over when the
+    /// leader goes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub able: Vec<String>,
+    /// What everyone's called, for members who aren't friends with each other.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub names: BTreeMap<String, String>,
+}
+
+impl Party {
+    pub fn has(&self, code: &str) -> bool {
+        self.members.iter().any(|member| member == code)
+    }
+
+    /// Everyone in it but us.
+    pub fn others(&self, me: &str) -> Vec<String> {
+        self.members.iter().filter(|member| *member != me).cloned().collect()
+    }
+
+    /// Who leads it once `code` has gone: the member who's been in it longest and whose Wisp can.
+    /// Everyone works it out alike, from the same list.
+    pub fn next_leader(&self, code: &str) -> Option<&String> {
+        self.members.iter().find(|member| *member != code && self.able.contains(member))
+    }
+
+    fn drop_member(&mut self, code: &str) {
+        self.members.retain(|member| member != code);
+        self.able.retain(|member| member != code);
+        self.names.remove(code);
+    }
+
+    fn add_member(&mut self, code: &str, name: Option<&str>, able: bool) {
+        if !self.has(code) {
+            self.members.push(code.to_string());
+        }
+        if able && !self.able.iter().any(|member| member == code) {
+            self.able.push(code.to_string());
+        }
+        if let Some(name) = name.map(clean_name).filter(|name| !name.is_empty()) {
+            self.names.insert(code.to_string(), name);
+        }
+    }
+
+    /// As it's kept, whoever sent it.
+    fn cleaned(mut self) -> Self {
+        self.id = clean_id(&self.id);
+        self.name = party_name(&self.name);
+        self.picture = self.picture.map(|picture| clean_id(&picture)).filter(|picture| !picture.is_empty());
+        let mut members: Vec<String> = Vec::new();
+        for member in self.members {
+            if !members.contains(&member) && members.len() < 2 * PARTY_LIMIT {
+                members.push(member);
+            }
+        }
+        self.able.retain(|member| members.contains(member));
+        self.able.truncate(2 * PARTY_LIMIT);
+        self.names = self.names.into_iter().filter(|(code, _)| members.contains(code)).map(|(code, name)| (code, clean_name(&name))).filter(|(_, name)| !name.is_empty()).collect();
+        self.members = members;
+        self
+    }
+}
+
+fn clean_name(name: &str) -> String {
+    name.trim().chars().filter(|c| !c.is_control() && !is_trick(*c)).take(NAME_LIMIT).collect()
+}
+
+fn party_name(name: &str) -> String {
+    let name = clean_name(name);
+    if name.is_empty() { "Group".into() } else { name }
+}
+
+/// Someone asked to a group, or who joined it: the other half is still on its way.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Pass {
+    pub party_id: String,
+    pub code: String,
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+/// What leaving a group takes: who hears of it, and what.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Leaving {
+    pub party: Party,
+    pub to: Vec<String>,
+    pub message: Message,
 }
 
 /// What travels inside a gift wrap.
@@ -219,10 +318,24 @@ pub enum Message {
         /// second (gone and back again) can arrive in any order.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sent: Option<i64>,
+        /// Their Wisp can be in several groups, and join one through anybody in it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        groups: bool,
     },
     PartyInvite { party: Party },
-    PartyJoin { party_id: String },
-    /// From the leader: who's in the party now (empty when it ends).
+    /// To everyone in it: they've been asked by `from` (only when anyone can bring friends).
+    PartyAsked { party_id: String, code: String },
+    /// To everyone in it (older Wisps only told the leader, and only the leader's listened).
+    PartyJoin {
+        party_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// Their Wisp knows several groups (see `Party::able`).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        able: bool,
+    },
+    /// From the leader: how the group is now. Without us in it, we're out; with nobody, it's over.
+    /// With another leader, they lead it from now on.
     PartyUpdate { party: Party },
     PartyLeave { party_id: String },
     /// An invite to a server the sender hosts.
@@ -472,11 +585,14 @@ pub struct Friend {
     /// Their messages arrive without an alert.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub muted: bool,
+    /// Their Wisp can be in several groups (it says so with every presence).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub groups: bool,
 }
 
 impl Friend {
     pub fn new(code: &str, profile: Profile, since: i64, last_seen: Option<i64>) -> Self {
-        Self { code: code.to_string(), profile, since, last_seen, nickname: None, favorite: false, muted: false }
+        Self { code: code.to_string(), profile, since, last_seen, nickname: None, favorite: false, muted: false, groups: false }
     }
 
     /// The name shown for them: the nickname given, else their own.
@@ -533,7 +649,18 @@ pub struct SocialData {
     pub friends: Vec<Friend>,
     pub incoming: Vec<FriendRequest>,
     pub outgoing: Vec<FriendRequest>,
-    pub party: Option<Party>,
+    /// The groups we're in, oldest first.
+    #[serde(deserialize_with = "readable")]
+    pub parties: Vec<Party>,
+    /// The one group there could be before (see `settled`). Only older phones are still told of it.
+    #[serde(deserialize_with = "readable", serialize_with = "the_one", skip_serializing_if = "Vec::is_empty")]
+    pub party: Vec<Party>,
+    /// The Wisp that keeps this can be in several groups.
+    pub several: bool,
+    /// People asked to a group of ours who haven't said yes, and people who have before we heard
+    /// they were asked.
+    pub asked: Vec<Pass>,
+    pub knocking: Vec<Pass>,
     pub invites: Vec<PartyInvite>,
     /// Invites to friends' servers.
     pub server_invites: Vec<ServerInvite>,
@@ -564,6 +691,19 @@ fn yes() -> bool {
     true
 }
 
+/// Groups, or the one there was. Anything unreadable is left out rather than losing the whole
+/// file, which holds the secret key.
+fn readable<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<Party>, D::Error> {
+    Ok(match serde_json::Value::deserialize(from)? {
+        serde_json::Value::Array(all) => all.into_iter().filter_map(|one| serde_json::from_value(one).ok()).collect(),
+        one => serde_json::from_value(one).ok().into_iter().collect(),
+    })
+}
+
+fn the_one<S: serde::Serializer>(parties: &[Party], to: S) -> Result<S::Ok, S::Error> {
+    parties.first().serialize(to)
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum SocialError {
     #[error("{0}")]
@@ -578,9 +718,9 @@ pub enum SocialError {
     Blocked,
     #[error("none of the relays took it: {0}")]
     NotDelivered(String),
-    #[error("only the party's leader can do that")]
+    #[error("only the group's leader can do that")]
     NotLeader,
-    #[error("the party is full")]
+    #[error("the group is full")]
     PartyFull,
     #[error("{0}")]
     Other(String),
@@ -596,11 +736,12 @@ pub enum Applied {
     Accepted { code: String, name: String },
     Removed { code: String },
     Presence { code: String, status: Status, hello: bool, availability: Availability, note: Option<String> },
-    Invited { from: String, party: String },
-    /// We lead the party and its members changed: tell everyone.
-    PartyChanged,
+    Invited { from: String, party_id: String, party: String },
+    /// A group we lead changed: tell everyone in it.
+    PartyChanged { id: String },
     PartyUpdated,
-    PartyEnded,
+    /// A group is over, or (`out`) goes on without us.
+    PartyEnded { id: String, name: String, out: bool },
     ServerInvited { from: String, server: String },
     /// A friend wants to join a server we host (the app checks it and answers).
     JoinRequested { from: String, server_id: String, session: String, offer: crate::tunnel::Offer, player: Option<Player> },
@@ -678,7 +819,7 @@ impl SocialStore {
         let mut data: SocialData = std::fs::read(&self.path)
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_else(|| SocialData { share_activity: true, read_receipts: true, findable_by_name: true, ..Default::default() });
+            .map_or_else(|| SocialData { share_activity: true, read_receipts: true, findable_by_name: true, ..Default::default() }, SocialData::settled);
         data.relays = settled_relays(&data.relays);
         data
     }
@@ -750,7 +891,10 @@ impl SocialData {
         if let Some(friend) = self.friend(code) {
             return friend.shown_name().to_string();
         }
-        self.incoming.iter().chain(&self.outgoing).find(|request| request.code == code).map_or_else(|| short_code(code), |request| request.profile.name.clone())
+        if let Some(request) = self.incoming.iter().chain(&self.outgoing).find(|request| request.code == code) {
+            return request.profile.name.clone();
+        }
+        self.parties.iter().chain(self.invites.iter().map(|invite| &invite.party)).find_map(|party| party.names.get(code)).cloned().unwrap_or_else(|| short_code(code))
     }
 
     /// Blocks someone: they stop being a friend, their requests and invites go, and nothing they
@@ -763,9 +907,6 @@ impl SocialData {
         self.blocked.push(Blocked { code: code.to_string(), name, at: now });
         if self.blocked.len() > BLOCKED_LIMIT {
             self.blocked.remove(0);
-        }
-        if let Some(party) = &mut self.party {
-            party.members.retain(|member| member != code || party.leader == code);
         }
         was_friend
     }
@@ -836,29 +977,209 @@ impl SocialData {
         self.moderating.retain(|server| server.host != code);
     }
 
-    /// Starts a party with us as its leader.
+    pub fn party(&self, id: &str) -> Option<&Party> {
+        self.parties.iter().find(|party| party.id == id)
+    }
+
+    /// The group meant by `id`. Older phones only knew of one and don't say: the first, which is
+    /// the one they're shown.
+    pub fn party_or_first(&self, id: Option<&str>) -> Option<&Party> {
+        match id.filter(|id| !id.is_empty()) {
+            Some(id) => self.party(id),
+            None => self.parties.first(),
+        }
+    }
+
+    /// Starts a group with us as its leader.
     pub fn create_party(&mut self, name: &str, my_code: &str, now: i64) -> Party {
-        let name: String = name.trim().chars().take(NAME_LIMIT).collect();
         let party = Party {
             id: crate::journal::new_id(now),
-            name: if name.is_empty() { "Party".into() } else { name },
+            name: party_name(name),
             leader: my_code.to_string(),
             members: vec![my_code.to_string()],
             created: now,
+            open: true,
+            picture: None,
+            able: vec![my_code.to_string()],
+            names: BTreeMap::new(),
         };
-        self.party = Some(party.clone());
+        self.parties.push(party.clone());
         party
     }
 
-    /// Takes an invite: we're in that party now (the app tells its leader).
+    /// As read from a file, or from a computer: the one group an older Wisp kept is the first of
+    /// ours.
+    pub fn settled(mut self) -> Self {
+        let old = std::mem::take(&mut self.party);
+        if !self.several && self.parties.is_empty() {
+            self.parties = old;
+        }
+        self
+    }
+
+    /// Before the first word to anyone: this Wisp knows several groups. In the ones we started
+    /// before there could be, everyone can bring friends now, and someone can take over. Gives the
+    /// ones that changed, to tell their members.
+    pub fn renew_parties(&mut self, my_code: &str) -> Vec<String> {
+        self.several = true;
+        let mut renewed = Vec::new();
+        for party in &mut self.parties {
+            if party.leader == my_code && !party.able.iter().any(|member| member == my_code) {
+                party.able.push(my_code.to_string());
+                party.open = true;
+                renewed.push(party.id.clone());
+            }
+        }
+        renewed
+    }
+
+    /// A group we lead as its members should have it, with what everyone's called.
+    pub fn roster(&self, id: &str, my_code: &str, my_name: &str) -> Option<Party> {
+        let mut party = self.party(id).filter(|party| party.leader == my_code)?.clone();
+        for code in party.members.clone() {
+            // Their own name, never the nickname we gave them.
+            let name = if code == my_code { my_name.to_string() } else { self.friend(&code).map(|friend| friend.profile.name.clone()).unwrap_or_default() };
+            let name = clean_name(&name);
+            if !name.is_empty() {
+                party.names.insert(code, name);
+            }
+        }
+        Some(party)
+    }
+
+    /// Asks a friend to a group: gives it as they should get it, or says why not.
+    pub fn ask_in(&mut self, id: Option<&str>, code: &str, my_code: &str, my_name: &str) -> Result<Party, String> {
+        let party = self.party_or_first(id).cloned().ok_or("Start a group first.")?;
+        let friend = self.friend(code).ok_or("You aren't friends with them anymore.")?;
+        if party.has(code) {
+            return Err(format!("{} is in it already.", friend.shown_name()));
+        }
+        if party.members.len() >= PARTY_LIMIT {
+            return Err(format!("{} is full: {PARTY_LIMIT} people at most.", party.name));
+        }
+        if party.leader == my_code {
+            self.ask_pass(&party.id, code);
+            return self.roster(&party.id, my_code, my_name).ok_or_else(|| "Start a group first.".into());
+        }
+        let leader = self.name_of(&party.leader);
+        if !party.open {
+            return Err(format!("Only {leader} can invite people to {}.", party.name));
+        }
+        if !friend.groups {
+            return Err(format!("{} needs the newest Wisp before you can bring them in. {leader} can invite them now.", friend.shown_name()));
+        }
+        self.ask_pass(&party.id, code);
+        Ok(party)
+    }
+
+    fn ask_pass(&mut self, id: &str, code: &str) {
+        self.asked.retain(|pass| !(pass.party_id == id && pass.code == code));
+        self.asked.push(Pass { party_id: id.to_string(), code: code.to_string(), name: None });
+        if self.asked.len() > PASSES_LIMIT {
+            self.asked.remove(0);
+        }
+    }
+
+    /// Takes an invite: we're in that group now (the app tells everyone in it).
     pub fn join(&mut self, party_id: &str, my_code: &str) -> Option<Party> {
         let index = self.invites.iter().position(|invite| invite.party.id == party_id)?;
         let mut party = self.invites.remove(index).party;
-        if !party.members.iter().any(|member| member == my_code) {
-            party.members.push(my_code.to_string());
-        }
-        self.party = Some(party.clone());
+        party.add_member(my_code, None, true);
+        self.parties.retain(|known| known.id != party.id);
+        self.parties.push(party.clone());
         Some(party)
+    }
+
+    /// Changes a group we lead: its name, picture, and whether everyone can bring friends.
+    pub fn edit_party(&mut self, id: &str, my_code: &str, name: &str, picture: Option<String>, open: bool) -> Result<(), String> {
+        let party = self.parties.iter_mut().find(|party| party.id == id).ok_or("You aren't in that group anymore.")?;
+        if party.leader != my_code {
+            return Err("Only the group's leader can change it.".into());
+        }
+        party.name = party_name(name);
+        party.picture = picture.map(|picture| clean_id(&picture)).filter(|picture| !picture.is_empty());
+        party.open = open;
+        Ok(())
+    }
+
+    /// Takes someone out of a group we lead.
+    pub fn put_out(&mut self, id: &str, code: &str, my_code: &str) -> Result<(), String> {
+        let party = self.parties.iter_mut().find(|party| party.id == id).ok_or("You aren't in that group anymore.")?;
+        if party.leader != my_code || code == my_code {
+            return Err("Only the group's leader can take people out.".into());
+        }
+        party.drop_member(code);
+        self.asked.retain(|pass| !(pass.party_id == id && pass.code == code));
+        self.knocking.retain(|pass| !(pass.party_id == id && pass.code == code));
+        Ok(())
+    }
+
+    /// Leaves a group. If we led it, somebody whose Wisp can takes over; with nobody like that
+    /// left, it ends for everyone.
+    pub fn leave_party(&mut self, id: Option<&str>, my_code: &str, my_name: &str) -> Option<Leaving> {
+        let id = self.party_or_first(id)?.id.clone();
+        let party = self.roster(&id, my_code, my_name).or_else(|| self.party(&id).cloned())?;
+        self.parties.retain(|known| known.id != id);
+        self.asked.retain(|pass| pass.party_id != id);
+        self.knocking.retain(|pass| pass.party_id != id);
+        let to = party.others(my_code);
+        let message = if party.leader == my_code {
+            let mut after = party.clone();
+            match party.next_leader(my_code) {
+                Some(next) => {
+                    after.leader = next.clone();
+                    after.drop_member(my_code);
+                }
+                None => after.members.clear(),
+            }
+            Message::PartyUpdate { party: after }
+        } else {
+            Message::PartyLeave { party_id: id }
+        };
+        Some(Leaving { party, to, message })
+    }
+
+    /// What changed in our groups since `before`, for each one's chat: which conversation, who it's
+    /// about, and the words.
+    pub fn party_news(&self, before: &[Party], my_code: &str) -> Vec<(String, String, String)> {
+        let mut news = Vec::new();
+        for now in &self.parties {
+            let Some(then) = before.iter().find(|party| party.id == now.id) else {
+                continue;
+            };
+            let name = |code: &str| match (self.friend(code), then.names.get(code).or_else(|| now.names.get(code))) {
+                (None, Some(name)) => name.clone(),
+                _ => self.name_of(code),
+            };
+            let mut say = |code: &str, words: String| news.push((format!("party:{}", now.id), code.to_string(), words));
+            for code in now.members.iter().filter(|code| *code != my_code && !then.has(code)) {
+                say(code, format!("{} joined", name(code)));
+            }
+            for code in then.members.iter().filter(|code| *code != my_code && !now.has(code)) {
+                say(code, format!("{} isn't in the group anymore", name(code)));
+            }
+            if now.leader != then.leader {
+                say(&now.leader, if now.leader == my_code { "You lead the group now".into() } else { format!("{} leads the group now", name(&now.leader)) });
+            }
+            if now.name != then.name {
+                say(&now.leader, format!("The group is called {} now", now.name));
+            }
+        }
+        news
+    }
+
+    /// Lets in someone who was asked and has said yes, whichever we heard first.
+    fn let_in(&mut self, party_id: &str, code: &str, name: Option<&str>, my_code: &str) -> Applied {
+        self.asked.retain(|pass| !(pass.party_id == party_id && pass.code == code));
+        self.knocking.retain(|pass| !(pass.party_id == party_id && pass.code == code));
+        let Some(party) = self.parties.iter_mut().find(|party| party.id == party_id) else {
+            return Applied::Nothing;
+        };
+        if party.members.len() >= PARTY_LIMIT {
+            return Applied::Nothing;
+        }
+        party.add_member(code, name, true);
+        if party.leader == my_code { Applied::PartyChanged { id: party_id.to_string() } } else { Applied::PartyUpdated }
     }
 
     /// Marks a message handled; false if it had been already.
@@ -930,15 +1251,11 @@ impl SocialData {
                 if !friend && !self.outgoing.iter().any(|request| request.code == from) && !self.incoming.iter().any(|request| request.code == from) {
                     return Applied::Nothing;
                 }
+                // Groups are apart from who's friends with whom: they stay in the ones we share.
                 self.remove(from);
-                if let Some(party) = &mut self.party
-                    && party.leader == my_code
-                {
-                    party.members.retain(|member| member != from);
-                }
                 Applied::Removed { code: from.to_string() }
             }
-            Message::Presence { profile, status, hello, availability, note, .. } => {
+            Message::Presence { profile, status, hello, availability, note, groups, .. } => {
                 let Some(known) = self.friends.iter_mut().find(|known| known.code == from) else {
                     return Applied::Nothing;
                 };
@@ -950,68 +1267,120 @@ impl SocialData {
                 }
                 known.profile = profile.cleaned();
                 known.last_seen = Some(now);
+                known.groups = groups;
+                for party in self.parties.iter_mut().filter(|party| groups && party.leader == my_code && party.has(from)) {
+                    party.add_member(from, None, true);
+                }
                 // Nobody shows as invisible: that's sent as offline.
                 let availability = if availability == Availability::Invisible { Availability::Online } else { availability };
                 let note = note.map(|note| note.trim().chars().filter(|c| !c.is_control()).take(STATUS_TEXT_LIMIT).collect::<String>()).filter(|note| !note.is_empty());
                 Applied::Presence { code: from.to_string(), status, hello, availability, note }
             }
             Message::PartyInvite { party } => {
-                if !friend || party.leader != from {
+                let party = party.cleaned();
+                // From its leader, or from anyone in it when they can all bring friends.
+                let may = party.leader == from || (party.open && party.has(from));
+                if !friend || !may || party.id.is_empty() || self.parties.len() >= PARTIES_LIMIT {
                     return Applied::Nothing;
                 }
-                let name = party.name.clone();
+                // Asked back into one we're in already: nothing to decide.
+                if self.party(&party.id).is_some() {
+                    return Applied::Nothing;
+                }
+                let (party_id, name) = (party.id.clone(), party.name.clone());
                 self.invites.retain(|invite| invite.party.id != party.id);
                 self.invites.push(PartyInvite { party, from: from.to_string(), at: now });
-                Applied::Invited { from: from.to_string(), party: name }
+                Applied::Invited { from: from.to_string(), party_id, party: name }
             }
-            Message::PartyJoin { party_id } => {
-                let Some(party) = &mut self.party else {
+            Message::PartyAsked { party_id, code } => {
+                let Some(party) = self.party(&party_id).filter(|party| party.has(from) && (party.open || party.leader == from) && !party.has(&code)) else {
                     return Applied::Nothing;
                 };
-                if !friend || party.id != party_id || party.leader != my_code {
+                if self.is_blocked(&code) && party.leader == my_code {
                     return Applied::Nothing;
                 }
-                if !party.members.iter().any(|member| member == from) && party.members.len() < PARTY_LIMIT {
-                    party.members.push(from.to_string());
+                if let Some(waiting) = self.knocking.iter().find(|pass| pass.party_id == party_id && pass.code == code).cloned() {
+                    return self.let_in(&party_id, &code, waiting.name.as_deref(), my_code);
                 }
-                Applied::PartyChanged
+                self.ask_pass(&party_id, &code);
+                Applied::Nothing
             }
-            Message::PartyUpdate { party } => {
-                if party.leader != from {
+            Message::PartyJoin { party_id, name, able } => {
+                let Some(party) = self.parties.iter_mut().find(|party| party.id == party_id) else {
                     return Applied::Nothing;
+                };
+                let leading = party.leader == my_code;
+                if party.has(from) {
+                    party.add_member(from, name.as_deref(), able);
+                    return if leading { Applied::PartyChanged { id: party_id } } else { Applied::Nothing };
                 }
-                let ours = self.party.as_ref().is_some_and(|current| current.id == party.id);
-                if !ours {
-                    // An invite we haven't answered gets the new roster too.
-                    if let Some(invite) = self.invites.iter_mut().find(|invite| invite.party.id == party.id) {
-                        invite.party = party;
+                let asked = self.asked.iter().any(|pass| pass.party_id == party_id && pass.code == from);
+                // Older Wisps didn't keep who they asked: a friend of the leader's was.
+                if asked || (leading && friend) {
+                    let applied = self.let_in(&party_id, from, name.as_deref(), my_code);
+                    if !able && let Some(party) = self.parties.iter_mut().find(|party| party.id == party_id) {
+                        party.able.retain(|member| member != from);
                     }
-                    return Applied::Nothing;
+                    return applied;
                 }
-                if party.members.iter().any(|member| member == my_code) {
-                    self.party = Some(party);
-                    Applied::PartyUpdated
-                } else {
-                    self.party = None;
-                    Applied::PartyEnded
-                }
-            }
-            Message::PartyLeave { party_id } => {
-                let Some(party) = &mut self.party else {
-                    return Applied::Nothing;
-                };
-                if party.id != party_id {
-                    return Applied::Nothing;
-                }
-                if party.leader == my_code {
-                    party.members.retain(|member| member != from);
-                    return Applied::PartyChanged;
-                }
-                if party.leader == from {
-                    self.party = None;
-                    return Applied::PartyEnded;
+                if party.open {
+                    self.knocking.retain(|pass| !(pass.party_id == party_id && pass.code == from));
+                    self.knocking.push(Pass { party_id, code: from.to_string(), name });
+                    if self.knocking.len() > PASSES_LIMIT {
+                        self.knocking.remove(0);
+                    }
                 }
                 Applied::Nothing
+            }
+            Message::PartyUpdate { party } => {
+                let party = party.cleaned();
+                let Some(index) = self.parties.iter().position(|known| known.id == party.id) else {
+                    // An invite we haven't answered gets the new roster too, and goes with the group.
+                    if let Some(at) = self.invites.iter().position(|invite| invite.party.id == party.id && invite.party.leader == from) {
+                        if party.members.is_empty() {
+                            self.invites.remove(at);
+                        } else if party.has(my_code) {
+                            // Taken on our phone (or our computer), which told them and not us.
+                            self.invites.remove(at);
+                            self.parties.push(party);
+                        } else {
+                            self.invites[at].party = party;
+                        }
+                        return Applied::PartyUpdated;
+                    }
+                    return Applied::Nothing;
+                };
+                // Only from whoever leads it, who may name who does next.
+                if self.parties[index].leader != from || !(party.leader == from || party.has(&party.leader)) {
+                    return Applied::Nothing;
+                }
+                if !party.has(my_code) {
+                    let (id, name, out) = (party.id, self.parties.remove(index).name, !party.members.is_empty());
+                    return Applied::PartyEnded { id, name, out };
+                }
+                let id = party.id.clone();
+                let ours = party.leader == my_code;
+                self.parties[index] = party;
+                if ours {
+                    self.parties[index].add_member(my_code, None, true);
+                    return Applied::PartyChanged { id };
+                }
+                Applied::PartyUpdated
+            }
+            Message::PartyLeave { party_id } => {
+                let Some(index) = self.parties.iter().position(|party| party.id == party_id && party.has(from)) else {
+                    return Applied::Nothing;
+                };
+                let party = &mut self.parties[index];
+                if party.leader == from {
+                    let Some(next) = party.next_leader(from).cloned() else {
+                        let name = self.parties.remove(index).name;
+                        return Applied::PartyEnded { id: party_id, name, out: false };
+                    };
+                    party.leader = next;
+                }
+                party.drop_member(from);
+                if party.leader == my_code { Applied::PartyChanged { id: party_id } } else { Applied::PartyUpdated }
             }
             Message::ServerInvite { server } => {
                 if !friend {
@@ -1155,13 +1524,12 @@ impl SocialData {
         }
     }
 
-    /// The conversation a chat, receipt or typing from `from` belongs to: our party's (only from
+    /// The conversation a chat, receipt or typing from `from` belongs to: a group's (only from
     /// someone in it with us) or theirs alone (only from a friend).
     fn conversation_with(&self, from: &str, party_id: Option<&str>) -> Option<String> {
         match party_id {
             Some(party_id) => {
-                let member = self.party.as_ref().is_some_and(|party| party.id == party_id && party.members.iter().any(|member| member == from));
-                member.then(|| format!("party:{party_id}"))
+                self.party(party_id).filter(|party| party.has(from)).map(|party| format!("party:{}", party.id))
             }
             None => self.is_friend(from).then(|| format!("friend:{from}")),
         }
@@ -1740,6 +2108,180 @@ mod tests {
         assert!(unwrap(&eve, &wrapped).is_none());
     }
 
+    /// Wisps that hear each other: what each sends reaches the others, in order.
+    struct Room {
+        people: Vec<(&'static str, SocialData)>,
+        sent: usize,
+    }
+
+    impl Room {
+        fn new(codes: &[&'static str], friends: &[(usize, usize)]) -> Self {
+            let mut people: Vec<_> = codes.iter().map(|code| (*code, SocialData::default())).collect();
+            for (one, other) in friends {
+                for (a, b) in [(*one, *other), (*other, *one)] {
+                    let code = codes[b];
+                    people[a].1.friends.push(Friend { groups: true, ..Friend::new(code, profile(&code[5..]), 1, None) });
+                }
+            }
+            Self { people, sent: 0 }
+        }
+
+        fn of(&mut self, code: &str) -> &mut SocialData {
+            &mut self.people.iter_mut().find(|(known, _)| *known == code).unwrap().1
+        }
+
+        /// Sends, and whatever a leader answers with goes on too.
+        fn send(&mut self, from: &str, to: &[String], message: Message) -> Vec<Applied> {
+            let mut all = Vec::new();
+            for code in to {
+                self.sent += 1;
+                let id = format!("w{}", self.sent);
+                let applied = self.of(code).apply(&id, from, code, message.clone(), 10);
+                if let Applied::PartyChanged { id } = &applied {
+                    let party = self.of(code).roster(id, code, &code[5..]).unwrap();
+                    let others = party.others(code);
+                    self.send(code, &others, Message::PartyUpdate { party });
+                }
+                all.push(applied);
+            }
+            all
+        }
+
+        fn ask(&mut self, from: &'static str, id: &str, who: &'static str) -> Result<(), String> {
+            let party = self.of(from).ask_in(Some(id), who, from, &from[5..])?;
+            self.send(from, &party.others(from), Message::PartyAsked { party_id: id.into(), code: who.into() });
+            self.send(from, &[who.to_string()], Message::PartyInvite { party });
+            Ok(())
+        }
+
+        fn join(&mut self, who: &'static str, id: &str) {
+            let party = self.of(who).join(id, who).unwrap();
+            self.send(who, &party.others(who), Message::PartyJoin { party_id: id.into(), name: Some(who[5..].into()), able: true });
+        }
+
+        fn leave(&mut self, who: &'static str, id: &str) -> Vec<Applied> {
+            let leaving = self.of(who).leave_party(Some(id), who, &who[5..]).unwrap();
+            self.send(who, &leaving.to, leaving.message)
+        }
+
+        fn members(&mut self, who: &str, id: &str) -> Vec<String> {
+            self.of(who).party(id).map(|party| party.members.iter().map(|code| code[5..].to_string()).collect()).unwrap_or_default()
+        }
+    }
+
+    const ANA: &str = "npub1ana";
+    const BO: &str = "npub1bo";
+    const CY: &str = "npub1cy";
+    const DEE: &str = "npub1dee";
+
+    #[test]
+    fn several_groups_and_anyone_brings_friends() {
+        // Cy only knows Bo; Dee only knows Ana.
+        let mut room = Room::new(&[ANA, BO, CY, DEE], &[(0, 1), (1, 2), (0, 3)]);
+        let build = room.of(ANA).create_party("Build night", ANA, 1).id;
+        let mine = room.of(BO).create_party("  Bo's\u{202e} cave ", BO, 2);
+        assert_eq!(mine.name, "Bo's cave");
+        room.ask(ANA, &build, BO).unwrap();
+        room.join(BO, &build);
+        assert_eq!(room.of(BO).parties.len(), 2, "joining one keeps the other");
+        assert_eq!(room.members(ANA, &build), ["ana", "bo"]);
+
+        // Bo doesn't lead it, and brings Cy, whom Ana has never met.
+        room.ask(BO, &build, CY).unwrap();
+        room.join(CY, &build);
+        for who in [ANA, BO, CY] {
+            assert_eq!(room.members(who, &build), ["ana", "bo", "cy"], "{who}");
+        }
+        assert_eq!(room.of(ANA).name_of(CY), "cy");
+        assert_eq!(room.of(CY).name_of(ANA), "ana");
+        let chat = |id: &str| Message::Chat { id: None, party_id: Some(id.into()), text: "hi".into(), reply_to: None, sent: None };
+        assert!(matches!(&room.send(CY, &[ANA.into()], chat(&build))[0], Applied::Chat { conversation, .. } if *conversation == format!("party:{build}")));
+        assert_eq!(room.send(CY, &[BO.into()], chat(&mine.id))[0], Applied::Nothing, "only its members write in it");
+
+        // Nobody walks in without being asked, and a stranger's invite is nothing.
+        room.send(DEE, &[BO.into()], Message::PartyJoin { party_id: build.clone(), name: None, able: true });
+        assert_eq!(room.members(BO, &build).len(), 3);
+        let fake = Party { leader: DEE.into(), members: vec![DEE.into()], ..room.of(ANA).party(&build).unwrap().clone() };
+        assert_eq!(room.send(DEE, &[CY.into()], Message::PartyUpdate { party: fake.clone() })[0], Applied::Nothing);
+        assert_eq!(room.send(DEE, &[CY.into()], Message::PartyInvite { party: fake })[0], Applied::Nothing);
+        // Once she's asked, the wait is over, whichever came first.
+        room.ask(ANA, &build, DEE).unwrap();
+        assert_eq!(room.members(BO, &build), ["ana", "bo", "cy", "dee"]);
+
+        // Closed: only Ana brings people. She can take them out too, and Cy hears it.
+        room.of(ANA).edit_party(&build, ANA, "Night shift", Some("tea".into()), false).unwrap();
+        assert!(room.of(BO).edit_party(&build, BO, "Mine", None, true).is_err());
+        room.of(ANA).put_out(&build, DEE, ANA).unwrap();
+        let party = room.of(ANA).roster(&build, ANA, "ana").unwrap();
+        room.send(ANA, &[BO.into(), CY.into()], Message::PartyUpdate { party });
+        let known = room.of(BO).party(&build).unwrap().clone();
+        assert_eq!((known.name.as_str(), known.picture.as_deref(), known.open, known.members.len()), ("Night shift", Some("tea"), false, 3));
+        assert_eq!(room.ask(BO, &build, CY).unwrap_err(), "cy is in it already.");
+        room.of(BO).friends.push(Friend::new(DEE, profile("dee"), 1, None));
+        assert_eq!(room.ask(BO, &build, DEE).unwrap_err(), "Only ana can invite people to Night shift.");
+    }
+
+    #[test]
+    fn a_group_outlives_its_leader() {
+        let mut room = Room::new(&[ANA, BO, CY], &[(0, 1), (0, 2)]);
+        let id = room.of(ANA).create_party("Crew", ANA, 1).id;
+        for who in [BO, CY] {
+            room.ask(ANA, &id, who).unwrap();
+            room.join(who, &id);
+        }
+        let before = room.of(CY).parties.clone();
+        room.leave(ANA, &id);
+        assert!(room.of(ANA).parties.is_empty());
+        let news: Vec<String> = room.of(CY).party_news(&before, CY).into_iter().map(|(_, _, words)| words).collect();
+        assert_eq!(news, ["ana isn't in the group anymore", "bo leads the group now"]);
+        for who in [BO, CY] {
+            assert_eq!(room.members(who, &id), ["bo", "cy"]);
+            assert_eq!(room.of(who).party(&id).unwrap().leader, BO, "the one who's been in it longest");
+        }
+        // Bo's Wisp sends word of itself as leader, which is what an older one goes by.
+        assert!(room.of(BO).roster(&id, BO, "bo").is_some());
+        room.leave(BO, &id);
+        assert_eq!(room.members(CY, &id), ["cy"]);
+        assert_eq!(room.of(CY).party(&id).unwrap().leader, CY);
+
+        // With nobody whose Wisp can, it ends, as it always did.
+        let mut room = Room::new(&[ANA, BO], &[(0, 1)]);
+        let id = room.of(ANA).create_party("Crew", ANA, 1).id;
+        room.ask(ANA, &id, BO).unwrap();
+        room.of(BO).join(&id, BO).unwrap();
+        room.send(BO, &[ANA.into()], Message::PartyJoin { party_id: id.clone(), name: None, able: false });
+        assert_eq!(room.leave(ANA, &id), [Applied::PartyEnded { id, name: "Crew".into(), out: false }]);
+        assert!(room.of(BO).parties.is_empty());
+    }
+
+    #[test]
+    fn the_one_party_from_before_stays() {
+        let old = r#"{"enabled":true,"secret":"abc","party":{"id":"1-a","name":"Old crew","leader":"npub1ana","members":["npub1ana","npub1bo"],"created":5}}"#;
+        let mut data = serde_json::from_str::<SocialData>(old).unwrap().settled();
+        assert_eq!(data.secret.as_deref(), Some("abc"));
+        assert_eq!(data.parties[0].name, "Old crew");
+        assert!(!data.parties[0].open);
+        assert_eq!(data.clone().renew_parties(BO), Vec::<String>::new(), "only its leader's Wisp changes it");
+        assert_eq!(data.renew_parties(ANA), ["1-a"]);
+        assert!(data.parties[0].open && data.renew_parties(ANA).is_empty());
+        let again = |data: &SocialData| serde_json::from_str::<SocialData>(&serde_json::to_string(data).unwrap()).unwrap().settled();
+        assert_eq!(again(&data).parties, data.parties);
+        // What older phones are told doesn't bring back a group we've left.
+        let left = SocialData { party: data.parties.clone(), parties: vec![], ..data.clone() };
+        assert!(again(&left).parties.is_empty());
+        assert_eq!(serde_json::to_value(&left).unwrap()["party"]["name"], "Old crew", "as older phones read it");
+        // None, or one nobody can read: everything else is still there.
+        for party in ["null", "{}", "[1]", "\"x\""] {
+            let data: SocialData = serde_json::from_str::<SocialData>(&format!(r#"{{"secret":"abc","party":{party}}}"#)).unwrap().settled();
+            assert_eq!((data.secret.as_deref(), data.parties.len()), (Some("abc"), 0), "{party}");
+        }
+        // An older phone doesn't say which: the first, the one it's shown.
+        data.create_party("Second", ANA, 9);
+        assert_eq!(data.party_or_first(None).unwrap().name, "Old crew");
+        assert_eq!(data.leave_party(None, ANA, "ana").unwrap().party.name, "Old crew");
+        assert_eq!(data.parties.len(), 1);
+    }
+
     #[test]
     fn requests_accepts_presence_and_parties() {
         let (alice, bob) = ("npub1alice", "npub1bob");
@@ -1764,26 +2306,30 @@ mod tests {
 
         // Presence only counts from friends.
         let playing = Status::Playing { label: Some("Fabric 26.3".into()), world: Some("Island".into()), since: 5 };
-        assert!(matches!(a.apply("m4", bob, alice, Message::Presence { profile: profile("Bob"), status: playing.clone(), hosting: vec![], hello: false, availability: Availability::Online, note: None, sent: None }, 6), Applied::Presence { .. }));
+        assert!(matches!(a.apply("m4", bob, alice, Message::Presence { profile: profile("Bob"), status: playing.clone(), hosting: vec![], hello: false, availability: Availability::Online, note: None, sent: None, groups: false }, 6), Applied::Presence { .. }));
         assert_eq!(a.friends[0].last_seen, Some(6));
-        assert_eq!(a.apply("m5", "npub1stranger", alice, Message::Presence { profile: profile("S"), status: playing, hosting: vec![], hello: false, availability: Availability::Online, note: None, sent: None }, 6), Applied::Nothing);
+        assert_eq!(a.apply("m5", "npub1stranger", alice, Message::Presence { profile: profile("S"), status: playing, hosting: vec![], hello: false, availability: Availability::Online, note: None, sent: None, groups: false }, 6), Applied::Nothing);
 
-        // Alice starts a party and invites Bob; Bob joins; Alice adds him and tells everyone.
+        // Alice starts a group and invites Bob; Bob joins; Alice adds him and tells everyone.
         let party = a.create_party("Build night", alice, 7);
-        assert_eq!(b.apply("m6", alice, bob, Message::PartyInvite { party: party.clone() }, 8), Applied::Invited { from: alice.into(), party: "Build night".into() });
+        assert_eq!(b.apply("m6", alice, bob, Message::PartyInvite { party: party.clone() }, 8), Applied::Invited { from: alice.into(), party_id: party.id.clone(), party: "Build night".into() });
         let joined = b.join(&party.id, bob).unwrap();
         assert_eq!(joined.members, vec![alice.to_string(), bob.to_string()]);
-        assert_eq!(a.apply("m7", bob, alice, Message::PartyJoin { party_id: party.id.clone() }, 9), Applied::PartyChanged);
-        let roster = a.party.clone().unwrap();
+        // An older Wisp only says which one it joined.
+        let join: Message = serde_json::from_value(serde_json::json!({ "type": "party-join", "partyId": party.id })).unwrap();
+        assert_eq!(a.apply("m7", bob, alice, join, 9), Applied::PartyChanged { id: party.id.clone() });
+        let roster = a.roster(&party.id, alice, "Alice").unwrap();
         assert_eq!(roster.members.len(), 2);
+        assert_eq!(roster.names[bob], "Bob");
         assert_eq!(b.apply("m8", alice, bob, Message::PartyUpdate { party: roster.clone() }, 10), Applied::PartyUpdated);
         // Only the leader's word counts for the roster.
         assert_eq!(b.apply("m9", "npub1other", bob, Message::PartyUpdate { party: roster.clone() }, 10), Applied::Nothing);
         // Bob leaves; Alice drops him. Then Alice ends it for Bob by leaving.
-        assert_eq!(a.apply("m10", bob, alice, Message::PartyLeave { party_id: party.id.clone() }, 11), Applied::PartyChanged);
-        assert_eq!(a.party.as_ref().unwrap().members, vec![alice.to_string()]);
-        assert_eq!(b.apply("m11", alice, bob, Message::PartyLeave { party_id: party.id.clone() }, 12), Applied::PartyEnded);
-        assert!(b.party.is_none());
+        assert_eq!(a.apply("m10", bob, alice, Message::PartyLeave { party_id: party.id.clone() }, 11), Applied::PartyChanged { id: party.id.clone() });
+        assert_eq!(a.party(&party.id).unwrap().members, vec![alice.to_string()]);
+        b.parties[0].able.clear();
+        assert_eq!(b.apply("m11", alice, bob, Message::PartyLeave { party_id: party.id.clone() }, 12), Applied::PartyEnded { id: party.id.clone(), name: "Build night".into(), out: false });
+        assert!(b.parties.is_empty());
 
         // Removing someone ends the friendship on both sides.
         assert_eq!(b.apply("m12", alice, bob, Message::Remove, 13), Applied::Removed { code: alice.into() });
@@ -1955,7 +2501,7 @@ mod tests {
         // Chat: from friends directly, and from people in our party.
         assert_eq!(b.apply("c1", alice, bob, Message::Chat { id: None, reply_to: None, party_id: None, text: "  hi\u{1b}[31m  ".into(), sent: Some(9_500) }, 9), Applied::Chat { from: alice.into(), conversation: format!("friend:{alice}"), text: "hi[31m".into(), id: None, reply_to: None, sent: Some(9_500) });
         assert_eq!(b.apply("c2", eve, bob, Message::Chat { id: None, reply_to: None, party_id: None, text: "hello?".into(), sent: None }, 9), Applied::Nothing);
-        b.party = Some(Party { id: "p".into(), name: "P".into(), leader: alice.into(), members: vec![alice.into(), bob.into(), eve.into()], created: 1 });
+        b.parties = vec![Party { id: "p".into(), name: "P".into(), leader: alice.into(), members: vec![alice.into(), bob.into(), eve.into()], created: 1, open: false, picture: None, able: vec![], names: Default::default() }];
         assert_eq!(b.apply("c3", eve, bob, Message::Chat { id: None, reply_to: None, party_id: Some("p".into()), text: "party time".into(), sent: None }, 10), Applied::Chat { from: eve.into(), conversation: "party:p".into(), text: "party time".into(), id: None, reply_to: None, sent: None });
         assert_eq!(b.apply("c4", eve, bob, Message::Chat { id: None, reply_to: None, party_id: Some("other".into()), text: "x".into(), sent: None }, 10), Applied::Nothing);
         assert_eq!(b.apply("c5", alice, bob, Message::Chat { id: None, reply_to: None, party_id: None, text: "   ".into(), sent: None }, 10), Applied::Nothing);
@@ -1965,7 +2511,7 @@ mod tests {
 
         // A presence from an older Wisp (no servers in it) still reads.
         let old: Message = serde_json::from_str(r#"{"type":"presence","profile":{"name":"Old"},"status":{"state":"online"}}"#).unwrap();
-        assert_eq!(old, Message::Presence { profile: profile("Old"), status: Status::Online, hosting: vec![], hello: false, availability: Availability::Online, note: None, sent: None });
+        assert_eq!(old, Message::Presence { profile: profile("Old"), status: Status::Online, hosting: vec![], hello: false, availability: Availability::Online, note: None, sent: None, groups: false });
     }
 
     #[test]
@@ -2041,10 +2587,10 @@ mod tests {
         let alice = "npub1alice";
         let mut data = SocialData { friends: vec![Friend::new(alice, profile("Alice"), 1, None)], ..Default::default() };
         let face = |which: &str| Profile { name: "Alice".into(), face: Some(format!("data:image/png;base64,{which}")) };
-        let up = Message::Presence { profile: face("NEW"), status: Status::Online, hosting: vec![], hello: false, availability: Availability::Online, note: None, sent: None };
+        let up = Message::Presence { profile: face("NEW"), status: Status::Online, hosting: vec![], hello: false, availability: Availability::Online, note: None, sent: None, groups: false };
         assert!(matches!(data.apply("p2", alice, "npub1me", up, 200), Applied::Presence { .. }));
         // Sent before it, handed back by a relay after it.
-        let stale = Message::Presence { profile: face("OLD"), status: Status::Offline, hosting: vec![], hello: false, availability: Availability::Online, note: None, sent: None };
+        let stale = Message::Presence { profile: face("OLD"), status: Status::Offline, hosting: vec![], hello: false, availability: Availability::Online, note: None, sent: None, groups: false };
         assert_eq!(data.apply("p1", alice, "npub1me", stale, 100), Applied::Nothing);
         assert_eq!(data.friends[0].profile, face("NEW"));
         assert_eq!(data.friends[0].last_seen, Some(200));
@@ -2105,7 +2651,7 @@ mod tests {
         let chat = Message::Chat { id: Some("m-42".into()), party_id: None, text: "hey".into(), reply_to: Some("m-41".into()), sent: Some(42) };
         assert_eq!(data.apply("c1", alice, me, chat, 4), Applied::Chat { from: alice.into(), conversation: format!("friend:{alice}"), text: "hey".into(), id: Some("m-42".into()), reply_to: Some("m-41".into()), sent: Some(42) });
         // Presence carries away/busy and a note; invisible never shows as such.
-        let presence = |availability| Message::Presence { profile: profile("Alice"), status: Status::Online, hosting: vec![], hello: false, availability, note: Some(" brb ".into()), sent: None };
+        let presence = |availability| Message::Presence { profile: profile("Alice"), status: Status::Online, hosting: vec![], hello: false, availability, note: Some(" brb ".into()), sent: None, groups: false };
         assert!(matches!(data.apply("p1", alice, me, presence(Availability::Busy), 5), Applied::Presence { availability: Availability::Busy, note: Some(ref note), .. } if note == "brb"));
         assert!(matches!(data.apply("p2", alice, me, presence(Availability::Invisible), 6), Applied::Presence { availability: Availability::Online, .. }));
         // An older Wisp's chat (no id) still reads.

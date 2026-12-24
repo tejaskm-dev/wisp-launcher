@@ -1,9 +1,9 @@
 import type { Conversation } from "../../data/types";
 
 /** What's open on the Friends page. */
-export type Selection = { kind: "home" } | { kind: "friend"; code: string } | { kind: "party" } | { kind: "server"; conversation: Conversation };
+export type Selection = { kind: "home" } | { kind: "friend"; code: string } | { kind: "party"; id: string } | { kind: "server"; conversation: Conversation };
 
-export const selectionKey = (selection: Selection) => (selection.kind === "friend" ? selection.code : selection.kind === "server" ? selection.conversation : selection.kind);
+export const selectionKey = (selection: Selection) => (selection.kind === "friend" ? selection.code : selection.kind === "party" ? selection.id : selection.kind === "server" ? selection.conversation : selection.kind);
 
 export const sameSelection = (a: Selection, b: Selection) => a.kind === b.kind && selectionKey(a) === selectionKey(b);
 
@@ -11,7 +11,7 @@ export const sameSelection = (a: Selection, b: Selection) => a.kind === b.kind &
 export function selectionOf(conversation: Conversation): Selection {
   if (conversation.startsWith("friend:")) return { kind: "friend", code: conversation.slice("friend:".length) };
   if (conversation.startsWith("server:")) return { kind: "server", conversation };
-  return { kind: "party" };
+  return { kind: "party", id: conversation.slice("party:".length) };
 }
 
 /** The server that's open, if one is. */

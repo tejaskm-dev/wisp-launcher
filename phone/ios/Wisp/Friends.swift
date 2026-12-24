@@ -13,6 +13,8 @@ struct Talk: Identifiable, Equatable {
     var lit = false
     /// Who's in a group, without you.
     var members: [Member] = []
+    /// A group's own picture, by name.
+    var picture: String?
     /// How a server is, over what was said last.
     var state: String?
 
@@ -22,6 +24,7 @@ struct Talk: Identifiable, Equatable {
         let last = Dictionary(friends.conversations.all.map { ($0.conversation.text, $0) }, uniquingKeysWith: { $1 }), me = friends.code.text
         func words(_ message: JSON, _ who: String?) -> String {
             guard message.exists else { return "" }
+            if message.kind["type"].text == "notice" { return message["text"].text }
             let mine = message.from.text == me || message.from.text == "me"
             if message.action.on { return "\(mine ? "You" : who ?? "Someone") \(message["text"].text)" }
             return (mine ? "You: " : who.map { "\($0): " } ?? "") + message["text"].text
@@ -31,9 +34,9 @@ struct Talk: Identifiable, Equatable {
             let on = chat.state.text == "running", inside = max(chat.players.all.count, chat.online.int), state = !on ? "Asleep" : inside == 0 ? "Nobody in the game" : "\(inside) in the game"
             return Talk(id: chat.conversation.text, kind: .server, name: chat.name.text, sub: words(chat.last, from.hasPrefix("mc:") ? String(from.dropFirst(from.hasPrefix("mc:.") ? 4 : 3)) : nil), unread: chat.muted.on ? 0 : chat.unread.int, at: chat.last.at.date, lit: on, state: state)
         }
-        if friends.party.exists {
-            let party = friends.party, message = friends.partyChat.last, from = party.membersShown.all.first { $0.code == message.from }?.name.text
-            all.append(Talk(id: "party:\(party.id.text)", kind: .group, name: party.name.some ?? "Your group", sub: words(message, from).nonEmpty ?? "\(party.members.all.count) people", unread: friends.partyChat.unread.int, at: message.at.date ?? party.created.date, members: party.membersShown.all.filter { !$0.me.on }.map { Member(name: $0.name.text, face: $0.face.some) }))
+        for group in friends.groupsIn {
+            let message = group.chat.last, from = message.kind["type"].text == "notice" ? nil : group.membersShown.all.first { $0.code == message.from }?.name.text
+            all.append(Talk(id: "party:\(group.id.text)", kind: .group, name: group.name.some ?? "Your group", sub: words(message, from).nonEmpty ?? (group.members.all.count == 1 ? "Just you so far" : "\(group.members.all.count) people"), unread: group.chat.unread.int, at: message.at.date ?? group.created.date, members: Member.others(in: group), picture: group.picture.some))
         }
         for friend in friends.friends.all {
             let id = "friend:\(friend.code.text)", chat = last[id]
@@ -53,7 +56,7 @@ struct TalkRow: View {
             Line(title: talk.name, sub: [talk.state, talk.sub.nonEmpty].compactMap(\.self).joined(separator: "\n")) {
                 switch talk.kind {
                 case .server: Lantern(lit: talk.lit).frame(width: 44)
-                case .group: Faces(members: talk.members)
+                case .group: GroupFace(picture: talk.picture, members: talk.members)
                 case .friend: Face(name: talk.name, face: talk.face)
                 }
             } end: {
@@ -97,7 +100,6 @@ struct Friends: View {
     @State private var wisp = Wisp.shared
     @State private var naming = false
     @State private var writing = false
-    @State private var group = ""
     @Environment(\.calm) private var calm
 
     var body: some View {
@@ -108,7 +110,7 @@ struct Friends: View {
                     Top(title: "Friends", lit: true) {
                         HStack(spacing: 8) {
                             if friends.enabled.on {
-                                if wisp.chatting { Button("Write") { writing = true }.buttonStyle(.shrine(.wood, small: true)) } else { Button("Add friend") { wisp.adding = true }.buttonStyle(.shrine(.wood, small: true)) }
+                                if !wisp.chatting { Button("Add friend") { wisp.adding = true }.buttonStyle(.shrine(.wood, small: true)) }
                             }
                             WhoButton()
                         }
@@ -141,11 +143,7 @@ struct Friends: View {
         }
         .clothSheet(isPresented: $wisp.adding) { AddFriend() }
         .clothSheet(isPresented: $writing) { WriteTo() }
-        .clothSheet(isPresented: $naming) {
-            SheetTitle(title: "Start a group", sub: "A chat for a few of you. Then ask friends in, right from the chat.")
-            Field(placeholder: "Name of the group", text: $group)
-            Button("Start it") { naming = false; Task { await wisp.friend("create_party", ["name": .string(group)]) } }.buttonStyle(.shrine(.paper, wide: true)).disabled(group.isEmpty).padding(.top, 14)
-        }
+        .clothSheet(isPresented: $naming) { GroupSheet() }
     }
 
     private func side(_ edge: HorizontalEdge) -> AnyTransition { calm ? .opacity : .offset(x: edge == .leading ? -40 : 40).combined(with: .opacity) }
@@ -257,8 +255,13 @@ private struct Chats: View {
     @State private var all = false
 
     var body: some View {
-        let friends = talks.filter { $0.kind == .friend }, group = talks.first { $0.kind == .group }, servers = talks.filter { $0.kind == .server }
+        let friends = talks.filter { $0.kind == .friend }, groups = talks.filter { $0.kind == .group }, servers = talks.filter { $0.kind == .server }
         VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                Button("Write to a friend", action: write).buttonStyle(.shrine(.wood, small: true, wide: true))
+                Button(action: start) { HStack(spacing: 7) { Pic("i-plus").frame(width: 15); Text("New group") } }.buttonStyle(.shrine(.wood, small: true, wide: true))
+            }
+            .padding(.top, 20)
             Head("With friends", friends)
             if friends.isEmpty {
                 Frame { Button(action: write) { Line(title: "Write to someone", sub: "Only the two of you read it") { Pic("g-wave").frame(width: 48) } end: { Chevron() } }.buttonStyle(RowButton()) }
@@ -268,10 +271,11 @@ private struct Chats: View {
                     if !all, friends.count > 6 { More(count: friends.count) { all = true } }
                 }
             }
-            Head("Your group", group.map { [$0] } ?? [])
+            Head("Groups", groups)
             Frame {
-                if let group { TalkRow(talk: group) } else {
-                    Button(action: start) { Line(title: "Start a group", sub: "One chat for a few friends") { Pic("g-pair").frame(width: 48) } end: { Chevron() } }.buttonStyle(RowButton())
+                ForEach(groups) { TalkRow(talk: $0) }
+                if groups.isEmpty {
+                    Button(action: start) { Line(title: "Make a group", sub: "One chat for a few friends") { Pic("g-pair").frame(width: 48) } end: { Chevron() } }.buttonStyle(RowButton())
                 }
             }
             if !servers.isEmpty {
@@ -450,6 +454,7 @@ struct Chat: View {
     @State private var text = ""
     @State private var replying: JSON?
     @State private var about: Named?
+    @State private var editing = false
     @Environment(\.calm) private var calm
 
     private struct Person: Identifiable, Equatable {
@@ -461,19 +466,20 @@ struct Chat: View {
 
     private var server: JSON { wisp.friends.serverChats.all.first { $0.conversation.text == conversation } ?? .null }
     private var friend: JSON { wisp.friends.friends.all.first { "friend:\($0.code.text)" == conversation } ?? .null }
+    private var group: JSON { wisp.friends.group(conversation) }
     private var isServer: Bool { conversation.hasPrefix("server:") }
     private var isGroup: Bool { conversation.hasPrefix("party:") }
-    private var title: String { isServer ? server.name.text : isGroup ? wisp.friends.party.name.some ?? "Your group" : friend.name.text }
+    private var title: String { isServer ? server.name.text : isGroup ? group.name.some ?? "Your group" : friend.name.text }
 
     private var people: [Person] {
         if isServer { return server.players.texts.map { Person(id: $0, name: $0.hasPrefix(".") ? String($0.dropFirst()) : $0, on: true) } }
-        if isGroup { return wisp.friends.party.membersShown.all.filter { !$0.me.on }.map { Person(id: $0.code.text, name: $0.name.text, face: $0.face.some, on: $0.status.state.text != "offline") } }
+        if isGroup { return group.membersShown.all.filter { !$0.me.on }.map { Person(id: $0.code.text, name: $0.name.text, face: $0.face.some, on: $0.status.state.text != "offline") } }
         return []
     }
 
     /// Who can be asked over from here: this friend, or friends into the group or a server of yours.
     private var asks: Inviting? {
-        if isGroup { return .group }
+        if isGroup { return group.exists ? .group(group.id.text) : nil }
         if isServer { return server.kind.text == "own" ? wisp.everyServer.first { $0.id.id == server.serverId.text }.map { .server($0.id) } : nil }
         return friend.exists ? .friend(friend.code.text) : nil
     }
@@ -483,7 +489,7 @@ struct Chat: View {
             let inside = max(people.count, server.online.int)
             return server.state.text == "running" ? (inside == 0 ? "Nobody in the game" : "\(inside) in the game right now") : "The server is asleep"
         }
-        if isGroup { return "\(people.count + 1) people" }
+        if isGroup { return !group.exists ? "You aren't in it anymore" : people.isEmpty ? "Just you so far" : "\(people.count + 1) people" }
         return Presence.words(friend)
     }
 
@@ -520,6 +526,7 @@ struct Chat: View {
         }
         .onChange(of: text) { if !text.isEmpty { Task { try? await Engine.call("typing", ["conversation": .string(conversation)]) } } }
         .clothSheet(item: $about) { one in who(one.name) }
+        .clothSheet(isPresented: $editing) { GroupSheet(group: group) }
     }
 
     private var writing: String? {
@@ -579,12 +586,21 @@ struct Chat: View {
                 if let one = wisp.everyServer.first(where: { $0.id.id == id }) { Button("Open the server", systemImage: "server.rack") { wisp.open(.server(one.id)) } }
             }
         } else if isGroup {
+            if group.leading.on, group.chat.exists, wisp.friends["groups"].exists { Button("Name and picture", systemImage: "pencil") { editing = true } }
             Button("Leave the group", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
-                wisp.question = Question(title: "Leave \(title)?", text: "Someone has to ask you in again.", yes: "Leave", no: "Stay") { Task { if await wisp.friend("leave_party", [:]) { wisp.back() } } }
+                let id = group.id
+                wisp.question = Question(title: "Leave \(title)?", text: leaving, yes: "Leave", no: "Stay") { Task { if await wisp.friend("leave_party", ["partyId": id]) { wisp.back() } } }
             }
         } else {
             Button("About \(title)", systemImage: "person") { wisp.open(.friend(friend.code.text)) }
         }
+    }
+
+    /// What happens to the group when you go.
+    private var leaving: String {
+        if people.isEmpty { return "Nobody else is in it, so that's the end of it." }
+        guard group.leading.on else { return "To come back, someone in it has to ask you in." }
+        return group.nextLeader.some.map { "\($0) leads it from then on." } ?? "It ends for everyone: nobody else in it has the newest Wisp, so nobody can take over."
     }
 
     private func through(_ method: String, _ params: JSON) { Task { await wisp.friend(method, params) } }
@@ -599,7 +615,7 @@ struct Chat: View {
 
     private func name(_ from: String) -> (name: String, face: String?, game: Bool) {
         if from.hasPrefix("mc:") { let name = String(from.dropFirst(3)); return (name.hasPrefix(".") ? String(name.dropFirst()) : name, nil, true) }
-        if let member = wisp.friends.party.membersShown.all.first(where: { $0.code.text == from }) { return (member.name.text, member.face.some, false) }
+        if let member = group.membersShown.all.first(where: { $0.code.text == from }) { return (member.name.text, member.face.some, false) }
         if let known = wisp.friends.friends.all.first(where: { $0.code.text == from }) { return (known.name.text, known.profile.face.some, false) }
         return ("Someone", nil, false)
     }
@@ -740,6 +756,14 @@ struct Chat: View {
             let person = people.first { $0.id == key }
             HStack(spacing: 14) { Face(name: person?.name ?? key, face: person?.face, size: 58); Text(person?.name ?? key).font(.pix(25, relativeTo: .title2)) }.padding(.bottom, 10)
             if wisp.friends.friends.all.contains(where: { $0.code.text == key }) { Button("Open their page") { about = nil; wisp.open(.friend(key)) }.buttonStyle(.shrine(.paper, wide: true)) } else { Small(isServer ? "In the game right now." : "In this group.") }
+            if isGroup, group.leading.on, wisp.friends["groups"].exists {
+                Button("Take them out of the group") {
+                    let id = group.id
+                    about = nil
+                    wisp.question = Question(title: "Take \(person?.name ?? "them") out?", text: "They stop getting its messages. They can be asked in again later.", yes: "Take out") { Task { await wisp.friend("put_out_of_party", ["partyId": id, "code": .string(key)]) } }
+                }
+                .buttonStyle(.shrine(.wood, wide: true)).padding(.top, 10)
+            }
         }
     }
 }

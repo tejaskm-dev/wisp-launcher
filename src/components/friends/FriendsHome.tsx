@@ -1,7 +1,6 @@
-import { Ban, Boxes, Flag, Link2, LogIn, MessageCircle, PartyPopper, Plus, Server, UserPlus } from "lucide-react";
+import { Ban, Boxes, Flag, Link2, LogIn, MessageCircle, MessageCirclePlus, Server, UserPlus } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
-import { useState } from "react";
-import { acceptFriend, blockFriend, createParty, declineFriend, declineParty, declineServerInvite, joinParty, leaveSetup, removeFriend } from "../../data/api";
+import { acceptFriend, blockFriend, declineFriend, declineParty, declineServerInvite, joinParty, leaveSetup, removeFriend } from "../../data/api";
 import type { ServerCard, SocialView } from "../../data/types";
 import { presenceOf, serverLine, shortKey } from "../../lib/friends";
 import { timeAgo } from "../../lib/format";
@@ -14,6 +13,7 @@ import { Ghost } from "../brand/Ghost";
 import { Button } from "../ui/Button";
 import { CopyButton } from "./CopyButton";
 import { FriendAvatar } from "./FriendAvatar";
+import { GroupFace } from "./GroupFace";
 import { useSetups } from "../instance/Setups";
 import { failureText, type Act } from "./useSocial";
 
@@ -26,11 +26,12 @@ interface FriendsHomeProps {
   onChat: (code: string) => void;
   onJoin: (code: string, server: ServerCard) => void;
   onAddFriend: () => void;
-  onOpenParty: () => void;
+  onOpenGroup: (id: string) => void;
+  onNewGroup: () => void;
 }
 
 /** The middle of the Friends page when no conversation is open: what's waiting for you, and who's around. */
-export function FriendsHome({ social, busy, act, now, joining, onChat, onJoin, onAddFriend, onOpenParty }: FriendsHomeProps) {
+export function FriendsHome({ social, busy, act, now, joining, onChat, onJoin, onAddFriend, onOpenGroup, onNewGroup }: FriendsHomeProps) {
   const [setups, setSetups] = useSetups();
   const offers = setups?.following.filter((setup) => setup.instanceId === null) ?? [];
   const { getSetup, installs, notify } = useApp();
@@ -39,7 +40,7 @@ export function FriendsHome({ social, busy, act, now, joining, onChat, onJoin, o
   const faceOf = (code: string) => social.friends.find((friend) => friend.code === code)?.profile.face ?? null;
   const waiting = social.incoming.length + social.outgoing.length + social.serverInvites.length + social.invites.length + offers.length;
 
-  if (social.friends.length === 0 && waiting === 0) {
+  if (social.friends.length === 0 && social.groups.length === 0 && waiting === 0) {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-4 px-8 text-center">
         <Ghost size={72} floating />
@@ -131,19 +132,17 @@ export function FriendsHome({ social, busy, act, now, joining, onChat, onJoin, o
               })}
               {social.invites.map((invite) => (
                 <Card key={invite.party.id}>
-                  <span className="grid size-10 shrink-0 place-items-center rounded-[14px] bg-moss/15 text-moss-soft">
-                    <PartyPopper size={18} aria-hidden="true" />
-                  </span>
+                  <GroupFace picture={invite.party.picture} />
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-sm font-bold">
                       {nameOf(invite.from)} invited you to {invite.party.name}
                     </p>
                     <p className="truncate text-xs text-mute">
-                      Party · {invite.party.members.length} in it · {timeAgo(invite.at, now)}
+                      Group · {invite.party.members.length} in it · {timeAgo(invite.at, now)}
                     </p>
                   </div>
                   <Quiet onClick={() => void act(`decline-party-${invite.party.id}`, () => declineParty(invite.party.id), "Couldn't decline it")}>Decline</Quiet>
-                  <Bright busy={busy === `join-${invite.party.id}`} onClick={() => void act(`join-${invite.party.id}`, () => joinParty(invite.party.id), "Couldn't join it").then((ok) => ok && onOpenParty())}>
+                  <Bright busy={busy === `join-${invite.party.id}`} onClick={() => void act(`join-${invite.party.id}`, () => joinParty(invite.party.id), "Couldn't join it").then((ok) => ok && onOpenGroup(invite.party.id))}>
                     Join
                   </Bright>
                 </Card>
@@ -217,58 +216,53 @@ export function FriendsHome({ social, busy, act, now, joining, onChat, onJoin, o
           )}
         </section>
 
-        <PartyStarter social={social} busy={busy} act={act} onOpenParty={onOpenParty} faceOf={faceOf} />
+        <Groups social={social} onOpen={onOpenGroup} onNew={onNewGroup} faceOf={faceOf} />
       </div>
     </div>
   );
 }
 
-function PartyStarter({ social, busy, act, onOpenParty, faceOf }: { social: SocialView; busy: string | null; act: Act; onOpenParty: () => void; faceOf: (code: string) => string | null }) {
-  const [name, setName] = useState("");
-  if (social.party) {
-    return (
-      <section className="ui-well flex items-center gap-4 rounded-[22px] bg-ink-850 p-5">
-        <div className="flex -space-x-2">
-          {social.party.membersShown.slice(0, 4).map((member) => (
-            <FriendAvatar key={member.code} face={member.face ?? faceOf(member.code)} name={member.name} size="sm" />
-          ))}
-        </div>
-        <div className="min-w-0 flex-1">
-          <p className="truncate font-display text-base font-bold">{social.party.name}</p>
-          <p className="text-xs text-mute">{social.party.members.length} in your party</p>
-        </div>
-        <Button variant="secondary" onClick={onOpenParty}>
-          Open party
-        </Button>
-      </section>
-    );
-  }
+function Groups({ social, onOpen, onNew, faceOf }: { social: SocialView; onOpen: (id: string) => void; onNew: () => void; faceOf: (code: string) => string | null }) {
+  const none = social.groups.length === 0;
   return (
-    <section aria-labelledby="party-title" className="ui-well rounded-[22px] bg-ink-850 p-5">
-      <h2 id="party-title" className="flex items-center gap-2 font-display text-base font-bold">
-        <PartyPopper size={17} className="text-ember-soft" aria-hidden="true" />
-        Start a party
-      </h2>
-      <p className="mt-1 text-[13px] text-mute">A group chat for tonight's session: invite friends, then everyone sees what the others are playing.</p>
-      <form
-        onSubmit={(event) => {
-          event.preventDefault();
-          void act("party", () => createParty(name.trim() || "Party"), "Couldn't start a party").then((ok) => {
-            if (!ok) return;
-            setName("");
-            onOpenParty();
-          });
-        }}
-        className="mt-3 flex gap-2"
-      >
-        <label className="flex h-10 min-w-0 flex-1 items-center ui-field rounded-xl border border-cream/12 bg-ink-900/60 px-3 focus-within:border-cream/35">
-          <span className="sr-only">Party name</span>
-          <input value={name} maxLength={32} onChange={(event) => setName(event.target.value)} placeholder="Build night" className="min-w-0 flex-1 bg-transparent text-sm text-cream outline-none placeholder:text-mute-2" />
-        </label>
-        <Button type="submit" icon={Plus} disabled={busy === "party"}>
-          Start
-        </Button>
-      </form>
+    <section aria-labelledby="groups-title">
+      <div className="mb-3 flex items-center justify-between gap-3">
+        <h2 id="groups-title" className="font-display text-lg font-bold">
+          Your groups
+        </h2>
+        {!none && (
+          <Button variant="secondary" className="h-9 px-4 text-xs [--tail:18px]" icon={MessageCirclePlus} onClick={onNew}>
+            New group
+          </Button>
+        )}
+      </div>
+      {none ? (
+        <div className="ui-well flex flex-wrap items-center gap-4 rounded-[22px] bg-ink-850 p-5">
+          <GroupFace picture="pair" size="lg" />
+          <p className="min-w-[200px] flex-1 text-sm leading-relaxed text-mute">One chat for a few of you. Make as many as you like; they stay until you leave them.</p>
+          <Button icon={MessageCirclePlus} onClick={onNew}>
+            New group
+          </Button>
+        </div>
+      ) : (
+        <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+          {social.groups.map((group) => {
+            const on = group.membersShown.filter((member) => !member.me && member.status.state !== "offline").length;
+            return (
+              <li key={group.id}>
+                <button type="button" onClick={() => onOpen(group.id)} className="wisp-card lift flex w-full items-center gap-3 p-4 text-left [--tail:28px]">
+                  <GroupFace picture={group.picture} members={group.membersShown} faceOf={faceOf} size="lg" />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate font-display text-[15px] font-bold">{group.name}</span>
+                    <span className="block truncate text-xs text-mute">{group.members.length === 1 ? "Just you so far" : `${group.members.length} people${on > 0 ? `, ${on} on now` : ""}`}</span>
+                  </span>
+                  {group.chat.unread > 0 && <span className="ui-count grid h-5 min-w-5 shrink-0 place-items-center rounded-full bg-ember px-1.5 text-[11px] font-bold text-ink-900">{group.chat.unread > 99 ? "99+" : group.chat.unread}</span>}
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
     </section>
   );
 }
