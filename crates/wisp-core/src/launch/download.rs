@@ -2,8 +2,9 @@
 //! that has a known hash. Files land under a `.part` name and are renamed once complete, so an
 //! interrupted download never leaves a half-written file behind.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -112,11 +113,42 @@ pub async fn download_all(
     Ok(())
 }
 
+/// Downloads going on now, by where they land.
+static GOING: LazyLock<Mutex<HashMap<PathBuf, Weak<tokio::sync::Mutex<()>>>>> = LazyLock::new(Mutex::default);
+
+/// The turn to write a file. Two launches that start together can want the same one, and would
+/// write a single partial file between them.
+fn turn_for(path: &Path) -> Arc<tokio::sync::Mutex<()>> {
+    let mut going = GOING.lock().unwrap_or_else(PoisonError::into_inner);
+    going.retain(|_, turn| turn.strong_count() > 0);
+    if let Some(turn) = going.get(path).and_then(Weak::upgrade) {
+        return turn;
+    }
+    let turn = Arc::default();
+    going.insert(path.to_owned(), Arc::downgrade(&turn));
+    turn
+}
+
 async fn fetch_with_retries(
     client: &HttpClient,
     item: &Download,
     progress: &Progress,
 ) -> Result<(), DownloadError> {
+    let turn = turn_for(&item.path);
+    let _mine = match turn.try_lock() {
+        Ok(mine) => mine,
+        Err(_) => {
+            let mine = turn.lock().await;
+            // The other launch has just brought it, unless its download failed.
+            if let Ok(there) = tokio::fs::metadata(&item.path).await
+                && item.size.is_none_or(|size| size == there.len())
+            {
+                progress.done_bytes.fetch_add(there.len(), Ordering::Relaxed);
+                return Ok(());
+            }
+            mine
+        }
+    };
     let mut attempt = 1;
     loop {
         let mut counted = 0;
@@ -279,6 +311,41 @@ mod tests {
         let item = |name: &str| Download { url: format!("https://example.invalid/{name}"), path: PathBuf::from(format!("/mods/{name}")), sha1: None, size: None, executable: false };
         let names: Vec<PathBuf> = distinct(vec![item("a.jar"), item("b.jar"), item("a.jar")]).into_iter().map(|item| item.path).collect();
         assert_eq!(names, [PathBuf::from("/mods/a.jar"), PathBuf::from("/mods/b.jar")]);
+    }
+
+    #[test]
+    fn two_launches_share_one_download() {
+        use std::io::{Read, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/helper.jar", server.local_addr().unwrap());
+        let asked = Arc::new(AtomicU64::new(0));
+        let count = asked.clone();
+        std::thread::spawn(move || {
+            for stream in server.incoming() {
+                let mut stream = stream.unwrap();
+                count.fetch_add(1, Ordering::Relaxed);
+                std::thread::spawn(move || {
+                    let _ = stream.read(&mut [0; 1024]);
+                    stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\nhello").unwrap();
+                    std::thread::sleep(Duration::from_millis(150));
+                    stream.write_all(b"world").unwrap();
+                });
+            }
+        });
+        let dir = std::env::temp_dir().join(format!("wisp-download-shared-{}", std::process::id()));
+        let item = Download { url, path: dir.join("helper.jar"), sha1: Some("6adfb183a4a2c94a2f92dab5ade762a47889a5a1".into()), size: Some(10), executable: false };
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let client = crate::download_client().unwrap();
+            let (one, two) = (Arc::<Progress>::default(), Arc::<Progress>::default());
+            let (first, second) = tokio::join!(download_all(&client, vec![item.clone()], 4, &one), download_all(&client, vec![item.clone()], 4, &two));
+            first.unwrap();
+            second.unwrap();
+            assert_eq!((one.done_bytes.load(Ordering::Relaxed), two.done_bytes.load(Ordering::Relaxed)), (10, 10));
+        });
+        assert_eq!(std::fs::read(&item.path).unwrap(), b"helloworld");
+        assert_eq!(asked.load(Ordering::Relaxed), 1, "asked for once");
+        assert!(!part_path(&item.path).exists());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
