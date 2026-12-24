@@ -46,7 +46,7 @@ pub async fn ready(_client: &HttpClient, root: &Path, starter: &Path, report: &(
     if wisp_core::device::free_space(root).is_some_and(|free| free < ROOM) {
         return Err("There isn't enough room on this phone: a server needs about 1 GB free to begin with.".into());
     }
-    let listing = steady::fetch(&format!("{SITE}{LISTING}"), Patience::default(), &mut |_| {}).await.map_err(|error| format!("Couldn't look for Java: {error}."))?;
+    let listing = steady::fetch(&format!("{SITE}{LISTING}"), Patience::on_a_phone(), &mut |_| {}).await.map_err(|error| format!("Couldn't look for Java: {error}."))?;
     let packages = packages(&String::from_utf8_lossy(&listing))?;
     let total: u64 = packages.iter().map(|package| package.size).sum();
     // Put together beside the real place, then moved there in one go.
@@ -65,7 +65,7 @@ async fn fetch_all(packages: &[Package], total: u64, making: &Path, report: &(dy
     let mut before = 0;
     for (at, package) in packages.iter().enumerate() {
         let mut said = 0;
-        let bytes = steady::fetch(&format!("{SITE}{}", package.file), Patience::default(), &mut |going| {
+        let bytes = steady::fetch(&format!("{SITE}{}", package.file), Patience::on_a_phone(), &mut |going| {
             let (Going::Connecting { done, .. } | Going::Got { done, .. }) = going;
             if done == 0 || done < said || done - said > 512 * 1024 {
                 said = done;

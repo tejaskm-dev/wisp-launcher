@@ -28,7 +28,16 @@ android {
         targetSdk = 36
         versionCode = number ?: 1
         versionName = if (number == null) wisp else "$wisp+$number"
-        ndk { abiFilters += kinds }
+        if (kinds.size == 1) ndk { abiFilters += kinds }
+    }
+
+    // An app for each kind of phone, so an update doesn't bring the other kind's engine along, and
+    // one with everything for a first install.
+    if (kinds.size > 1) splits.abi {
+        isEnable = true
+        reset()
+        include(*kinds.toTypedArray())
+        isUniversalApk = true
     }
 
     // An update has to be signed with the key the app came with: the workflow's (scripts/tester-updates.mjs).

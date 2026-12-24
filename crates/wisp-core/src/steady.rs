@@ -2,10 +2,14 @@
 //! some connections one of them never answers: whoever lands on it waits over a minute. So Wisp
 //! tries a site's addresses side by side and uses the ones that answer. And one big file can be
 //! fetched over several connections in turn: one that stalls or crawls is dropped, and the next
-//! carries on from the same byte.
+//! carries on from the same byte. It can keep what arrived in a file, for when Wisp itself is
+//! closed halfway.
 
 use std::collections::HashMap;
+use std::fs::File;
+use std::io::{Seek, Write};
 use std::net::{IpAddr, SocketAddr};
+use std::path::Path;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
@@ -83,6 +87,8 @@ async fn answering_first(mut found: Vec<SocketAddr>, port: u16) -> Vec<SocketAdd
 /// How patient a download is with one connection.
 #[derive(Debug, Clone, Copy)]
 pub struct Patience {
+    /// This long to get through to the site.
+    pub connect: Duration,
     /// Nothing at all for this long: it has stalled.
     pub stall: Duration,
     /// Under this many bytes a second, over `watch`, it's crawling.
@@ -92,7 +98,26 @@ pub struct Patience {
 
 impl Default for Patience {
     fn default() -> Self {
-        Self { stall: Duration::from_secs(8), crawl: 300 * 1024, watch: Duration::from_secs(5) }
+        Self { connect: Duration::from_secs(8), stall: Duration::from_secs(8), crawl: 300 * 1024, watch: Duration::from_secs(5) }
+    }
+}
+
+impl Patience {
+    /// For phones: on weak Wi-Fi or far from a mast, a slow connection is the best there is, and
+    /// dropping it for another only loses time.
+    pub fn on_a_phone() -> Self {
+        Self { connect: Duration::from_secs(15), stall: Duration::from_secs(15), crawl: 60 * 1024, watch: Duration::from_secs(8) }
+    }
+}
+
+/// What went wrong with a connection, in words for people: the error's own come with the whole address.
+fn why(error: &reqwest::Error) -> String {
+    if error.is_body() || error.is_decode() {
+        return "the connection was lost halfway".into();
+    }
+    match error.url().and_then(|url| url.host_str()) {
+        Some(site) => format!("{site} couldn't be reached"),
+        None => "the connection didn't work".into(),
     }
 }
 
@@ -115,9 +140,48 @@ enum Ended {
     Dropped(String),
 }
 
+/// What has arrived of a file. The copy on disk only ever grows, so whatever is in it is the
+/// file's beginning, also when it was cut off in the middle of writing.
+struct Arrived {
+    bytes: Vec<u8>,
+    kept: Option<File>,
+}
+
+impl Arrived {
+    fn len(&self) -> usize {
+        self.bytes.len()
+    }
+
+    fn add(&mut self, chunk: &[u8]) {
+        self.bytes.extend_from_slice(chunk);
+        // No room for the copy: the download itself goes on without it.
+        if self.kept.as_mut().is_some_and(|kept| kept.write_all(chunk).is_err()) {
+            self.kept = None;
+        }
+    }
+
+    fn start_over(&mut self) {
+        self.bytes.clear();
+        if self.kept.as_mut().is_some_and(|kept| kept.set_len(0).and_then(|()| kept.rewind()).is_err()) {
+            self.kept = None;
+        }
+    }
+}
+
 /// Fetches one file whole, over as many connections as it takes.
 pub async fn fetch(url: &str, patience: Patience, going: &mut (dyn FnMut(Going) + Send)) -> Result<Vec<u8>, String> {
-    let mut file = Vec::new();
+    pull_all(url, patience, Arrived { bytes: Vec::new(), kept: None }, going).await
+}
+
+/// The same, keeping what arrives in `part` and going on from what's there. `part` has to be for
+/// this file alone, and is the caller's to take away once it's done, or when what came of it is wrong.
+pub async fn fetch_kept(url: &str, part: &Path, patience: Patience, going: &mut (dyn FnMut(Going) + Send)) -> Result<Vec<u8>, String> {
+    let bytes = std::fs::read(part).unwrap_or_default();
+    let kept = if bytes.is_empty() { File::create(part) } else { File::options().append(true).open(part) };
+    pull_all(url, patience, Arrived { bytes, kept: kept.ok() }, going).await
+}
+
+async fn pull_all(url: &str, patience: Patience, mut file: Arrived, going: &mut (dyn FnMut(Going) + Send)) -> Result<Vec<u8>, String> {
     let mut total = None;
     let mut swaps = 0;
     let mut empty_handed = 0;
@@ -125,7 +189,7 @@ pub async fn fetch(url: &str, patience: Patience, going: &mut (dyn FnMut(Going) 
         going(Going::Connecting { done: file.len() as u64, total });
         let before = file.len();
         let why = match pull(url, patience, &mut file, &mut total, &mut swaps, going).await {
-            Ok(()) => return Ok(file),
+            Ok(()) => return Ok(file.bytes),
             Err(Ended::ForGood(why)) => return Err(why),
             Err(Ended::Dropped(why)) => why,
         };
@@ -138,27 +202,27 @@ pub async fn fetch(url: &str, patience: Patience, going: &mut (dyn FnMut(Going) 
 }
 
 /// One connection's worth of it, from where the last one stopped.
-async fn pull(url: &str, patience: Patience, file: &mut Vec<u8>, total: &mut Option<u64>, swaps: &mut u32, going: &mut (dyn FnMut(Going) + Send)) -> Result<(), Ended> {
-    let dropped = |error: reqwest::Error| Ended::Dropped(error.to_string());
+async fn pull(url: &str, patience: Patience, file: &mut Arrived, total: &mut Option<u64>, swaps: &mut u32, going: &mut (dyn FnMut(Going) + Send)) -> Result<(), Ended> {
+    let dropped = |error: reqwest::Error| Ended::Dropped(why(&error));
     // A client of its own each time, so it's a new connection and not the one that crawled.
-    let client = answering(crate::http::named()).connect_timeout(Duration::from_secs(8)).read_timeout(patience.stall).build().map_err(dropped)?;
+    let client = answering(crate::http::named()).connect_timeout(patience.connect).read_timeout(patience.stall).build().map_err(dropped)?;
     let mut request = client.get(url);
-    if !file.is_empty() {
+    if file.len() > 0 {
         request = request.header(header::RANGE, format!("bytes={}-", file.len()));
     }
-    let answer = tokio::time::timeout(Duration::from_secs(20), request.send()).await;
+    let answer = tokio::time::timeout(patience.connect + Duration::from_secs(12), request.send()).await;
     let mut response = answer.map_err(|_| Ended::Dropped("the server didn't answer in time".into()))?.map_err(dropped)?;
     let status = response.status();
     if status.is_client_error() && status != StatusCode::TOO_MANY_REQUESTS && status != StatusCode::REQUEST_TIMEOUT && status != StatusCode::RANGE_NOT_SATISFIABLE {
         return Err(Ended::ForGood(format!("the server answered with HTTP {}", status.as_u16())));
     }
     if !status.is_success() {
-        file.clear();
+        file.start_over();
         return Err(Ended::Dropped(format!("the server answered with HTTP {}", status.as_u16())));
     }
     if status != StatusCode::PARTIAL_CONTENT {
         // The whole file again, from its start.
-        file.clear();
+        file.start_over();
     }
     *total = response.content_length().map(|left| file.len() as u64 + left);
     let from = response.remote_addr().map(|address| address.ip());
@@ -172,7 +236,7 @@ async fn pull(url: &str, patience: Patience, file: &mut Vec<u8>, total: &mut Opt
             }
         };
         let Some(chunk) = chunk else { break };
-        file.extend_from_slice(&chunk);
+        file.add(&chunk);
         let done = file.len() as u64;
         going(Going::Got { done, total: *total });
         let (since, had) = watched;
@@ -267,7 +331,7 @@ mod tests {
     }
 
     fn quick() -> Patience {
-        Patience { stall: Duration::from_millis(400), crawl: 100 * 1024, watch: Duration::from_millis(400) }
+        Patience { connect: Duration::from_secs(2), stall: Duration::from_millis(400), crawl: 100 * 1024, watch: Duration::from_millis(400) }
     }
 
     #[tokio::test]
@@ -283,6 +347,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn goes_on_from_what_an_earlier_wisp_kept() {
+        let part = std::env::temp_dir().join(format!("wisp-steady-{}.part", std::process::id()));
+        let _ = std::fs::remove_file(&part);
+        // Wisp is closed while it waits on a connection that brought 150,000 bytes.
+        let (url, starts) = server(vec![Does::Stalls(150_000), Does::Sends]).await;
+        let slow = Patience { stall: Duration::from_secs(30), ..quick() };
+        assert!(tokio::time::timeout(Duration::from_millis(300), fetch_kept(&url, &part, slow, &mut |_| {})).await.is_err());
+        assert!(std::fs::read(&part).unwrap() == file()[..150_000]);
+        let mut first = None;
+        assert!(fetch_kept(&url, &part, quick(), &mut |going| first = first.or(Some(going))).await.unwrap() == file());
+        assert_eq!((starts.lock().unwrap().clone(), first), (vec![0, 150_000], Some(Going::Connecting { done: 150_000, total: None })));
+        assert!(std::fs::read(&part).unwrap() == file());
+        // One that only sends whole files: the copy starts over with it.
+        std::fs::write(&part, &file()[..1000]).unwrap();
+        let (url, _) = server(vec![Does::IgnoresRange]).await;
+        assert!(fetch_kept(&url, &part, quick(), &mut |_| {}).await.unwrap() == file());
+        assert!(std::fs::read(&part).unwrap() == file());
+        std::fs::remove_file(part).unwrap();
+    }
+
+    #[tokio::test]
     async fn starts_over_when_a_server_only_sends_whole_files() {
         let (url, _) = server(vec![Does::HangsUp(150_000), Does::IgnoresRange]).await;
         assert!(fetch(&url, quick(), &mut |_| {}).await.unwrap() == file());
@@ -293,6 +378,9 @@ mod tests {
         let (url, starts) = server(vec![Does::Refuses]).await;
         assert!(fetch(&url, quick(), &mut |_| {}).await.unwrap_err().contains("404"));
         assert_eq!(starts.lock().unwrap().len(), 1);
+        // Nobody there at all: said without the address of the file.
+        let nobody = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap();
+        assert_eq!(fetch(&format!("http://{nobody}/update"), quick(), &mut |_| {}).await.unwrap_err(), "127.0.0.1 couldn't be reached");
         let (url, starts) = server(vec![Does::Stalls(0)]).await;
         assert!(fetch(&url, Patience { stall: Duration::from_millis(50), ..quick() }, &mut |_| {}).await.is_err());
         assert_eq!(starts.lock().unwrap().len(), TRIES as usize);

@@ -17,8 +17,10 @@
 //       Prints the key (PEM) the Android app is signed with, derived from the same secret. Android
 //       only updates an app with one signed by the same key. Its certificate, which is public, is
 //       phone/android/testers.crt.
-//   node scripts/tester-updates.mjs pack-android <apk> <out folder> <version> <run number>
-//       Locks the Android app the same way, for the feed's "phone" entry.
+//   node scripts/tester-updates.mjs pack-android <apk> <out folder> <version> <run number> [<kind>=<apk> ...]
+//       Locks the Android app the same way, for the feed's "phone" entry. <apk> has everything. The
+//       ones after it are the app for one kind of phone (arm64-v8a, armeabi-v7a), which phones
+//       with a Wisp that knows of them get instead: they're much smaller.
 //   node scripts/tester-updates.mjs feed <folder> <version> <base url> <notes file>
 //       Prints tester.json from the pieces pack wrote, with a check value (from WISP_TESTER_CODE)
 //       that lets Wisp turn away a wrong code before downloading anything.
@@ -168,15 +170,23 @@ function pack(bundles, out, system, run) {
   console.log(`Locked ${entries.map((entry) => entry.file).join(", ")}`);
 }
 
-function packAndroid(apk, out, version, run) {
+function packAndroid(apk, out, version, run, ...own) {
   const secretKey = keyFor(codeFromEnv());
   if (!/^\d+$/.test(run)) fail(`The run number should be a number, not ${run}`);
   mkdirSync(out, { recursive: true });
-  const file = `tester-${run}-android.bin`;
-  const locked = lock(secretKey, readFileSync(apk));
-  writeFileSync(join(out, file), locked);
-  writeFileSync(join(out, "android.json"), `${JSON.stringify({ phone: { number: Number(run), version, file, size: locked.length } }, null, 2)}\n`);
-  console.log(`Locked ${file}`);
+  const pack = (from, file) => {
+    const locked = lock(secretKey, readFileSync(from));
+    writeFileSync(join(out, file), locked);
+    console.log(`Locked ${file}, ${(locked.length / 1e6).toFixed(1)} MB`);
+    return { file, size: locked.length };
+  };
+  const all = pack(apk, `tester-${run}-android.bin`);
+  const kinds = {};
+  for (const one of own) {
+    const [, kind, from] = /^([\w-]+)=(.+)$/.exec(one) ?? fail(`This should be <kind>=<apk>: ${one}`);
+    kinds[kind] = pack(from, `tester-${run}-android-${kind}.bin`);
+  }
+  writeFileSync(join(out, "android.json"), `${JSON.stringify({ phone: { number: Number(run), version, ...all, kinds } }, null, 2)}\n`);
 }
 
 function feed(folder, version, base, notesFile) {
@@ -187,7 +197,10 @@ function feed(folder, version, base, notesFile) {
   for (const name of readdirSync(folder).filter((file) => file.endsWith(".json"))) {
     for (const [platform, entry] of Object.entries(JSON.parse(readFileSync(join(folder, name), "utf8")))) {
       // The phone app isn't one of the updater's systems: it reads its own entry.
-      if (platform === "phone") phone = { number: entry.number, version: entry.version, url: at(entry.file), size: entry.size };
+      if (platform === "phone") {
+        const kinds = Object.fromEntries(Object.entries(entry.kinds ?? {}).map(([kind, own]) => [kind, { url: at(own.file), size: own.size }]));
+        phone = { number: entry.number, version: entry.version, url: at(entry.file), size: entry.size, kinds };
+      }
       else platforms[platform] = { signature: entry.signature, url: at(entry.file) };
     }
   }
@@ -201,7 +214,7 @@ if (command === "code") console.log(formatCode(codeFromSecret()));
 else if (command === "skin-seed") console.log(skinSeed());
 else if (command === "code-test") codeTest();
 else if (command === "android-key") process.stdout.write(androidKey());
-else if (command === "pack-android" && rest.length === 4) packAndroid(...rest);
+else if (command === "pack-android" && rest.length >= 4) packAndroid(...rest);
 else if (command === "pack" && rest.length === 4) pack(...rest);
 else if (command === "feed" && rest.length === 4) feed(...rest);
-else fail("Use: code | skin-seed | android-key | pack <bundles> <out> <system> <run> | pack-android <apk> <out> <version> <run> | feed <folder> <version> <base url> <notes file>");
+else fail("Use: code | skin-seed | android-key | pack <bundles> <out> <system> <run> | pack-android <apk> <out> <version> <run> [<kind>=<apk> ...] | feed <folder> <version> <base url> <notes file>");

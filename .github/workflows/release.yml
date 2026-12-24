@@ -315,11 +315,15 @@ jobs:
           build() { ./gradlew --console=plain :app:assembleRelease -Pkinds="$KINDS" -Pnumber="${{ github.run_number }}"; }
           # Once more when it fails: a dropped download shouldn't cost every tester their update.
           build || { sleep 20; build; }
-          cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/Wisp.apk"
-          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$RUNNER_TEMP/Wisp.apk"
+          # One with everything, and one for each kind of phone: updates bring only what a phone needs.
+          cp app/build/outputs/apk/release/app-universal-release.apk "$RUNNER_TEMP/Wisp.apk"
+          for KIND in $KINDS; do cp "app/build/outputs/apk/release/app-$KIND-release.apk" "$RUNNER_TEMP/Wisp-$KIND.apk"; done
+          for APP in "$RUNNER_TEMP"/Wisp*.apk; do "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$APP"; done
 
       - name: Lock the tester update
-        run: node scripts/tester-updates.mjs pack-android "$RUNNER_TEMP/Wisp.apk" tester-update "$(node -p "require('./package.json').version")+${{ github.run_number }}" "${{ github.run_number }}"
+        run: |
+          OWN=(); for KIND in $KINDS; do OWN+=("$KIND=$RUNNER_TEMP/Wisp-$KIND.apk"); done
+          node scripts/tester-updates.mjs pack-android "$RUNNER_TEMP/Wisp.apk" tester-update "$(node -p "require('./package.json').version")+${{ github.run_number }}" "${{ github.run_number }}" "${OWN[@]}"
 
       # For a day, like the other testers' installers, for a first install.
       - name: Keep the app

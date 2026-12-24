@@ -13,12 +13,17 @@ import android.content.Intent
 import android.content.pm.PackageInstaller
 import android.net.ConnectivityManager
 import android.os.Build
+import android.os.PersistableBundle
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -27,6 +32,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.core.content.IntentCompat
 import androidx.core.content.edit
@@ -39,9 +51,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * Wisp updating itself. A newer one comes down by itself on Wi-Fi, and goes in a little after you
- * leave the app, so the next time you open it, it's new. Where Android wants to be asked first,
- * Home has a card for it.
+ * Wisp updating itself. A newer one comes down by itself on Wi-Fi, also after you leave the app,
+ * and goes in once you've been gone for a moment, so the next time you open it, it's new. Home has
+ * a card for it, to follow it and to have it at once.
  */
 @SuppressLint("StaticFieldLeak")
 object Updates {
@@ -77,6 +89,16 @@ object Updates {
     private var file: File? = null
     private var looked = 0L
     private var asked = false
+    private var getting: Job? = null
+
+    /** It stopped on its way here, and goes on by itself. */
+    var cut by mutableStateOf(false)
+        private set
+
+    /** Its owner wants it now, also over mobile data. */
+    var wanted by mutableStateOf(false)
+        private set
+    private var again: Job? = null
 
     /** Android's own number for the attempt that counts. */
     private var session = 0
@@ -113,16 +135,41 @@ object Updates {
             isNew = false
             Wisp.say("Wisp is new: ${named(context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty())}")
         }
-        Wisp.scope.launch { look() }
+        if (cut) keepOn() else Wisp.scope.launch { look() }
     }
 
+    /** Tries again while Wisp is open, soon at first. It looks again too: there may be a newer one by now. */
+    private fun keepOn() {
+        if (again?.isActive == true) return
+        again = Wisp.scope.launch {
+            var wait = 5_000L
+            while (cut && Wisp.shown) {
+                if (wanted || !metered) look(asked = true, anyway = wanted)
+                delay(wait)
+                wait = minOf(wait * 2, 60_000)
+            }
+        }
+    }
+
+    private val metered get() = context.getSystemService(ConnectivityManager::class.java).isActiveNetworkMetered
+
+    /** Android stops an app nobody looks at, so a job sees the download through and puts it in. */
     fun left() {
         // Not under a server that's running here: it goes in once that's off.
-        if (stage == Stage.Ready && !needsTap && Here.awake == null) context.getSystemService(JobScheduler::class.java).schedule(JobInfo.Builder(UpdateJob.SOON, ComponentName(context, UpdateJob::class.java)).setMinimumLatency(45_000).setOverrideDeadline(5 * 60_000).build())
+        val goesIn = stage == Stage.Ready && !needsTap && Here.awake == null
+        val comes = stage == Stage.Getting || cut
+        if (!goesIn && !comes) return
+        val job = JobInfo.Builder(UpdateJob.LEFT, ComponentName(context, UpdateJob::class.java))
+        if (Build.VERSION.SDK_INT >= 31) job.setExpedited(true) else if (goesIn) job.setOverrideDeadline(0)
+        if (comes) job.setRequiredNetworkType(if (wanted) JobInfo.NETWORK_TYPE_ANY else JobInfo.NETWORK_TYPE_UNMETERED).setExtras(PersistableBundle().apply { putBoolean(UpdateJob.WANTED, wanted) })
+        context.getSystemService(JobScheduler::class.java).schedule(job.build())
     }
 
-    /** Looks for a newer Wisp, and brings it down unless that would cost mobile data. */
-    suspend fun look(asked: Boolean = false) {
+    /** There's one to get, and it isn't here. */
+    val unfinished get() = stage == Stage.Getting || cut || (stage != Stage.Ready && problem != null)
+
+    /** Looks for a newer Wisp, and brings it down unless that would cost mobile data. `anyway`: also then. */
+    suspend fun look(asked: Boolean = false, anyway: Boolean = false) {
         val now = System.currentTimeMillis()
         if (looking || stage == Stage.Getting || stage == Stage.GoingIn || (!asked && now - looked < 30 * 60_000)) return
         looking = true
@@ -135,6 +182,7 @@ object Updates {
             version = newer["version"].text
             size = newer["size"].long
             stage = if (newer.exists) Stage.Found else Stage.None
+            if (!newer.exists) cut = false
             answer["here"].on
         } catch (said: Said) {
             problem = said.message
@@ -142,22 +190,33 @@ object Updates {
         } finally {
             looking = false
         }
-        if (stage == Stage.Found && (here || !context.getSystemService(ConnectivityManager::class.java).isActiveNetworkMetered)) get()
+        if (stage == Stage.Found && problem == null && (here || anyway || !metered)) get(anyway)
+        got()
     }
 
-    suspend fun get() {
+    /** Brings it down. That's its own work, so it goes on when whoever asked for it is stopped. */
+    fun get(wanted: Boolean) {
         if (stage != Stage.Found) return
+        this.wanted = wanted
         stage = Stage.Getting
-        done = 0
+        if (!cut) done = 0
         problem = null
-        stage = try {
-            file = File(Engine.call("update_fetch")["file"].text)
-            Stage.Ready
-        } catch (said: Said) {
-            problem = said.message
-            Stage.Found
+        getting = Wisp.scope.launch {
+            stage = try {
+                file = File(Engine.call("update_fetch")["file"].text)
+                cut = false
+                Stage.Ready
+            } catch (said: Said) {
+                problem = said.message
+                cut = true
+                Stage.Found
+            }
+            if (cut && Wisp.shown) keepOn()
         }
     }
+
+    /** Waits for the one that's coming down, if there is one. */
+    suspend fun got() = getting?.join() ?: Unit
 
     /** Hands it to Android. Wisp closes when it goes in. */
     suspend fun goIn(asked: Boolean) {
@@ -235,7 +294,7 @@ class Updated : BroadcastReceiver() {
     }
 }
 
-/** Looks twice a day, and puts a downloaded update in once nobody's using Wisp. */
+/** Looks twice a day, sees a download through, and puts it in once nobody's using Wisp. */
 @SuppressLint("SpecifyJobSchedulerIdRange")
 class UpdateJob : JobService() {
     private var job: Job? = null
@@ -243,7 +302,12 @@ class UpdateJob : JobService() {
     override fun onStartJob(params: JobParameters): Boolean {
         job = Wisp.scope.launch {
             withTimeoutOrNull(8 * 60_000) {
-                Updates.look()
+                if (params.jobId == LEFT) {
+                    Updates.got()
+                    if (Updates.stage != Updates.Stage.Ready) Updates.look(asked = true, anyway = params.extras.getBoolean(WANTED))
+                    // Whoever only had a look at something else finds Wisp as they left it.
+                    delay(12_000)
+                } else Updates.look()
                 val idle = !Wisp.shown && Here.awake == null && Wisp.everyServer.none { Doing(it.second).busy && Wisp.here(it.first) }
                 if (idle && !Updates.needsTap && Updates.stage == Updates.Stage.Ready) {
                     Updates.goIn(false)
@@ -251,45 +315,60 @@ class UpdateJob : JobService() {
                     delay(60_000)
                 }
             }
-            jobFinished(params, false)
+            // Android comes back to it, later each time.
+            jobFinished(params, params.jobId == LEFT && !Wisp.shown && Updates.unfinished)
         }
         return true
     }
 
     override fun onStopJob(params: JobParameters): Boolean {
         job?.cancel()
-        return false
+        // Android stopped it, most often because the Wi-Fi is gone: on from there once it's back.
+        return params.jobId == LEFT
     }
 
     companion object {
-        const val SOON = 2
+        const val LEFT = 2
         const val DAILY = 3
+        const val WANTED = "wanted"
     }
 }
 
 private fun megabytes(bytes: Long) = "${maxOf(1, (bytes + 500_000) / 1_000_000)} MB"
 
-/** On Home, only when there's something to press: the rest happens by itself. */
+/** On Home, from when there's a newer Wisp until it's in. */
 @Composable
 fun UpdateCard() {
     val stage = Updates.stage
-    val waits = (stage == Updates.Stage.Ready || stage == Updates.Stage.GoingIn) && Updates.needsTap
-    if (stage != Updates.Stage.Found && !waits) return
-    if (stage == Updates.Stage.Found && Updates.problem != null) return
+    if (stage == Updates.Stage.None || (stage == Updates.Stage.Found && Updates.problem != null && !Updates.cut)) return
+    val waits = stage == Updates.Stage.Found && Updates.cut
+    val here = stage == Updates.Stage.Ready || stage == Updates.Stage.GoingIn
     Column(Modifier.fillMaxWidth().padding(top = 16.dp).cloth().padding(18.dp, 17.dp, 18.dp, 16.dp), Arrangement.spacedBy(12.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(13.dp), verticalAlignment = Alignment.CenterVertically) {
-            Pic("g-wave", Modifier.height(58.dp))
+            Pic(if (stage == Updates.Stage.Getting) "g-crate" else "g-wave", Modifier.height(58.dp))
             Column(Modifier.weight(1f)) {
-                Text("There's a newer Wisp", style = fig(16.5, Semi))
+                Text(when (stage) {
+                    Updates.Stage.Getting -> "Getting the newest Wisp"
+                    Updates.Stage.GoingIn -> "Putting it in"
+                    Updates.Stage.Ready -> "The newest Wisp is here"
+                    else -> if (waits) "Waiting for a better connection" else "There's a newer Wisp"
+                }, style = fig(16.5, Semi))
                 Text(when {
-                    !waits -> "It's ${megabytes(Updates.size)}. It comes by itself on Wi-Fi."
+                    stage == Updates.Stage.Getting -> "${Updates.done / 1_000_000} of ${megabytes(Updates.size)}. It goes on if you leave."
+                    waits -> "${Updates.done / 1_000_000} of ${megabytes(Updates.size)} of the newest Wisp ${if (Updates.done < 2_000_000) "is" else "are"} here. The rest comes by itself${if (Updates.wanted) "" else " on Wi-Fi"}."
+                    !here -> "It's ${megabytes(Updates.size)}. It comes by itself on Wi-Fi."
                     !Updates.allowed -> "Android asks if Wisp may install it. Allow that once, and the next ones go in by themselves."
                     Here.awake != null -> "Your server on this phone stops for it, and Wisp closes. Open it again after."
-                    else -> "Android asks you to confirm. Wisp closes when it's in, so open it again after."
+                    Updates.needsTap -> "Android asks you to confirm. Wisp closes when it's in, so open it again after."
+                    else -> "It goes in by itself when you leave. Or now: Wisp closes, so open it again after."
                 }, style = fig(14.5, color = Ink.soft))
             }
         }
-        Press(if (waits) "Update" else "Get it now", modifier = Modifier.fillMaxWidth(), enabled = stage != Updates.Stage.GoingIn) { Wisp.scope.launch { if (waits) Updates.goIn(true) else Updates.get() } }
+        if (stage == Updates.Stage.Getting || waits) {
+            val far = animateFloatAsState(if (Updates.size > 0) (Updates.done.toFloat() / Updates.size).coerceIn(0f, 1f) else 0f, label = "update")
+            Box(Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(2.dp)).background(Color.Black.copy(alpha = 0.4f)).drawBehind { drawRect(Ink.amber, size = Size(size.width * far.value, size.height)) }.semantics { progressBarRangeInfo = ProgressBarRangeInfo(far.value, 0f..1f) })
+        }
+        if (stage != Updates.Stage.Getting) Press(if (here) "Update now" else if (waits) "Try now" else "Get it now", if (waits) Kind.Wood else Kind.Paper, Modifier.fillMaxWidth(), enabled = stage != Updates.Stage.GoingIn && !Updates.looking) { if (here) Wisp.scope.launch { Updates.goIn(true) } else Updates.get(true) }
     }
 }
 
@@ -306,10 +385,10 @@ fun VersionLine(version: String) {
         stage == Updates.Stage.GoingIn -> "Going in. Wisp closes for a moment"
         else -> "${Updates.named(version)}, the newest"
     }
-    Line("Version", sub, bad = Updates.problem != null, lines = 4) {
+    Line("Version", sub, bad = Updates.problem != null && !Updates.cut, lines = 4) {
         if (Updates.on || Updates.problem != null) when (stage) {
             Updates.Stage.None -> Press("Check", Kind.Wood, small = true, enabled = !Updates.looking) { Wisp.scope.launch { Updates.look(asked = true) } }
-            Updates.Stage.Found -> Press("Get it", Kind.Wood, small = true, enabled = !Updates.looking) { Wisp.scope.launch { Updates.get() } }
+            Updates.Stage.Found -> Press("Get it", Kind.Wood, small = true, enabled = !Updates.looking) { Updates.get(true) }
             Updates.Stage.Ready -> Press("Update", small = true) { Wisp.scope.launch { Updates.goIn(true) } }
             else -> {}
         }
