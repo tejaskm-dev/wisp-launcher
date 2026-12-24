@@ -21,6 +21,8 @@ const LOOK_EVERY = 60_000;
 export function ModerateSection() {
   const [servers, setServers] = useState<ModeratedServer[]>([]);
   const [open, setOpen] = useState<ModeratedServer | null>(null);
+  // As it is now, not as it was when it was opened.
+  const managing = open && (servers.find((server) => server.host === open.host && server.serverId === open.serverId) ?? open);
   useEffect(() => {
     let active = true;
     const load = () => void getModeratedServers().then((found) => active && setServers(found), () => undefined);
@@ -42,7 +44,7 @@ export function ModerateSection() {
           </li>
         ))}
       </ul>
-      {open && <ModerateDialog server={open} onClose={() => setOpen(null)} />}
+      {managing && <ModerateDialog server={managing} onClose={() => setOpen(null)} />}
     </section>
   );
 }
@@ -50,7 +52,7 @@ export function ModerateSection() {
 /** One of them: how it is now, a way in, and what our role lets us do from here. */
 function ModeratedCard({ server, onManage }: { server: ModeratedServer; onManage: () => void }) {
   const { navigate } = useApp();
-  const { host, serverId } = server;
+  const { host, serverId, hostOn } = server;
   // Null while the host's Wisp hasn't answered; "away" when it didn't.
   const [view, setView] = useState<ModView | "away" | null>(null);
   useEffect(() => {
@@ -62,9 +64,9 @@ function ModeratedCard({ server, onManage }: { server: ModeratedServer; onManage
       active = false;
       window.clearInterval(timer);
     };
-  }, [host, serverId]);
+  }, [host, serverId, hostOn]);
   const running = view !== null && view !== "away" && view.state === "running";
-  const state = view === null ? "Checking" : view === "away" ? `${server.hostName}'s Wisp isn't answering` : `${STATE_WORDS[view.state]}${running ? ` · ${view.players.length} of ${view.maxPlayers} on` : ""}`;
+  const state = view === null || view === "away" ? (!hostOn ? `${server.hostName} isn't on Wisp right now` : view ? `${server.hostName}'s Wisp isn't answering` : "Checking") : `${STATE_WORDS[view.state]}${running ? ` · ${view.players.length} of ${view.maxPlayers} on` : ""}`;
   return (
     <article className="wisp-card ui-card flex min-w-0 flex-1 flex-wrap items-center gap-4 rounded-[22px] border border-cream/10 bg-ink-900/40 p-4">
       <span className="grid size-11 shrink-0 place-items-center rounded-2xl bg-cream/8 text-cream-300">
@@ -142,7 +144,7 @@ function ModerateDialog({ server, onClose }: { server: ModeratedServer; onClose:
     void ask({ kind: "look" }, null);
     const timer = window.setInterval(() => void ask({ kind: "look" }, null), 15_000);
     return () => window.clearInterval(timer);
-  }, [ask]);
+  }, [ask, server.hostOn]);
   useEffect(() => consoleEnd.current?.scrollIntoView({ block: "end" }), [view?.console.length]);
 
   const powers = view?.powers ?? server.powers;
@@ -180,7 +182,7 @@ function ModerateDialog({ server, onClose }: { server: ModeratedServer; onClose:
         <div className="flex flex-wrap items-center gap-3">
           <span className={cn("flex items-center gap-2 text-sm font-bold", running ? "text-moss" : "text-mute")}>
             <span aria-hidden="true" className={cn("size-2 rounded-full", running ? "bg-moss" : "bg-mute-2")} />
-            {view ? `${STATE_WORDS[view.state]}${running ? ` · ${view.players.length} of ${view.maxPlayers} on` : ""}` : failure ? "Can't reach it" : "Asking…"}
+            {view ? `${STATE_WORDS[view.state]}${running ? ` · ${view.players.length} of ${view.maxPlayers} on` : ""}` : !server.hostOn ? "Not on right now" : failure ? "Can't reach it" : "Asking…"}
           </span>
           <span className="flex-1" />
           {powers.includes("wisp-power") && view && (
@@ -211,7 +213,14 @@ function ModerateDialog({ server, onClose }: { server: ModeratedServer; onClose:
             {busy === "look" ? <LoaderCircle size={14} className="animate-spin" aria-hidden="true" /> : <RefreshCw size={14} aria-hidden="true" />}
           </button>
         </div>
-        {failure && !view && <p className="rounded-xl bg-coral/10 px-3.5 py-2.5 text-sm text-coral">{failure}</p>}
+        {!view &&
+          (server.hostOn ? (
+            failure && <p className="rounded-xl bg-coral/10 px-3.5 py-2.5 text-sm text-coral">{failure}</p>
+          ) : (
+            <p className="rounded-xl bg-cream/6 px-3.5 py-2.5 text-sm text-cream-300">
+              {server.hostName} isn't on right now. This server is on their computer, so it can be reached once Wisp is open there. It shows up here by itself when they're back.
+            </p>
+          ))}
 
         {view && (
           <section className="flex flex-col gap-2">

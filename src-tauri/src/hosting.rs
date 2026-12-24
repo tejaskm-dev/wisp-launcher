@@ -2886,6 +2886,7 @@ fn card(app: &AppHandle, server: &HostedServer) -> ServerCard {
         mods: core_hosting::mod_count(&dir) as u32,
         software: server.software.map(|software| software.as_str().to_string()),
         skin_key: skin_key_of(app, &server.id),
+        phones: phones::address(app, server),
     }
 }
 

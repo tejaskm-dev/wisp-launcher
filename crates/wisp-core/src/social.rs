@@ -33,6 +33,8 @@ const RETIRED_RELAYS: [&str; 1] = ["wss://relay.damus.io"];
 const SEND_WITHIN: Duration = Duration::from_secs(6);
 /// How long connecting waits for the relays before going on (they keep connecting after).
 const CONNECT_WITHIN: Duration = Duration::from_secs(5);
+/// How long the first relay that's there waits for the others.
+const OTHERS_WITHIN: Duration = Duration::from_millis(800);
 /// The kind of the (never published) inner event: Wisp's own.
 pub const RUMOR_KIND: u16 = 4510;
 /// A friend who hasn't said they're around for this long is shown offline.
@@ -142,6 +144,9 @@ pub struct ServerCard {
     /// server list trusts everyone's skins from the start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skin_key: Option<String>,
+    /// Where phones and tablets come in ("host:port"), while they can.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phones: Option<String>,
 }
 
 impl ServerCard {
@@ -156,6 +161,10 @@ impl ServerCard {
         self.software = self.software.map(|software| software.chars().filter(char::is_ascii_lowercase).take(16).collect::<String>()).filter(|software| !software.is_empty());
         self.loader_version = self.loader_version.map(|version| version.chars().filter(|c| !c.is_control()).take(48).collect());
         self.skin_key = self.skin_key.filter(|key| key.len() < 4096 && key.chars().all(|c| c.is_ascii_alphanumeric() || "+/=".contains(c)));
+        // It ends up in a link that opens the game: a name or an address, and a port.
+        self.phones = self.phones.filter(|address| {
+            address.len() < 120 && address.rsplit_once(':').is_some_and(|(host, port)| !host.is_empty() && host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-')) && port.parse::<u16>().is_ok_and(|port| port > 0))
+        });
         self
     }
 }
@@ -203,6 +212,10 @@ pub enum Message {
         /// Their own words: "Building the castle".
         #[serde(default, skip_serializing_if = "Option::is_none")]
         note: Option<String>,
+        /// When it was sent, to the millisecond: a wrap only tells the second, and two in one
+        /// second (gone and back again) can arrive in any order.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sent: Option<i64>,
     },
     PartyInvite { party: Party },
     PartyJoin { party_id: String },
@@ -326,6 +339,10 @@ pub enum Message {
         /// Why they can't speak right now.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         quiet: Option<String>,
+        /// What to say once in the server's chat to show which player they are, for those who
+        /// play on a phone (see `server_chat::rules::Proofs`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        proof: Option<String>,
     },
     /// Asks the host's Wisp to say something in a server's chat.
     ServerChatSay {
@@ -603,7 +620,7 @@ pub enum Applied {
     /// A friend wants the chat of a server we host (the app checks whether they may read it).
     ServerChatWatched { from: String, server_id: String, after: Option<String>, open: bool },
     /// Chat from a server `from` hosts, already cleaned, or why we can't read it.
-    ServerChatArrived { from: String, server_id: String, lines: Vec<crate::server_chat::ChatLine>, player: Option<String>, refused: Option<String>, quiet: Option<String> },
+    ServerChatArrived { from: String, server_id: String, lines: Vec<crate::server_chat::ChatLine>, player: Option<String>, refused: Option<String>, quiet: Option<String>, proof: Option<String> },
     /// A friend wants to say something on a server we host (the app checks whether they may).
     ServerChatSaying { from: String, server_id: String, id: String, text: String },
     /// A host answered what we wanted to say on their server.
@@ -700,6 +717,25 @@ impl SocialData {
 
     pub fn is_blocked(&self, code: &str) -> bool {
         self.blocked.iter().any(|blocked| blocked.code == code)
+    }
+
+    /// Where we (`me`) stand with a player already: "me", "friend", "blocked", "asked" (we asked
+    /// them), "asking" (they asked us), or nothing.
+    pub fn already(&self, me: &str, code: &str) -> Option<&'static str> {
+        let among = |requests: &[FriendRequest]| requests.iter().any(|request| request.code == code);
+        if code == me {
+            Some("me")
+        } else if self.is_friend(code) {
+            Some("friend")
+        } else if self.is_blocked(code) {
+            Some("blocked")
+        } else if among(&self.outgoing) {
+            Some("asked")
+        } else if among(&self.incoming) {
+            Some("asking")
+        } else {
+            None
+        }
     }
 
     pub fn friend(&self, code: &str) -> Option<&Friend> {
@@ -861,7 +897,9 @@ impl SocialData {
                 if friend || self.outgoing.iter().any(|request| request.code == from) {
                     self.outgoing.retain(|request| request.code != from);
                     if !friend {
-                        self.friends.push(Friend::new(from, profile, now, Some(now)));
+                        // Not seen yet: they're on once they say so, which they do right after
+                        // this, and in the same second (all a wrap's time tells).
+                        self.friends.push(Friend::new(from, profile, now, None));
                     }
                     return Applied::BecameFriends { code: from.to_string(), name, reply: true };
                 }
@@ -882,7 +920,7 @@ impl SocialData {
                 }
                 self.outgoing.retain(|request| request.code != from);
                 self.incoming.retain(|request| request.code != from);
-                self.friends.push(Friend::new(from, profile, now, Some(now)));
+                self.friends.push(Friend::new(from, profile, now, None));
                 Applied::Accepted { code: from.to_string(), name }
             }
             Message::Remove => {
@@ -1060,7 +1098,7 @@ impl SocialData {
                 }
                 Applied::ServerChatWatched { from: from.to_string(), server_id, after: after.map(|id| clean_id(&id)).filter(|id| !id.is_empty()), open }
             }
-            Message::ServerChatLines { server_id, lines, player, refused, quiet } => {
+            Message::ServerChatLines { server_id, lines, player, refused, quiet, proof } => {
                 let server_id = clean_id(&server_id);
                 if !friend || server_id.is_empty() {
                     return Applied::Nothing;
@@ -1068,8 +1106,10 @@ impl SocialData {
                 // The newest ones, should there be more than anyone's Wisp sends.
                 let extra = lines.len().saturating_sub(SERVER_CHAT_LINES);
                 let lines = lines.into_iter().skip(extra).filter_map(clean_chat_line).collect();
-                let player = player.map(|name| name.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').take(16).collect::<String>()).filter(|name| !name.is_empty());
-                Applied::ServerChatArrived { from: from.to_string(), server_id, lines, player, refused: clean_reason(refused), quiet: clean_reason(quiet) }
+                // A phone player's name starts with a dot.
+                let player = player.map(|name| name.chars().enumerate().filter(|(at, c)| c.is_ascii_alphanumeric() || *c == '_' || (*at == 0 && *c == '.')).map(|(_, c)| c).take(16).collect::<String>()).filter(|name| !name.is_empty());
+                let proof = proof.filter(|proof| (1..=8).contains(&proof.len()) && proof.bytes().all(|byte| byte.is_ascii_digit()));
+                Applied::ServerChatArrived { from: from.to_string(), server_id, lines, player, refused: clean_reason(refused), quiet: clean_reason(quiet), proof }
             }
             Message::ServerChatSay { server_id, id, text } => {
                 let (server_id, id, text) = (clean_id(&server_id), clean_id(&id), crate::server_chat::say::clean(&text));
@@ -1227,6 +1267,9 @@ impl ChatMessage {
     }
 }
 
+/// How far apart two friends' clocks may be for what they say to still land in the right place.
+const CLOCKS_APART: i64 = 2 * 60 * 1000;
+
 /// Every conversation's messages ("party:<id>" or "friend:<code>"), and when each was last read.
 /// Kept apart from the rest of the friends data, which is saved far more often.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1237,11 +1280,16 @@ pub struct ChatLog {
 }
 
 impl ChatLog {
-    /// Adds a message in time order; false if it was already there.
-    pub fn add(&mut self, conversation: &str, message: ChatMessage) -> bool {
+    /// Adds a message in time order; false if it was already there. A friend's first words stay below
+    /// "You're friends now", even when their clock runs a little behind ours.
+    pub fn add(&mut self, conversation: &str, mut message: ChatMessage) -> bool {
         let messages = self.conversations.entry(conversation.to_string()).or_default();
         if messages.iter().any(|known| known.id == message.id) {
             return false;
+        }
+        if conversation.starts_with("friend:") && message.kind != ChatKind::Notice {
+            let told = messages.iter().rfind(|known| known.kind == ChatKind::Notice).map(|notice| notice.at);
+            message.at = told.filter(|told| (message.at..message.at + CLOCKS_APART).contains(told)).unwrap_or(message.at);
         }
         let at = messages.partition_point(|known| known.at <= message.at);
         messages.insert(at, message);
@@ -1433,7 +1481,7 @@ pub struct Received {
     pub message: Message,
 }
 
-/// When a chat message was sent: the sender's own milliseconds when they agree with the wrap's
+/// When a chat message (or a presence) was sent: the sender's own milliseconds when they agree with the wrap's
 /// second (anything else, the wrap's second), so messages a moment apart keep their order.
 pub fn chat_time(wrap_at: i64, sent: Option<i64>) -> i64 {
     sent.filter(|sent| (wrap_at..wrap_at + 1000).contains(sent)).unwrap_or(wrap_at)
@@ -1443,7 +1491,8 @@ pub fn chat_time(wrap_at: i64, sent: Option<i64>) -> i64 {
 pub fn unwrap(keys: &Keys, event: &Event) -> Option<Received> {
     let opened = unwrap_text(keys, event, RUMOR_KIND)?;
     let message: Message = serde_json::from_str(&opened.content).ok()?;
-    Some(Received { id: opened.id, from: opened.from, at: opened.at, message })
+    let at = if let Message::Presence { sent, .. } = &message { chat_time(opened.at, *sent) } else { opened.at };
+    Some(Received { id: opened.id, from: opened.from, at, message })
 }
 
 /// A wrap opened: its id, who sent it (verified), when they wrote it (Unix ms), and its text.
@@ -1483,10 +1532,17 @@ pub async fn publish_on(client: &nostr_sdk::prelude::Client, relays: &[String], 
     for relay in relays {
         let (client, event, relay) = (client.clone(), event.clone(), relay.clone());
         sends.push(tokio::spawn(async move {
-            let sent = tokio::time::timeout(SEND_WITHIN + Duration::from_secs(1), client.send_event(&event).to([relay.as_str()]).ok_timeout(SEND_WITHIN)).await;
-            match sent {
-                Ok(Ok(output)) if !output.success.is_empty() => Ok(()),
-                Ok(Ok(output)) => Err(format!("{relay}: {}", output.failed.values().next().cloned().unwrap_or_else(|| "refused".into()))),
+            // By the relay itself: a send through the client holds on to all of them, and one
+            // that's down would keep the client from closing until it's given up on.
+            let there = match client.relay(relay.as_str()).await {
+                Ok(Some(there)) => there,
+                _ => return Err(format!("{relay}: isn't one of ours")),
+            };
+            if !there.status().is_connected() {
+                there.wait_for_connection(SEND_WITHIN).await;
+            }
+            match tokio::time::timeout(SEND_WITHIN + Duration::from_secs(1), there.send_event(&event).ok_timeout(SEND_WITHIN)).await {
+                Ok(Ok(_)) => Ok(()),
                 Ok(Err(error)) => Err(format!("{relay}: {error}")),
                 Err(_) => Err(format!("{relay}: no answer")),
             }
@@ -1508,15 +1564,77 @@ pub async fn publish_on(client: &nostr_sdk::prelude::Client, relays: &[String], 
     Err(SocialError::NotDelivered(failures.first().cloned().unwrap_or_else(|| "no relays".into())))
 }
 
+/// Waits until most of a client's relays are there, or a moment after the first one is. Not for all
+/// of them: one that's down would hold everything up every time.
+pub(crate) async fn enough_relays(client: &nostr_sdk::prelude::Client) {
+    let started = std::time::Instant::now();
+    let mut first = None;
+    while started.elapsed() < CONNECT_WITHIN {
+        let relays = client.relays().await;
+        let here = relays.values().filter(|relay| relay.status().is_connected()).count();
+        if here * 2 > relays.len() || (here > 0 && first.get_or_insert_with(std::time::Instant::now).elapsed() > OTHERS_WITHIN) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+/// Looks something up: asks each relay that's there on its own, and once one has it, gives the
+/// others a moment more. An error only when none answered.
+pub(crate) async fn ask_relays(client: &nostr_sdk::prelude::Client, filter: &Filter, within: Duration) -> Result<Vec<Event>, String> {
+    let mut asks = tokio::task::JoinSet::new();
+    for relay in client.relays().await.into_values().filter(|relay| relay.status().is_connected()) {
+        let filter = filter.clone();
+        asks.spawn(async move { relay.fetch_events(filter).timeout(within).await.map_err(|error| error.to_string()) });
+    }
+    let mut until = tokio::time::Instant::now() + within;
+    let (mut found, mut problem) = (Vec::new(), Some("no relay is there".to_string()));
+    while let Ok(Some(answer)) = tokio::time::timeout_at(until, asks.join_next()).await {
+        match answer {
+            Ok(Ok(events)) => {
+                problem = None;
+                if !events.is_empty() {
+                    until = until.min(tokio::time::Instant::now() + OTHERS_WITHIN);
+                }
+                found.extend(events);
+            }
+            Ok(Err(why)) => problem = problem.map(|_| why),
+            Err(_) => {}
+        }
+    }
+    problem.map_or(Ok(found), Err)
+}
+
+/// Listens on one relay from when it's there, however late that is.
+async fn listen_on(relay: nostr_sdk::prelude::Relay, filter: Filter) {
+    use nostr_sdk::prelude::RelayStatus;
+    loop {
+        relay.wait_for_connection(Duration::from_secs(60)).await;
+        let status = relay.status();
+        // From then on the client asks it again by itself after every reconnect.
+        if matches!(status, RelayStatus::Shutdown | RelayStatus::Terminated | RelayStatus::Banned) || (status.is_connected() && relay.subscribe(filter.clone()).await.is_ok()) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
 /// The relay connection: listens for gift wraps addressed to us and sends ours.
 pub struct Net {
     client: nostr_sdk::prelude::Client,
     keys: Keys,
     relays: Vec<String>,
+    listening: Vec<tokio::task::JoinHandle<()>>,
+}
+
+impl Drop for Net {
+    fn drop(&mut self) {
+        self.listening.iter().for_each(tokio::task::JoinHandle::abort);
+    }
 }
 
 impl Net {
-    /// Connects to the relays (waiting a few seconds for them) and asks each for wraps addressed to
+    /// Connects to the relays (waiting a moment for most of them) and asks each for wraps addressed to
     /// us from the last few days (wraps carry a randomised time up to two days back, so the window
     /// is wide; repeats are dropped by `SocialData::apply`). Take `notifications` before the first
     /// message arrives.
@@ -1534,11 +1652,12 @@ impl Net {
         if added.is_empty() {
             return Err(SocialError::Other("none of the relays could be added".into()));
         }
-        client.connect().and_wait(CONNECT_WITHIN).await;
+        client.connect().await;
         let since = Timestamp::from_secs(Timestamp::now().as_secs().saturating_sub(3 * 24 * 60 * 60));
         let filter = Filter::new().kind(Kind::GiftWrap).pubkey(keys.public_key()).since(since);
-        client.subscribe(filter).await.map_err(|error| SocialError::Other(error.to_string()))?;
-        Ok((Self { client, keys, relays: added }, notifications))
+        let listening = client.relays().await.into_values().map(|relay| tokio::spawn(listen_on(relay, filter.clone()))).collect();
+        enough_relays(&client).await;
+        Ok((Self { client, keys, relays: added, listening }, notifications))
     }
 
     /// Wraps and sends a message: done once a relay has it.
@@ -1553,7 +1672,8 @@ impl Net {
         match publish_on(&self.client, &self.relays, event).await {
             Ok(sent) => Ok(sent),
             Err(_) => {
-                self.client.connect().and_wait(CONNECT_WITHIN).await;
+                self.client.connect().await;
+                enough_relays(&self.client).await;
                 publish_on(&self.client, &self.relays, event).await
             }
         }
@@ -1641,9 +1761,9 @@ mod tests {
 
         // Presence only counts from friends.
         let playing = Status::Playing { label: Some("Fabric 26.3".into()), world: Some("Island".into()), since: 5 };
-        assert!(matches!(a.apply("m4", bob, alice, Message::Presence { profile: profile("Bob"), status: playing.clone(), hosting: vec![], hello: false, availability: Availability::Online, note: None }, 6), Applied::Presence { .. }));
+        assert!(matches!(a.apply("m4", bob, alice, Message::Presence { profile: profile("Bob"), status: playing.clone(), hosting: vec![], hello: false, availability: Availability::Online, note: None, sent: None }, 6), Applied::Presence { .. }));
         assert_eq!(a.friends[0].last_seen, Some(6));
-        assert_eq!(a.apply("m5", "npub1stranger", alice, Message::Presence { profile: profile("S"), status: playing, hosting: vec![], hello: false, availability: Availability::Online, note: None }, 6), Applied::Nothing);
+        assert_eq!(a.apply("m5", "npub1stranger", alice, Message::Presence { profile: profile("S"), status: playing, hosting: vec![], hello: false, availability: Availability::Online, note: None, sent: None }, 6), Applied::Nothing);
 
         // Alice starts a party and invites Bob; Bob joins; Alice adds him and tells everyone.
         let party = a.create_party("Build night", alice, 7);
@@ -1681,6 +1801,7 @@ mod tests {
             mods: 40,
             software: None,
             skin_key: None,
+            phones: None,
         }
     }
 
@@ -1723,14 +1844,15 @@ mod tests {
         let mut b = SocialData { friends: vec![Friend::new(alice, profile("Alice"), 1, None), Friend::new(eve, profile("Eve"), 1, None)], ..Default::default() };
         let line = |id: &str, player: &str, text: &str| ChatLine { id: id.into(), player: player.into(), text: text.into(), at: 5, action: false, wisp: true, sent_as: Some("my id\n".into()) };
         let watch = Message::ServerChatWatch { server_id: "cozy isles/..".into(), after: Some("line 1".into()), open: true };
-        let lines = Message::ServerChatLines { server_id: "isles".into(), lines: vec![line("a", "Alex", "hi\u{7}")], player: Some("Al ex§c_1\u{202e}".into()), refused: Some(" \n".into()), quiet: Some(format!("No\u{202e}pe{}", "e".repeat(400))) };
+        let lines = Message::ServerChatLines { server_id: "isles".into(), lines: vec![line("a", "Alex", "hi\u{7}")], player: Some("Al ex§c_1\u{202e}".into()), refused: Some(" \n".into()), quiet: Some(format!("No\u{202e}pe{}", "e".repeat(400))), proof: None };
         let say = Message::ServerChatSay { server_id: "isles".into(), id: "w\u{1b}1".into(), text: "  hello\nthere ".into() };
         let said = Message::ServerChatSaid { server_id: "isles".into(), id: "w1".into(), line: Some(line("a", "Alex", "hi")), error: None };
 
         assert_eq!(b.apply("s1", alice, bob, watch.clone(), 5), Applied::ServerChatWatched { from: alice.into(), server_id: "cozyisles".into(), after: Some("line1".into()), open: true });
         let clean = ChatLine { sent_as: Some("myid".into()), ..line("a", "Alex", "hi") };
-        let Applied::ServerChatArrived { from, server_id, lines: got, player, refused, quiet } = b.apply("s2", alice, bob, lines.clone(), 5) else { panic!("arrived") };
+        let Applied::ServerChatArrived { from, server_id, lines: got, player, refused, quiet, proof } = b.apply("s2", alice, bob, lines.clone(), 5) else { panic!("arrived") };
         assert_eq!((from.as_str(), server_id.as_str(), got, player.as_deref(), refused), (alice, "isles", vec![clean.clone()], Some("Alexc_1"), None));
+        assert_eq!(proof, None, "only digits");
         assert!(quiet.is_some_and(|quiet| quiet.starts_with("Nopee") && quiet.chars().count() == 200));
         let Applied::ServerChatSaying { from, id, text, .. } = b.apply("s3", alice, bob, say.clone(), 5) else { panic!("saying") };
         assert_eq!((from.as_str(), id.as_str(), text), (alice, "w1", crate::server_chat::say::clean("  hello\nthere ")));
@@ -1775,7 +1897,7 @@ mod tests {
         assert_eq!(clean_chat_line(line("a", "Alex", &"n".repeat(5000))).unwrap().text.len(), crate::server_chat::TEXT_LIMIT);
         assert_eq!(clean_chat_line(ChatLine { at: i64::MAX, ..line("a", "Alex", "x") }).unwrap().at, 8_640_000_000_000_000);
         let mut b = SocialData { friends: vec![Friend::new("npub1alice", profile("Alice"), 1, None)], ..Default::default() };
-        let many = Message::ServerChatLines { server_id: "s".into(), lines: (0..250).map(|n| line(&n.to_string(), "Alex", "x")).collect(), player: None, refused: None, quiet: None };
+        let many = Message::ServerChatLines { server_id: "s".into(), lines: (0..250).map(|n| line(&n.to_string(), "Alex", "x")).collect(), player: None, refused: None, quiet: None, proof: None };
         let Applied::ServerChatArrived { lines, .. } = b.apply("m", "npub1alice", "npub1bob", many, 5) else { panic!("arrived") };
         assert_eq!((lines.len(), lines[0].id.as_str(), lines[99].id.as_str()), (100, "150", "249"), "the newest");
     }
@@ -1786,7 +1908,7 @@ mod tests {
         let mut b = SocialData { friends: vec![Friend::new(alice, profile("Alice"), 1, None)], ..Default::default() };
         let invite = Message::ServerInvite { server: card("build") };
         assert!(matches!(b.apply("invite", alice, bob, invite.clone(), 5), Applied::ServerInvited { .. }));
-        let lines = Message::ServerChatLines { server_id: "s".into(), lines: vec![], player: None, refused: None, quiet: None };
+        let lines = Message::ServerChatLines { server_id: "s".into(), lines: vec![], player: None, refused: None, quiet: None, proof: None };
         for n in 0..3 * SEEN_LIMIT {
             assert_ne!(b.apply(&format!("lines-{n}"), alice, bob, lines.clone(), 6), Applied::Nothing);
         }
@@ -1840,7 +1962,24 @@ mod tests {
 
         // A presence from an older Wisp (no servers in it) still reads.
         let old: Message = serde_json::from_str(r#"{"type":"presence","profile":{"name":"Old"},"status":{"state":"online"}}"#).unwrap();
-        assert_eq!(old, Message::Presence { profile: profile("Old"), status: Status::Online, hosting: vec![], hello: false, availability: Availability::Online, note: None });
+        assert_eq!(old, Message::Presence { profile: profile("Old"), status: Status::Online, hosting: vec![], hello: false, availability: Availability::Online, note: None, sent: None });
+    }
+
+    #[test]
+    fn a_friends_first_words_stay_below_the_line_that_says_you_are_friends() {
+        let mut log = ChatLog::default();
+        let notice = |at| ChatMessage { kind: ChatKind::Notice, ..ChatMessage::new(format!("n{at}"), "me", "You're friends now", at) };
+        log.add("friend:a", ChatMessage::new("old", "a", "from before", 1_000));
+        log.add("friend:a", notice(1_000_000));
+        // Their clock is a second behind, and they write twice.
+        log.add("friend:a", ChatMessage::new("m1", "a", "hey", 999_100));
+        log.add("friend:a", ChatMessage::new("m2", "a", "hello?", 999_400));
+        log.add("friend:a", ChatMessage::new("late", "a", "sent long before", 700_000));
+        assert_eq!(log.messages("friend:a").iter().map(|message| message.id.as_str()).collect::<Vec<_>>(), ["old", "late", "n1000000", "m1", "m2"]);
+        // A party's notices are about other people: the times stand.
+        log.add("party:p", notice(1_000_000));
+        log.add("party:p", ChatMessage::new("m1", "a", "hey", 999_100));
+        assert_eq!(log.messages("party:p")[0].id, "m1");
     }
 
     #[test]
@@ -1899,10 +2038,10 @@ mod tests {
         let alice = "npub1alice";
         let mut data = SocialData { friends: vec![Friend::new(alice, profile("Alice"), 1, None)], ..Default::default() };
         let face = |which: &str| Profile { name: "Alice".into(), face: Some(format!("data:image/png;base64,{which}")) };
-        let up = Message::Presence { profile: face("NEW"), status: Status::Online, hosting: vec![], hello: false, availability: Availability::Online, note: None };
+        let up = Message::Presence { profile: face("NEW"), status: Status::Online, hosting: vec![], hello: false, availability: Availability::Online, note: None, sent: None };
         assert!(matches!(data.apply("p2", alice, "npub1me", up, 200), Applied::Presence { .. }));
         // Sent before it, handed back by a relay after it.
-        let stale = Message::Presence { profile: face("OLD"), status: Status::Offline, hosting: vec![], hello: false, availability: Availability::Online, note: None };
+        let stale = Message::Presence { profile: face("OLD"), status: Status::Offline, hosting: vec![], hello: false, availability: Availability::Online, note: None, sent: None };
         assert_eq!(data.apply("p1", alice, "npub1me", stale, 100), Applied::Nothing);
         assert_eq!(data.friends[0].profile, face("NEW"));
         assert_eq!(data.friends[0].last_seen, Some(200));
@@ -1963,7 +2102,7 @@ mod tests {
         let chat = Message::Chat { id: Some("m-42".into()), party_id: None, text: "hey".into(), reply_to: Some("m-41".into()), sent: Some(42) };
         assert_eq!(data.apply("c1", alice, me, chat, 4), Applied::Chat { from: alice.into(), conversation: format!("friend:{alice}"), text: "hey".into(), id: Some("m-42".into()), reply_to: Some("m-41".into()), sent: Some(42) });
         // Presence carries away/busy and a note; invisible never shows as such.
-        let presence = |availability| Message::Presence { profile: profile("Alice"), status: Status::Online, hosting: vec![], hello: false, availability, note: Some(" brb ".into()) };
+        let presence = |availability| Message::Presence { profile: profile("Alice"), status: Status::Online, hosting: vec![], hello: false, availability, note: Some(" brb ".into()), sent: None };
         assert!(matches!(data.apply("p1", alice, me, presence(Availability::Busy), 5), Applied::Presence { availability: Availability::Busy, note: Some(ref note), .. } if note == "brb"));
         assert!(matches!(data.apply("p2", alice, me, presence(Availability::Invisible), 6), Applied::Presence { availability: Availability::Online, .. }));
         // An older Wisp's chat (no id) still reads.

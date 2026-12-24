@@ -39,10 +39,11 @@ export function readTypedCode(typed: string): TypedCode {
   return letters.length === 12 ? "short" : letters.length > 0 ? "partial" : "nothing";
 }
 
-/** A Minecraft name as typed (an @ in front is fine), or null if it can't be one. */
+/** A Minecraft name as typed (an @ in front is fine), or null if it can't be one. A gamertag is
+ *  the same name with spaces, a # before its number, or the dot servers put in front. */
 export function readMinecraftName(typed: string): string | null {
-  const name = typed.trim().replace(/^@/, "");
-  return /^[A-Za-z0-9_]{1,16}$/.test(name) ? name : null;
+  const name = typed.trim().replace(/^[@.]/, "").replace(/#/g, "").trim().replace(/\s+/g, "_");
+  return /^[A-Za-z0-9_]{1,20}$/.test(name) ? name : null;
 }
 
 /** "npub1abc…wxyz" */

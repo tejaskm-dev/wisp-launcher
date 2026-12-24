@@ -116,7 +116,7 @@ describe("finding a friend by Minecraft name", () => {
     const { user } = await open();
     const input = screen.getByRole("textbox", { name: "Their Minecraft name" });
     await user.type(input, "no!");
-    expect(screen.getByText(/letters, numbers and underscores/)).toBeTruthy();
+    expect(screen.getByText(/letters, numbers, spaces and underscores/)).toBeTruthy();
     await user.clear(input);
     await user.click(input);
     await user.paste("K7M2-9QXA-4F2P");

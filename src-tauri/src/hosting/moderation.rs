@@ -18,8 +18,10 @@ use wisp_core::social::{Message, ModAction, ModView, Moderating};
 use super::{GONE, RunState, lock, netlog, process_of, store, view};
 use crate::Paths;
 
-/// How long a member waits for the host's Wisp.
+/// How long a member waits for the host's Wisp to do something, and to only say how it is: that
+/// takes a second or two when it's there.
 const ANSWER_WAIT: Duration = Duration::from_secs(25);
+const LOOK_WAIT: Duration = Duration::from_secs(10);
 
 /// Asks waiting for the host's answer, by session.
 /// Where a friend's answer goes: the view, or why they couldn't do it.
@@ -210,13 +212,15 @@ pub struct ModeratedServer {
     #[serde(flatten)]
     server: Moderating,
     host_name: String,
+    /// The friend seems to be there. When they don't, asking most likely gets no answer.
+    host_on: bool,
 }
 
 #[tauri::command]
 pub async fn get_moderated_servers(app: AppHandle) -> Result<Vec<ModeratedServer>, String> {
     let social = app.state::<crate::social::Social>();
     let data = social.data();
-    Ok(data.moderating.iter().map(|server| ModeratedServer { server: server.clone(), host_name: data.name_of(&server.host) }).collect())
+    Ok(data.moderating.iter().map(|server| ModeratedServer { server: server.clone(), host_name: data.name_of(&server.host), host_on: crate::social::is_online(&app, &server.host) }).collect())
 }
 
 /// Asks a friend's Wisp to do something on their server (or just how it is), and waits for the
@@ -224,6 +228,7 @@ pub async fn get_moderated_servers(app: AppHandle) -> Result<Vec<ModeratedServer
 #[tauri::command]
 pub async fn moderate_server(host: String, server_id: String, action: ModAction, app: AppHandle) -> Result<ModView, String> {
     let session = wisp_core::journal::new_id(crate::now_ms());
+    let wait = if matches!(action, ModAction::Look) { LOOK_WAIT } else { ANSWER_WAIT };
     let (sender, receiver) = oneshot::channel();
     lock(&ASKS).insert(session.clone(), sender);
     let message = Message::Moderate { server_id, session: session.clone(), action };
@@ -231,11 +236,12 @@ pub async fn moderate_server(host: String, server_id: String, action: ModAction,
         lock(&ASKS).remove(&session);
         return Err(problem);
     }
-    match tokio::time::timeout(ANSWER_WAIT, receiver).await {
+    match tokio::time::timeout(wait, receiver).await {
         Ok(Ok(answer)) => answer,
         _ => {
             lock(&ASKS).remove(&session);
-            Err("The host's Wisp didn't answer. They may be offline right now.".into())
+            let host = app.state::<crate::social::Social>().data().name_of(&host);
+            Err(format!("{host}'s Wisp isn't answering. Their computer may be asleep, or Wisp closed there."))
         }
     }
 }

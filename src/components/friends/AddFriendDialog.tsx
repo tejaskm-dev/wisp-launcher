@@ -225,7 +225,7 @@ function NameSearch({ note, onNote, onCode, onAdded, footer }: { note: string; o
 
   useEffect(() => {
     if (!name) {
-      setSearch(typed.trim() ? { state: "error", message: "Minecraft names are letters, numbers and underscores, up to 16." } : { state: "idle" });
+      setSearch(typed.trim() ? { state: "error", message: "Minecraft names are letters, numbers, spaces and underscores, up to 20." } : { state: "idle" });
       return;
     }
     let active = true;

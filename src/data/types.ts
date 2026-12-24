@@ -717,6 +717,8 @@ export interface ServerChatSummary {
   canSend: boolean;
   /** Why you can't send right now: a full, plain sentence to show in place of the composer. */
   why: string | null;
+  /** The number to say once in the game's chat to show which player you are, playing on a phone. */
+  proof?: string | null;
   /** Something about reading worth saying above the chat, or null. */
   notice: string | null;
   muted: boolean;
@@ -952,6 +954,8 @@ export interface ModeratedServer {
   role: string;
   powers: RolePower[];
   since: number;
+  /** The friend seems to be there. When they don't, asking most likely gets no answer. */
+  hostOn: boolean;
 }
 
 /** A friend's server as our role lets us see it. */

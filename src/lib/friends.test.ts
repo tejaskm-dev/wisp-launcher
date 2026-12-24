@@ -58,9 +58,12 @@ describe("friend codes", () => {
 
   it("reads a Minecraft name, with or without an @", () => {
     expect(readMinecraftName(" @Tess_01 ")).toBe("Tess_01");
-    expect(readMinecraftName("two words")).toBeNull();
-    expect(readMinecraftName("seventeen_letters")).toBeNull();
+    expect(readMinecraftName("a_name_much_too_long_")).toBeNull();
     expect(readMinecraftName("K7M2-9QXA")).toBeNull();
+  });
+
+  it("reads a gamertag however it's written", () => {
+    for (const tag of ["Mr Fox#1234", " Mr  Fox1234", ".Mr_Fox1234"]) expect(readMinecraftName(tag)).toBe("Mr_Fox1234");
   });
 
   it("lets a server's code be typed a key at a time", () => {

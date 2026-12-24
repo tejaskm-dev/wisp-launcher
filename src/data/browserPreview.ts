@@ -950,12 +950,13 @@ let previewModView: ModView = {
 export const moderatedServers = () =>
   simulate(() =>
     Promise.resolve<ModeratedServer[]>(
-      previewParams.get("moderating") === "1" ? [{ host: "npub1juniper", hostName: "Juniper", serverId: "survival", serverName: "Juniper's Survival", role: "Moderator", powers: previewModView.powers, since: Date.now() - 86_400_000 }] : [],
+      previewParams.has("moderating") ? [{ host: "npub1juniper", hostName: "Juniper", hostOn: previewParams.get("moderating") === "1", serverId: "survival", serverName: "Juniper's Survival", role: "Moderator", powers: previewModView.powers, since: Date.now() - 86_400_000 }] : [],
     ),
   );
 export const moderateServer = (action: ModAction) =>
   simulate(async () => {
     await new Promise((resolve) => window.setTimeout(resolve, 600));
+    if (previewParams.get("moderating") === "off") throw "Juniper isn't on Wisp right now.";
     const view = previewModView;
     switch (action.kind) {
       case "kick":

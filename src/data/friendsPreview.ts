@@ -258,7 +258,7 @@ export async function lookUp(code: string): Promise<FriendLookup> {
 /** Who goes by a Minecraft name: Tess is you, Juniper a friend, Steve two players, Fern someone new. */
 export async function findByName(name: string): Promise<FriendLookup[]> {
   const wanted = name.trim().replace(/^@/, "");
-  if (!/^[A-Za-z0-9_]{1,16}$/.test(wanted)) throw new Error("Minecraft names are letters, numbers and underscores, up to 16.");
+  if (!/^[A-Za-z0-9_]{1,20}$/.test(wanted)) throw new Error("Minecraft names are letters, numbers, spaces and underscores, up to 20.");
   const hour = 3_600_000;
   const lower = wanted.toLowerCase();
   const found = (who: string, minecraft: string, seen: number, already: FriendLookup["already"] = null): FriendLookup => ({ key: previewKey(who), friendCode: fakeCode(who), name: who, face: null, already, minecraft, seen });
