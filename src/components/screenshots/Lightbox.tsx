@@ -2,7 +2,7 @@ import { ChevronLeft, ChevronRight, Copy, FolderSearch, Globe, Trash2, X } from 
 import { AnimatePresence, m } from "motion/react";
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import { deleteScreenshot, fileUrl, getScreenshotBytes, revealScreenshot, thumbUrl } from "../../data/api";
+import { copyPicture, deleteScreenshot, fileUrl, getScreenshotBytes, revealScreenshot, thumbUrl } from "../../data/api";
 import type { Screenshot } from "../../data/types";
 import { cn } from "../../lib/cn";
 import { formatBytes } from "../../lib/format";
@@ -44,17 +44,10 @@ export function Lightbox({ shots, index, onIndex, onDeleted, onOpenWorld }: Ligh
 
   const copy = () => {
     if (!shot) return;
-    // WebKit only lets the click write to the clipboard if the write starts right away, so the
-    // picture goes in as a promise and arrives when it's read.
-    const png = getScreenshotBytes(shot.instanceId, shot.file).then((bytes) => (isPng(bytes) ? new Blob([bytes], { type: "image/png" }) : toPng(new Blob([bytes]))));
-    try {
-      navigator.clipboard.write([new ClipboardItem({ "image/png": png })]).then(
-        () => notify({ tone: "success", title: "Copied", body: "Paste it anywhere." }),
-        fail("Couldn't copy the picture"),
-      );
-    } catch (failure: unknown) {
-      fail("Couldn't copy the picture")(failure);
-    }
+    copyPicture(getScreenshotBytes(shot.instanceId, shot.file).then((bytes) => new Blob([bytes]))).then(
+      () => notify({ tone: "success", title: "Copied", body: "Paste it anywhere." }),
+      fail("Couldn't copy the picture"),
+    );
   };
 
   const remove = async () => {
@@ -199,19 +192,6 @@ function NavButton({ side, disabled, onClick }: { side: "left" | "right"; disabl
       {side === "left" ? <ChevronLeft size={22} aria-hidden="true" /> : <ChevronRight size={22} aria-hidden="true" />}
     </button>
   );
-}
-
-const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47];
-const isPng = (bytes: ArrayBuffer) => new Uint8Array(bytes.slice(0, 4)).every((byte, index) => byte === PNG_SIGNATURE[index]);
-
-/** The clipboard only takes PNGs; JPEG screenshots get converted first. */
-async function toPng(blob: Blob): Promise<Blob> {
-  const bitmap = await createImageBitmap(blob);
-  const canvas = document.createElement("canvas");
-  canvas.width = bitmap.width;
-  canvas.height = bitmap.height;
-  canvas.getContext("2d")?.drawImage(bitmap, 0, 0);
-  return new Promise((resolve, reject) => canvas.toBlob((png) => (png ? resolve(png) : reject(new Error("couldn't convert it"))), "image/png"));
 }
 
 /** A Screenshot record for a file the journal mentions (it may have been deleted since). */

@@ -12,6 +12,8 @@ tauri-build = { version = "2", features = [] }
 # Already built for TLS; tester updates (tester_updates.rs) use its AES-GCM and HKDF. Same
 # features, so nothing new compiles.
 aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
+# Copying pictures (clipboard.rs).
+arboard = { version = "3.7", default-features = false, features = ["image-data", "wayland-data-control"] }
 base64 = "0.22"
 # Pictures given to the skin maker (decoded here, read by wisp-core).
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }

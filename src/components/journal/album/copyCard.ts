@@ -1,5 +1,5 @@
 import stampArt from "../../../assets/journal/stamp.webp";
-import { albumBytes, getScreenshotBytes } from "../../../data/api";
+import { albumBytes, copyPicture, getScreenshotBytes } from "../../../data/api";
 import type { Card } from "../../../state/albumCards";
 import { factsOf, shortDate } from "./words";
 
@@ -17,15 +17,21 @@ function load(url: string): Promise<HTMLImageElement> {
   });
 }
 
+/** Which drawn picture a path leads to. Windows writes its paths with backslashes. */
+export function drawnAt(path: string): { entry: string; kind: "spot" | "home" } | null {
+  const found = /([^/\\]+)\.(spot|home)\.jpg$/.exec(path);
+  return found && { entry: found[1], kind: found[2] as "spot" | "home" };
+}
+
 /** The picture itself: read by its bytes, since a canvas may not copy what came from the data folder. */
 async function pictureOf(card: Card, path: string): Promise<HTMLImageElement> {
   if (/^(\/|https?:|data:)/.test(path)) return load(path);
   const shot = card.pictures.find((picture) => picture.path === path && picture.kind === "shot");
-  const drawn = /([^/]+)\.(spot|home)\.jpg$/.exec(path);
+  const drawn = drawnAt(path);
   const owner = /^instances\/([^/]+)\//.exec(path)?.[1];
   let bytes: ArrayBuffer;
   if (shot?.file && owner) bytes = await getScreenshotBytes(owner, shot.file);
-  else if (drawn) bytes = await albumBytes(drawn[1], drawn[2] as "spot" | "home");
+  else if (drawn) bytes = await albumBytes(drawn.entry, drawn.kind);
   else throw new Error("The picture isn't there any more.");
   const url = URL.createObjectURL(new Blob([bytes]));
   try {
@@ -78,7 +84,7 @@ async function draw(card: Card, path: string | null, caption: string): Promise<B
   return new Promise((resolve, reject) => canvas.toBlob((png) => (png ? resolve(png) : reject(new Error("The card couldn't be drawn."))), "image/png"));
 }
 
-/** Puts the card on the clipboard as a picture. The write starts with the click, which WebKit insists on. */
+/** Puts the card on the clipboard as a picture. */
 export function copyCard(card: Card, path: string | null, caption: string): Promise<void> {
-  return navigator.clipboard.write([new ClipboardItem({ "image/png": draw(card, path, caption) })]);
+  return copyPicture(draw(card, path, caption));
 }

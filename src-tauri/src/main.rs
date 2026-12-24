@@ -3,6 +3,7 @@
 
 mod app_icon;
 mod away;
+mod clipboard;
 mod companion;
 mod connections;
 mod fixes;
@@ -2137,6 +2138,7 @@ fn main() {
         .manage(network)
         .manage(Launches::default())
         .manage(away::Away::default())
+        .manage(clipboard::Clipboard::default())
         .manage(UpdatesOn(updates))
         .manage(self_update::Offered::default())
         .manage(SkinServerState::default())
@@ -2305,6 +2307,7 @@ fn main() {
             library::delete_world,
             library::get_screenshots,
             library::get_screenshot_bytes,
+            clipboard::copy_picture,
             library::delete_screenshot,
             library::reveal_screenshot,
             library::open_screenshots_folder,

@@ -281,7 +281,7 @@ fn screenshot_path(paths: &Paths, instance_id: &str, file: &str) -> Result<PathB
     screenshots::file_path(&game_dir(paths, instance_id)?, file).ok_or_else(|| "That screenshot is gone.".to_string())
 }
 
-/// A screenshot's bytes, for copying it to the clipboard.
+/// A screenshot's bytes, for copying it (`clipboard::copy_picture`).
 #[tauri::command]
 pub async fn get_screenshot_bytes(instance_id: String, file: String, paths: State<'_, Paths>) -> Result<tauri::ipc::Response, String> {
     let path = screenshot_path(&paths, &instance_id, &file)?;

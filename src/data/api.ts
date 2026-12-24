@@ -288,6 +288,11 @@ export const deleteWorld = (instanceId: string, folder: string) => call<void>("d
 export const getScreenshots = () => call<Screenshot[]>("get_screenshots", undefined, () => Promise.resolve([]));
 /** Moves a screenshot to the Trash. */
 export const deleteScreenshot = (instanceId: string, file: string) => call<void>("delete_screenshot", { instanceId, file }, () => Promise.resolve());
+/** Puts a picture on the clipboard. Wisp does it itself: the web view may refuse one that took a moment to make. */
+export const copyPicture = async (picture: Promise<Blob>): Promise<void> => {
+  if (isDesktop) return invoke<void>("copy_picture", await (await picture).arrayBuffer());
+  return navigator.clipboard.write([new ClipboardItem({ "image/png": picture })]);
+};
 /** A screenshot's bytes, for the clipboard. */
 export const getScreenshotBytes = (instanceId: string, file: string) =>
   call<ArrayBuffer>("get_screenshot_bytes", { instanceId, file }, () => Promise.reject(new Error("Copying needs the desktop app.")));

@@ -1,6 +1,6 @@
 import { Check, ClipboardCopy, FileDown, ImagePlus, RotateCcw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { getSkinTemplate, saveSkinTemplate, skinFromPainting } from "../../data/api";
+import { copyPicture, getSkinTemplate, saveSkinTemplate, skinFromPainting } from "../../data/api";
 import type { SkinModel, SkinTemplate } from "../../data/types";
 import { useApp } from "../../state/AppContext";
 import { Button } from "../ui/Button";
@@ -123,8 +123,7 @@ function WithTool({ open, build, name, onKeep, onDone }: { open: boolean; build:
   const copyTemplate = async () => {
     if (!template) return;
     try {
-      const blob = await (await fetch(asPng(template.png))).blob();
-      await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+      await copyPicture(fetch(asPng(template.png)).then((picture) => picture.blob()));
       notify({ tone: "success", title: "Copied the template", body: "Paste it into your image tool next to your character." });
     } catch {
       notify({ tone: "info", title: "Couldn't copy the picture", body: "Save the template instead and attach the file." });
