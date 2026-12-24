@@ -228,7 +228,11 @@ struct Waiters: View {
                 }
             }
             ForEach(wisp.serverInvites, id: \.["at"]) { invite in
-                Card(who: friend(invite.from.text), title: "\(friend(invite.from.text).name.text) invites you to \(invite.server.name.text)", sub: "Join it from Wisp on your computer.", yes: nil, no: "Got it") { _ in wisp.putAway(invite) }
+                // How it is now, where that's known: the invite only says how it was.
+                let server = wisp.friends.friends.all.first { $0.code == invite.from }?.hosting.all.first { $0.id == invite.server.id } ?? invite.server
+                Card(who: friend(invite.from.text), title: "\(friend(invite.from.text).name.text) invites you to \(invite.server.name.text)", sub: server.phones.some != nil ? "You can join from this iPhone." : wisp.isOwn ? "Phones can't join it yet." : "Join it from Wisp on your computer.", yes: server.phones.some != nil ? "Join" : nil, no: "Got it") { yes in
+                    if yes { wisp.door = FriendDoor(host: friend(invite.from.text).name.text, server: server) } else { wisp.putAway(invite) }
+                }
             }
             ForEach(friends.invites.all, id: \.["at"]) { invite in
                 Card(who: friend(invite.from.text), title: "\(friend(invite.from.text).name.text) invites you to \(invite.party.name.some ?? "a group")", sub: invite.party.members.all.count == 1 ? "It's the two of you so far" : "\(invite.party.members.all.count) people are in it", yes: "Join", no: "Not now") { yes in
@@ -294,6 +298,29 @@ struct Waiters: View {
 private struct NoServers: View {
     @State private var wisp = Wisp.shared
     var body: some View {
+        if wisp.computers.isEmpty { friendly } else { theirs }
+    }
+
+    /// Without a computer it's about where you can play: the servers friends have on.
+    private var friendly: some View {
+        let hosting = wisp.hosted.sorted { ($0.server.players.int, $1.host) > ($1.server.players.int, $0.host) }
+        return VStack(alignment: .leading, spacing: 0) {
+            Top(title: "Wisp", lit: !hosting.isEmpty)
+            VStack(alignment: .leading, spacing: 0) {
+                if hosting.isEmpty {
+                    let nobody = wisp.friends.friends.all.isEmpty
+                    Empty(ghost: nobody ? "g-wave" : "g-sleep", title: nobody ? "Hi, \(wisp.accountName(wisp.account))" : "No friend's server is on", sub: nobody ? "Add a friend to chat with them and to join the servers they host." : "When a friend hosts one, you join it from here.")
+                    if nobody { Button("Add a friend") { wisp.chatting = false; wisp.tab = .friends; wisp.adding = true }.buttonStyle(.shrine(.paper, wide: true)).padding(.top, 12) }
+                } else {
+                    Heading("Play now")
+                    Frame { ForEach(hosting) { FriendServerRow(host: $0.host, server: $0.server) } }
+                }
+            }
+            .padding(.horizontal, 18)
+        }
+    }
+
+    private var theirs: some View {
         VStack(alignment: .leading, spacing: 0) {
             Top(title: "Wisp", lit: false)
             VStack(alignment: .leading, spacing: 0) {
@@ -349,21 +376,18 @@ struct Servers: View {
                             Heading("You help run")
                             Frame {
                                 ForEach(helping, id: \.1) { computer, server in
-                                    Door(icon: "i-lantern", title: server.serverName.text, sub: "\(server.hostName.text)'s, you're \(server.role.text)", route: .moderate(computer, server))
+                                    Door(icon: "i-lantern", title: server.serverName.text, sub: "\(server.hostName.text)'s, \(wisp.hostOn(server) == false ? "who isn't on right now" : "you're \(server.role.text)")", route: .moderate(computer, server))
                                 }
                             }
                         }
-                        let hosting = wisp.friends.friends.all.flatMap { friend in friend.hosting.all.map { (friend, $0) } }
-                        if !hosting.isEmpty, one == nil {
+                        if !wisp.hosted.isEmpty, one == nil {
                             Heading("From friends")
-                            Frame {
-                                ForEach(hosting, id: \.1) { friend, server in
-                                    Button { wisp.open(.friend(friend.code.text)) } label: {
-                                        Line(title: server.name.text, sub: "\(friend.name.text) is hosting, \(server.players.int) playing") { Lantern(lit: server.online.on).padding(.horizontal, 3) } end: { Chevron() }
-                                    }
-                                    .buttonStyle(RowButton())
-                                }
-                            }
+                            Frame { ForEach(wisp.hosted) { FriendServerRow(host: $0.host, server: $0.server) } }
+                        }
+                        if wisp.computers.isEmpty {
+                            Heading("Yours")
+                            Empty(ghost: "g-crate", title: "Servers need a computer", sub: "Link one with Wisp on it, and you start and manage its servers from here.")
+                            Button("Link a computer") { wisp.linking = true }.buttonStyle(.shrine(.wood, wide: true)).padding(.top, 12)
                         }
                     }
                     .padding(.horizontal, 18)

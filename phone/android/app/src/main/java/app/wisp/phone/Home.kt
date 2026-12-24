@@ -223,7 +223,14 @@ fun Waiters() {
         }
         Wisp.serverInvites.forEach { invite ->
             val from = invite["from"].text
-            key("server ${invite["at"]}") { WaitCard(name(from), known(from)["profile"]["face"].some, "${name(from)} invites you to ${invite["server"]["name"].text}", "Join it from Wisp on your computer.", no = "Got it") { Wisp.putAway(invite) } }
+            // How it is now, where that's known: the invite only says how it was.
+            val door = FriendDoor(name(from), known(from)["hosting"].all.firstOrNull { it["id"] == invite["server"]["id"] } ?: invite["server"])
+            val open = door.address != null
+            key("server ${invite["at"]}") {
+                WaitCard(name(from), known(from)["profile"]["face"].some, "${name(from)} invites you to ${invite["server"]["name"].text}", if (open) "You can join from this phone." else if (Wisp.isOwn) "Phones can't join it yet." else "Join it from Wisp on your computer.", if (open) "Join" else null, "Got it") { yes ->
+                    if (yes) Wisp.door = door else Wisp.putAway(invite)
+                }
+            }
         }
         friends["invites"].all.forEach { invite ->
             val from = invite["from"].text
@@ -262,6 +269,17 @@ private fun NoServers() {
         Top("Wisp", false)
         Column(Modifier.padding(horizontal = 18.dp)) {
             val here = Wisp.makesOn
+            // Without a computer it's about where you can play: the servers friends have on.
+            if (!Wisp.linked && Wisp.own.exists) {
+                val hosting = Wisp.hosted.sortedByDescending { it.server["players"].int }
+                val nobody = Wisp.friends["friends"].all.isEmpty()
+                if (hosting.isNotEmpty()) {
+                    Heading("Play now")
+                    Frame { hosting.forEach { key(it.id) { FriendServerRow(it) } } }
+                } else Empty(if (nobody) "g-wave" else "g-sleep", if (nobody) "Hi, ${Wisp.accountName(Wisp.account)}" else "No friend's server is on", if (nobody) "Add a friend to chat with them and to join the servers they host." else "When a friend hosts one, you join it from here.")
+                if (nobody) Press("Add a friend", modifier = Modifier.padding(top = 12.dp).fillMaxWidth()) { Wisp.chatting = false; Wisp.tab = Tab.Friends; Wisp.adding = true }
+                return@Column
+            }
             if (here == null) Empty("g-crate", ComputerWay.words(Wisp.computers.firstOrNull()), "Turn it on and open Wisp, and your servers show here.") else {
                 Empty("g-crate", "No server yet", "Make one on ${if (here == Here.ID) "this phone" else Wisp.computer(here)?.name.orEmpty()} and play with friends.")
                 Press("Make a server", modifier = Modifier.padding(top = 12.dp).fillMaxWidth().opens(Route.NewServer(here))) { Wisp.open(Route.NewServer(here)) }
@@ -283,7 +301,6 @@ fun Servers() {
         }
         if (several) Places(one?.id.orEmpty()) { Taste.place = it }
         Column(Modifier.padding(horizontal = 18.dp)) {
-            if (Wisp.computers.isEmpty()) Empty("g-crate", "No server here yet", "Press New to make one.")
             for (computer in shown) key(computer.id) {
                 val servers = Wisp.servers[computer.id].orEmpty()
                 if (several) ComputerHead(computer, servers) else {
@@ -296,16 +313,18 @@ fun Servers() {
             val helping = shown.flatMap { computer -> Wisp.helping[computer.id].orEmpty().map { computer.id to it } }
             if (helping.isNotEmpty()) {
                 Heading("You help run")
-                Frame { helping.forEach { (computer, server) -> Door("i-lantern", server["serverName"].text, "${server["hostName"].text}'s, you're ${server["role"].text}", Route.Moderate(computer, server)) } }
+                Frame { helping.forEach { (computer, server) -> Door("i-lantern", server["serverName"].text, "${server["hostName"].text}'s, ${if (Wisp.hostOn(server) == false) "who isn't on right now" else "you're ${server["role"].text}"}", Route.Moderate(computer, server)) } }
             }
-            val hosting = Wisp.friends["friends"].all.flatMap { friend -> friend["hosting"].all.map { friend to it } }
+            val hosting = Wisp.hosted
             if (hosting.isNotEmpty() && one == null) {
                 Heading("From friends")
-                Frame {
-                    hosting.forEach { (friend, server) ->
-                        val route = Route.Friend(friend["code"].text)
-                        Line(server["name"].text, "${friend["name"].text} is hosting, ${server["players"].int} playing", Modifier.row { Wisp.open(route) }, lead = { Lantern(server["online"].on, modifier = Modifier.padding(horizontal = 3.dp)) }) { Chevron() }
-                    }
+                Frame { hosting.forEach { key(it.id) { FriendServerRow(it) } } }
+            }
+            if (Wisp.computers.isEmpty()) {
+                Heading("Yours")
+                if (makesOn != null) Empty("g-crate", "No server here yet", "Press New to make one on this phone.") else {
+                    Empty("g-crate", "Servers need a computer", "Link one with Wisp on it, and you start and manage its servers from here.")
+                    Press("Link a computer", Kind.Wood, Modifier.padding(top = 12.dp).fillMaxWidth()) { Wisp.linking = true }
                 }
             }
         }

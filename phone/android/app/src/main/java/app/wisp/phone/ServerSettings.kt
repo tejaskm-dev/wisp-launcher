@@ -22,6 +22,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.text.NumberFormat
@@ -137,6 +138,26 @@ private val kinds = listOf(
 /** What this phone runs: the kinds tried on one. */
 val hereKinds = setOf("vanilla", "paper", "purpur", "fabric")
 
+/** Why there's nothing to see yet of a server you help run. Whether its host is there is known before they answer. */
+@Composable
+private fun Away(server: JSON, through: Computer?, problem: String?) {
+    val host = server["hostName"].text
+    var slow by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { delay(2500); slow = true }
+    when {
+        through?.way == "off" -> Empty("g-sleep", "${through.name} is off", "Wisp there asks $host for you. Turn it on and open Wisp.")
+        Wisp.hostOn(server) == false -> {
+            val friend = Wisp.friends["friends"].all.firstOrNull { it["code"].text == server["host"].text }
+            val seen = friend?.get("lastSeen")?.date
+            Empty("g-sleep", "$host isn't on right now", "This server is on their computer, so it can be reached once Wisp is open there." + (seen?.let { " They were last here ${agoSaid(it)}." } ?: ""))
+            if (friend != null) Press("Write to $host", Kind.Wood, Modifier.padding(top = 14.dp).fillMaxWidth()) { Wisp.open(Route.Chat("friend:${server["host"].text}")) }
+            Small("It shows up here by itself when they're back.", Modifier.padding(top = 4.dp))
+        }
+        problem != null -> { Empty("g-sleep", "Can't open it yet", problem); Small("Still trying.") }
+        else -> { Waiting(); if (slow) Text("Asking $host's computer", Modifier.fillMaxWidth(), style = fig(15, color = Ink.soft).copy(textAlign = TextAlign.Center)) }
+    }
+}
+
 /** A new server on one of the computers, or on this phone. */
 @Composable
 fun NewServer(first: String) {
@@ -232,7 +253,9 @@ fun Moderate(computer: String, server: JSON) {
     var command by remember { mutableStateOf("") }
     suspend fun ask(vararg action: Pair<String, Any?>) = Wisp.ask(computer, "moderate_server", json("host" to server["host"], "serverId" to server["serverId"], "action" to json(*action)))
     fun act(vararg action: Pair<String, Any?>) = go { Wisp.attempt { view = ask(*action) } }
-    LaunchedEffect(server) {
+    val through = Wisp.computer(computer)
+    // Asked again at once when they come back, or the computer that asks does.
+    LaunchedEffect(server, Wisp.hostOn(server), through?.reachable) {
         while (true) {
             try { view = ask("kind" to "look"); problem = null } catch (said: Said) { if (!view.exists) problem = said.message }
             delay(8000)
@@ -242,8 +265,7 @@ fun Moderate(computer: String, server: JSON) {
     fun can(power: String) = power in powers || ("operator" in powers && !power.startsWith("wisp-"))
     val on = view["state"].text == "running"
     Page(server["serverName"].text, "${server["hostName"].text}'s, you're ${server["role"].text}") {
-        problem?.let { return@Page Empty("g-sleep", "Can't reach it", it) }
-        if (!view.exists) return@Page Waiting()
+        if (!view.exists) return@Page Away(server, through, problem)
         Row(Modifier.padding(top = 14.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
             Lantern(on, 20.dp)
             Text(if (on) "On, ${view["players"].all.size} of ${view["maxPlayers"].int} playing" else Doing(view).words(), style = fig(16))

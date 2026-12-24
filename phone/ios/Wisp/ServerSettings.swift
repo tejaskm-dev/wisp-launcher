@@ -286,13 +286,14 @@ struct Moderate: View {
     @State private var wisp = Wisp.shared
     @State private var view: JSON = .null
     @State private var problem: String?
+    @State private var slow = false
     @State private var command = ""
     @State private var name = ""
 
     var body: some View {
         let powers = Set(view.powers.texts.isEmpty ? server.powers.texts : view.powers.texts), can = { (power: String) in powers.contains(power) || powers.contains("operator") && !power.hasPrefix("wisp-") }
         Page(title: server.serverName.text, sub: "\(server.hostName.text)'s, you're \(server.role.text)") {
-            if let problem { Empty(ghost: "g-sleep", title: "Can't reach it", sub: problem) } else if !view.exists { Waiting() } else {
+            if !view.exists { away } else {
                 HStack(spacing: 10) {
                     Lantern(lit: view.state.text == "running", width: 20)
                     Text(view.state.text == "running" ? "On, \(view.players.all.count) of \(view.maxPlayers.int) playing" : Doing(view).words()).font(.fig(16))
@@ -338,8 +339,32 @@ struct Moderate: View {
                 }
             }
         }
-        .task { while !Task.isCancelled { await look(); try? await Task.sleep(for: .seconds(8)) } }
+        // Asked again at once when they come back, or the computer that asks does.
+        .task(id: [wisp.hostOn(server), through?.reachable]) { while !Task.isCancelled { await look(); try? await Task.sleep(for: .seconds(8)) } }
+        .task { try? await Task.sleep(for: .seconds(2.5)); slow = true }
         .refreshable { await look() }
+        .animation(.easeOut(duration: 0.25), value: view.exists)
+    }
+
+    private var through: Computer? { wisp.computer(computer) }
+
+    /// Why there's nothing to see yet. Whether they're there is known before they answer.
+    @ViewBuilder private var away: some View {
+        let host = server.hostName.text
+        if through?.way == "off" {
+            Empty(ghost: "g-sleep", title: "\(through?.name ?? "Your computer") is off", sub: "Wisp there asks \(host) for you. Turn it on and open Wisp.")
+        } else if wisp.hostOn(server) == false {
+            let friend = wisp.friends.friends.all.first { $0.code.text == server.host.text }, seen = friend?.lastSeen.date
+            Empty(ghost: "g-sleep", title: "\(host) isn't on right now", sub: "This server is on their computer, so it can be reached once Wisp is open there.\(seen.map { " They were last here \(agoSaid($0))." } ?? "")")
+            if friend != nil { Button("Write to \(host)") { wisp.open(.chat("friend:\(server.host.text)")) }.buttonStyle(.shrine(.wood, wide: true)).padding(.top, 14) }
+            Small("It shows up here by itself when they're back.").padding(.top, 4)
+        } else if let problem {
+            Empty(ghost: "g-sleep", title: "Can't open it yet", sub: problem)
+            Small("Still trying.")
+        } else {
+            Waiting()
+            if slow { Text("Asking \(host)'s computer").font(.fig(15)).foregroundStyle(Color.soft).frame(maxWidth: .infinity).transition(.opacity) }
+        }
     }
 
     private func ask(_ action: JSON) async throws -> JSON { try await wisp.ask(computer, "moderate_server", ["host": server.host, "serverId": server.serverId, "action": action]) }

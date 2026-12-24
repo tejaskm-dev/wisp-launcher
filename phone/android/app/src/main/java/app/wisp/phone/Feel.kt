@@ -49,6 +49,10 @@ object Taste {
     private val seen = Flag("welcomed", false)
     var welcomed by seen
 
+    /** This phone had an account of its own when the app was last open. */
+    private val owns = Flag("own", false)
+    var own by owns
+
     /** soft, normal or loud */
     private val louds = Choice("loud", "normal")
     var loud by louds
@@ -66,6 +70,7 @@ object Taste {
         store = context.getSharedPreferences("taste", Context.MODE_PRIVATE)
         flags.forEach { it.read() }
         seen.read()
+        owns.read()
         louds.read()
         places.read()
         starts.read()

@@ -62,7 +62,7 @@ struct Root: View {
             let bottom = max(space.safeAreaInsets.bottom - 8, 10)
             ZStack(alignment: .bottom) {
                 Color.ink
-                if wisp.computers.isEmpty, wisp.ready {
+                if wisp.isNew, wisp.ready {
                     Welcome().transition(.opacity)
                 } else {
                     tabs
@@ -72,7 +72,7 @@ struct Root: View {
                 }
             }
             .ignoresSafeArea()
-            .animation(.easeInOut(duration: 0.4), value: wisp.computers.isEmpty)
+            .animation(.easeInOut(duration: 0.4), value: wisp.isNew)
         }
         .background(Color.ink)
         .ignoresSafeArea(.keyboard)
@@ -80,6 +80,8 @@ struct Root: View {
         .clothSheet(item: $wisp.question) { Asking(question: $0) }
         .clothSheet(item: $wisp.joining) { JoinSheet(id: $0) }
         .clothSheet(isPresented: $wisp.choosing) { ChooseAccount() }
+        .clothSheet(isPresented: $wisp.naming) { GamertagSheet() }
+        .clothSheet(item: $wisp.door) { JoinFriend(door: $0) }
         .fullScreenCover(isPresented: $wisp.linking) { LinkComputer().environment(\.calm, calm) }
         .environment(\.calm, calm)
         .onAppear { Feel.warm() }

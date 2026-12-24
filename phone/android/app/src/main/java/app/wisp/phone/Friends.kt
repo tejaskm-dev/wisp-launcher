@@ -1,11 +1,18 @@
 package app.wisp.phone
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -24,6 +31,7 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
@@ -62,6 +70,7 @@ import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -74,8 +83,13 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 
 /** Any conversation: with a friend, a group, or a server's chat. */
-class Talk(val id: String, val kind: Kind, val name: String, val face: String?, val sub: String, val unread: Int, val at: Date?, val lit: Boolean) {
+class Talk(
+    val id: String, val kind: Kind, val name: String, val face: String?, val sub: String, val unread: Int, val at: Date?, val lit: Boolean,
+    /** Who's in a group, without you. */
+    val members: List<Member> = emptyList(),
+) {
     enum class Kind { Friend, Group, Server }
+    class Member(val name: String, val face: String?)
 
     companion object {
         fun list(friends: JSON): List<Talk> {
@@ -92,13 +106,16 @@ class Talk(val id: String, val kind: Kind, val name: String, val face: String?, 
                 val message = chat["last"]
                 val from = message["from"].text
                 val on = chat["state"].text == "running"
-                all += Talk(chat["conversation"].text, Kind.Server, chat["name"].text, null, words(message, if (from.startsWith("mc:")) from.drop(3) else null) ?: if (on) "${chat["players"].all.size} playing" else "Asleep", if (chat["muted"].on) 0 else chat["unread"].int, message["at"].date, on)
+                val inside = maxOf(chat["players"].all.size, chat["online"].int)
+                // How it is, over what was said last.
+                val state = if (!on) "Asleep" else if (inside == 0) "Nobody in the game" else "$inside in the game"
+                all += Talk(chat["conversation"].text, Kind.Server, chat["name"].text, null, listOfNotNull(state, words(message, if (from.startsWith("mc:")) from.drop(3).removePrefix(".") else null)).joinToString("\n"), if (chat["muted"].on) 0 else chat["unread"].int, message["at"].date, on)
             }
             val party = friends["party"]
             if (party.exists) {
                 val message = friends["partyChat"]["last"]
                 val from = party["membersShown"].all.firstOrNull { it["code"] == message["from"] }?.get("name")?.text
-                all += Talk("party:${party["id"].text}", Kind.Group, party["name"].some ?: "Your group", null, words(message, from) ?: "${party["members"].all.size} people", friends["partyChat"]["unread"].int, message["at"].date ?: party["created"].date, true)
+                all += Talk("party:${party["id"].text}", Kind.Group, party["name"].some ?: "Your group", null, words(message, from) ?: "${party["members"].all.size} people", friends["partyChat"]["unread"].int, message["at"].date ?: party["created"].date, true, party["membersShown"].all.filter { !it["me"].on }.map { Member(it["name"].text, it["face"].some) })
             }
             for (friend in friends["friends"].all) {
                 val id = "friend:${friend["code"].text}"
@@ -116,7 +133,7 @@ fun TalkRow(talk: Talk) {
     Line(talk.name, talk.sub, Modifier.opens(route).row { Wisp.open(route) }, lead = {
         when (talk.kind) {
             Talk.Kind.Server -> Box(Modifier.width(44.dp), Alignment.Center) { Lantern(talk.lit) }
-            Talk.Kind.Group -> Pic("g-pair", 48.dp)
+            Talk.Kind.Group -> Faces(talk.members)
             Talk.Kind.Friend -> Face(talk.name, talk.face)
         }
     }) {
@@ -127,51 +144,174 @@ fun TalkRow(talk: Talk) {
     }
 }
 
+/** The faces of a few people, close together: that's a group. */
+@Composable
+private fun Faces(members: List<Talk.Member>) = Box(Modifier.size(44.dp, 48.dp), Alignment.Center) {
+    val few = members.take(3)
+    val spots = when (few.size) {
+        1 -> listOf(0 to 0)
+        2 -> listOf(-9 to -7, 9 to 7)
+        else -> listOf(0 to -10, -11 to 9, 11 to 9)
+    }
+    if (few.isEmpty()) Pic("g-pair", 44.dp)
+    few.forEachIndexed { at, one -> Face(one.name, one.face, if (few.size == 1) 38.dp else 27.dp, Modifier.offset(spots[at].first.dp, spots[at].second.dp)) }
+}
+
 private val JSON.isOn get() = this["status"]["state"].text.let { it.isNotEmpty() && it != "offline" }
 
 @Composable
 fun Friends() {
-    var adding by remember { mutableStateOf(false) }
     var naming by remember { mutableStateOf(false) }
+    var writing by remember { mutableStateOf(false) }
     var group by remember { mutableStateOf("") }
     val friends = Wisp.friends
-    TabPage(Tab.Friends, "Friends", 62.dp) {
+    val calm = LocalCalm.current
+    TabPage(Tab.Friends, if (Wisp.chatting) "Chats" else "Friends", 62.dp) {
         Top("Friends", true) {
-            if (friends["enabled"].on) Press("Add friend", Kind.Wood, small = true) { adding = true }
+            if (friends["enabled"].on) { if (Wisp.chatting) Press("Write", Kind.Wood, small = true) { writing = true } else Press("Add friend", Kind.Wood, small = true) { Wisp.adding = true } }
             WhoButton(Modifier.padding(start = 6.dp))
         }
         Column(Modifier.padding(horizontal = 18.dp)) {
-            if (Wisp.computers.none { !it.isHere }) return@Column Empty("g-pair", "Friends come with your computer", "Link it under You, and your friends and chats are here too.")
+            if (!Wisp.linked && !Wisp.own.exists) {
+                Empty("g-pair", "Who are you?", "Go by your gamertag, or link your computer to have the friends you have there.")
+                Press("Use my gamertag", modifier = Modifier.padding(top = 12.dp).fillMaxWidth()) { Wisp.naming = true }
+                Press("Link my computer", Kind.Wood, Modifier.padding(top = 10.dp).fillMaxWidth()) { Wisp.linking = true }
+                return@Column
+            }
             if (!friends.exists) return@Column Waiting()
             if (!friends["enabled"].on) return@Column Empty("g-pair", "Friends is off", "Turn it on in Wisp on ${if (Wisp.several) Wisp.computer(Wisp.account["computer"].text)?.name ?: "your computer" else "your computer"}, under Friends. It shows here by itself.")
-            Waiters()
-            val talks = Talk.list(friends)
-            if (talks.isNotEmpty()) {
-                Heading("Chats")
-                Frame { talks.forEach { key(it.id) { TalkRow(it) } } }
-            }
-            Heading("People")
-            val people = friends["friends"].all
-            if (people.isEmpty()) Empty("g-wave", "Nobody yet", "Add a friend with their code or their Minecraft name.") else Frame {
-                gradually(people.sortedWith(compareBy({ Presence.rank(it) }, { it["name"].text.lowercase() }))).forEach { friend ->
-                    val route = Route.Friend(friend["code"].text)
-                    key(route.code) {
-                        Line(friend["name"].text, Presence.words(friend), Modifier.opens(route).row { Wisp.open(route) }, lead = { Face(friend["name"].text, friend["profile"]["face"].some, modifier = Modifier.alpha(if (friend.isOn) 1f else 0.6f)) }) { Lantern(friend.isOn, 16.dp) }
-                    }
-                }
-            }
-            if (!friends["party"].exists) Press("Start a group", Kind.Wood, Modifier.padding(top = 18.dp).fillMaxWidth()) { naming = true }
-            if (friends["outgoing"].all.isNotEmpty()) {
-                Heading("Waiting for an answer")
-                Frame { friends["outgoing"].all.forEach { one -> Line(one["profile"]["name"].some ?: "A player", "Asked ${agoSaid(one["at"].date)}", lead = { Face(one["profile"]["name"].text, one["profile"]["face"].some, 36.dp) }) } }
+            Sides()
+            AnimatedContent(Wisp.chatting, transitionSpec = {
+                val way = if (targetState) 1 else -1
+                if (calm) fadeIn() togetherWith fadeOut() else (slideInHorizontally(spring(dampingRatio = 0.86f, stiffness = 420f)) { way * it / 9 } + fadeIn(tween(180, 50))) togetherWith (slideOutHorizontally(tween(160)) { -way * it / 9 } + fadeOut(tween(110))) using SizeTransform(clip = false)
+            }, label = "side") { chats ->
+                Column(Modifier.fillMaxWidth()) { if (chats) Chats({ writing = true }) { naming = true } else People { Wisp.adding = true } }
             }
         }
     }
-    ClothSheet(adding, { adding = false }) { AddFriend() }
+    ClothSheet(Wisp.adding, { Wisp.adding = false }) { AddFriend() }
+    ClothSheet(writing, { writing = false }) { WriteTo { writing = false } }
     ClothSheet(naming, { naming = false }) {
         SheetTitle("Start a group", "A chat for a few of you. Then ask friends in from their page.")
         Field("Name of the group", group, { group = it }, names = false)
         Press("Start it", modifier = Modifier.padding(top = 14.dp).fillMaxWidth(), enabled = group.isNotBlank()) { naming = false; go { Wisp.friend("create_party", json("name" to group.trim())) } }
+    }
+}
+
+/** The page's two sides: who your friends are, and what's being said. */
+@Composable
+private fun Sides() = Row(Modifier.fillMaxWidth().padding(top = 14.dp), Arrangement.spacedBy(8.dp)) {
+    @Composable fun plate(name: String, chats: Boolean, count: Int) {
+        val on = Wisp.chatting == chats
+        Box(Modifier.weight(1f)) {
+            Press(name, if (on) Kind.Paper else Kind.Wood, Modifier.fillMaxWidth().semantics { selected = on }, small = true) { if (!on) { Feel.play(Cue.Tick); Wisp.chatting = chats } }
+            // What's on this side is on screen already.
+            Seal(if (on) 0 else count, Modifier.align(Alignment.TopEnd).offset(3.dp, (-8).dp))
+        }
+    }
+    plate("Friends", false, Wisp.waiting)
+    plate("Chats", true, Wisp.unreadChats)
+}
+
+// MARK: Friends, by what they're doing
+
+private fun ordered(friends: List<JSON>) = friends.sortedWith(compareBy({ Presence.rank(it) }, { it["name"].text.lowercase() }))
+
+@Composable
+private fun ColumnScope.People(add: () -> Unit) {
+    var everyone by remember { mutableStateOf(false) }
+    val friends = Wisp.friends
+    val all = ordered(friends["friends"].all)
+    val (dear, rest) = all.partition { it["favorite"].on }
+    @Composable fun section(name: String, who: List<JSON>) {
+        if (who.isEmpty()) return
+        Heading(name)
+        Frame { who.forEach { key(it["code"].text) { FriendRow(it) } } }
+    }
+    Waiters()
+    if (all.isEmpty()) {
+        Empty("g-wave", "Nobody yet", "Add a friend with their code, their Minecraft name or their gamertag.")
+        Press("Add a friend", modifier = Modifier.padding(top = 12.dp).fillMaxWidth(), press = add)
+    }
+    section("Favourites", dear)
+    section("Playing", rest.filter { it["status"]["state"].text == "playing" })
+    section("On Wisp", rest.filter { it["status"]["state"].text == "online" })
+    // Who was here last comes first.
+    val away = rest.filter { !it.isOn }.sortedByDescending { it["lastSeen"].date?.time ?: 0 }
+    if (away.isNotEmpty()) {
+        Heading("Not here")
+        Frame {
+            (if (everyone) gradually(away) else away.take(if (away.size <= 8) 8 else 6)).forEach { key(it["code"].text) { FriendRow(it) } }
+            if (!everyone && away.size > 8) More(away.size) { everyone = true }
+        }
+    }
+    if (friends["outgoing"].all.isNotEmpty()) {
+        Heading("Waiting for an answer")
+        Frame { friends["outgoing"].all.forEach { one -> Line(one["profile"]["name"].some ?: "A player", "Asked ${agoSaid(one["at"].date)}", lead = { Face(one["profile"]["name"].text, one["profile"]["face"].some, 36.dp) }) } }
+    }
+}
+
+/** A friend: the row is them, the plate at its end goes straight to your chat. */
+@Composable
+private fun FriendRow(friend: JSON) {
+    val route = Route.Friend(friend["code"].text)
+    val name = friend["name"].text
+    val unread = if (friend["muted"].on) 0 else friend["unread"].int
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Line(name, Presence.words(friend), Modifier.weight(1f).opens(route).row { Wisp.open(route) }, lead = { Face(name, friend["profile"]["face"].some, modifier = Modifier.alpha(if (friend.isOn) 1f else 0.55f)) })
+        Box(Modifier.padding(end = 9.dp)) {
+            Press("Chat", if (unread > 0) Kind.Paper else Kind.Wood, Modifier.semantics { contentDescription = "Chat with $name" }, small = true) { Wisp.open(Route.Chat("friend:${route.code}")) }
+            Seal(unread, Modifier.align(Alignment.TopEnd).offset(7.dp, (-8).dp))
+        }
+    }
+}
+
+@Composable
+private fun More(count: Int, open: () -> Unit) = Box(Modifier.fillMaxWidth().row(press = open).heightIn(min = 50.dp), Alignment.Center) { Text("Show all $count", style = fig(15.5, Bold, Ink.amber)) }
+
+// MARK: Chats, by who reads them
+
+@Composable
+private fun ColumnScope.Chats(write: () -> Unit, start: () -> Unit) {
+    var all by remember { mutableStateOf(false) }
+    val talks = Talk.list(Wisp.friends).groupBy { it.kind }
+    val friends = talks[Talk.Kind.Friend].orEmpty()
+    val group = talks[Talk.Kind.Group].orEmpty()
+    val servers = talks[Talk.Kind.Server].orEmpty()
+    // A heading that says how much is new under it.
+    @Composable fun head(text: String, under: List<Talk>) = Row(horizontalArrangement = Arrangement.spacedBy(9.dp), verticalAlignment = Alignment.CenterVertically) {
+        Heading(text)
+        Seal(under.sumOf { it.unread }, Modifier.padding(top = 17.dp))
+    }
+    head("With friends", friends)
+    Frame {
+        if (friends.isEmpty()) Line("Write to someone", "Only the two of you read it", Modifier.row(press = write), lead = { Pic("g-wave", 44.dp) }) { Chevron() }
+        friends.take(if (all) friends.size else if (friends.size <= 6) 6 else 5).forEach { key(it.id) { TalkRow(it) } }
+        if (!all && friends.size > 6) More(friends.size) { all = true }
+    }
+    head("Your group", group)
+    Frame { if (group.isEmpty()) Line("Start a group", "One chat for a few friends", Modifier.row(press = start), lead = { Pic("g-pair", 44.dp) }) { Chevron() } else group.forEach { TalkRow(it) } }
+    if (servers.isNotEmpty()) {
+        head("Server chats", servers)
+        Frame { servers.forEach { key(it.id) { TalkRow(it) } } }
+        Small("Everyone on the server reads these, in the game too.")
+    }
+}
+
+/** Picking who to write to. */
+@Composable
+private fun ColumnScope.WriteTo(done: () -> Unit) {
+    var name by remember { mutableStateOf("") }
+    val all = ordered(Wisp.friends["friends"].all)
+    val found = all.filter { it["name"].text.contains(name.trim(), true) || it["profile"]["name"].text.contains(name.trim(), true) }
+    SheetTitle("Write to")
+    if (all.isEmpty()) Empty("g-wave", "Nobody yet", "Add a friend first, on the Friends side.")
+    if (all.size > 8) Field("Find a friend", name, { name = it }, Modifier.padding(bottom = 10.dp))
+    if (found.isNotEmpty()) Frame {
+        found.forEach { friend ->
+            val code = friend["code"].text
+            key(code) { Line(friend["name"].text, Presence.words(friend), Modifier.row { done(); Wisp.open(Route.Chat("friend:$code")) }, lead = { Face(friend["name"].text, friend["profile"]["face"].some, modifier = Modifier.alpha(if (friend.isOn) 1f else 0.55f)) }) { Chevron() } }
+        }
     }
 }
 
@@ -187,8 +327,8 @@ private fun ColumnScope.AddFriend() {
         looking = true
         found = emptyList()
         go {
-            // Codes have dashes or are long; names are at most 16 letters.
-            val code = "-" in said || said.length > 16
+            // Codes have dashes or are long; names are at most 20 letters.
+            val code = "-" in said || said.length > 20
             Wisp.attempt {
                 val answer = Engine.call("friend", json("method" to if (code) "look_up_friend" else "find_friends_by_name", "params" to json((if (code) "code" else "name") to said)))
                 found = if (code) listOf(answer) else answer.all
@@ -200,7 +340,7 @@ private fun ColumnScope.AddFriend() {
     SheetTitle("Add a friend")
     Wisp.friends["friendCode"].some?.let { Copy("Your friend code", it, Modifier.padding(bottom = 8.dp)) }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Field("Code or Minecraft name", text, { text = it }, Modifier.weight(1f), done = ::look)
+        Field("Code, name or gamertag", text, { text = it }, Modifier.weight(1f), done = ::look)
         Press("Find", small = true, enabled = text.isNotBlank() && !looking) { look() }
     }
     if (looking) Waiting()
@@ -239,7 +379,7 @@ fun FriendPage(code: String) {
         Press("Message", modifier = Modifier.padding(top = 18.dp).fillMaxWidth().opens(chat)) { Wisp.open(chat) }
         if (friend["hosting"].all.isNotEmpty()) {
             Heading("Hosting")
-            Frame { friend["hosting"].all.forEach { server -> Line(server["name"].text, "${server["players"].int} of ${server["maxPlayers"].int} playing. Join it from Wisp on your computer.", lead = { Lantern(server["online"].on, modifier = Modifier.padding(horizontal = 3.dp)) }) } }
+            Frame { friend["hosting"].all.forEach { FriendServerRow(FriendDoor(name, it), says = false) } }
         }
         Heading("Ask over")
         // Another computer's servers are asked to by who you are there.
@@ -257,7 +397,7 @@ fun FriendPage(code: String) {
         }
         Row(Modifier.padding(top = 26.dp), Arrangement.spacedBy(10.dp)) {
             Press("Remove", Kind.Danger, Modifier.weight(1f)) { ask("Remove", "remove_friend", "You won't see each other any more. You can add them again.") }
-            Press("Block", Kind.Danger, Modifier.weight(1f)) { ask("Block", "block_friend", "They can't ask or write to you again. Unblock them in Wisp on your computer.") }
+            Press("Block", Kind.Danger, Modifier.weight(1f)) { ask("Block", "block_friend", "They can't ask or write to you again. Unblock them ${if (Wisp.isOwn) "on the You page" else "in Wisp on your computer"}.") }
         }
     }
     ClothSheet(naming, { naming = false }) {
@@ -302,7 +442,7 @@ fun Chat(conversation: String) {
     }
     val running = server["state"].text == "running"
     val here = when {
-        isServer -> if (!running) "The server is asleep" else if (people.isEmpty()) "Nobody in the game" else "${people.size} in the game right now"
+        isServer -> maxOf(people.size, server["online"].int).let { inside -> if (!running) "The server is asleep" else if (inside == 0) "Nobody in the game" else "$inside in the game right now" }
         isGroup -> "${people.size + 1} people"
         else -> Presence.words(friend)
     }
@@ -372,7 +512,7 @@ fun Chat(conversation: String) {
             }
             if (messages == null) Waiting(Modifier.align(Alignment.Center)) else if (list.isEmpty()) Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
                 Pic("g-map", 120.dp)
-                Text("Say something first", style = fig(16, color = Ink.soft))
+                Text(if (!isServer || server["canSend"].on) "Say something first" else "Nothing to read here yet", style = fig(16, color = Ink.soft))
             }
             ChatTop(title, here, !isServer || running, people, { about = it }) { close -> ChatMenu(conversation, title, server, friend, close) }
             // The ghost looks over the edge, and ducks while you write.
@@ -389,7 +529,11 @@ fun Chat(conversation: String) {
                 }
             }
             if (!isServer || server["canSend"].on) WriteBar(if (isServer) "Message everyone on it" else "Message", text, { text = it }, multiline = true, send = ::say)
-            else Text(server["why"].some ?: "You can read here, but not write.", Modifier.fillMaxWidth().padding(vertical = 14.dp), style = fig(14.5, color = Ink.soft), textAlign = TextAlign.Center)
+            else if (running && server["proof"].exists) {
+                val host = friends["friends"].all.firstOrNull { it["code"].text == server["host"].text } ?: JSON.Null
+                val door = host["hosting"].all.firstOrNull { it["id"].text == server["serverId"].text }?.let { FriendDoor(host["name"].text, it) }?.takeIf { it.address != null }
+                SayNumber(server["proof"].text, server["hostName"].some ?: "the host", door?.let { it::join })
+            } else Text(server["why"].some ?: "You can read here, but not write.", Modifier.fillMaxWidth().padding(vertical = 14.dp), style = fig(14.5, color = Ink.soft), textAlign = TextAlign.Center)
         }
     }
     ClothSheet(about, { about = null }) { key ->
@@ -584,7 +728,7 @@ fun You() {
                     Face(friends["profile"]["name"].text, friends["profile"]["face"].some, 66.dp)
                     Column(Modifier.weight(1f)) {
                         Text(friends["profile"]["name"].text, style = pix(24))
-                        if (Wisp.several) Wisp.computer(Wisp.account["computer"].text)?.let { Text("On ${it.name}", style = fig(14.5, color = Ink.soft)) }
+                        if (Wisp.isOwn) Text("On this phone", style = fig(14.5, color = Ink.soft)) else if (Wisp.several) Wisp.computer(Wisp.account["computer"].text)?.let { Text("On ${it.name}", style = fig(14.5, color = Ink.soft)) }
                     }
                     if (Wisp.several) Box {
                         Press("Switch", Kind.Wood, small = true) { Wisp.choosing = true }
@@ -598,7 +742,8 @@ fun You() {
                     friends["friendCode"].some?.let { Copy("Your friend code", it) }
                 }
             }
-            Heading("Your computers")
+            if (Wisp.isOwn) Mine(friends)
+            Heading(if (Wisp.own.exists) "Your computers" else "Computers and accounts")
             Frame {
                 Wisp.computers.filter { !it.isHere }.forEach { computer ->
                     key(computer.id) {
@@ -615,9 +760,27 @@ fun You() {
                         }
                     }
                 }
-                Line(if (Wisp.computers.none { !it.isHere }) "Link a computer" else "Link another computer", null, Modifier.row { Wisp.linking = true }, lead = { Pic("i-plus", Modifier.padding(horizontal = 5.dp).size(28.dp)) }) { Chevron() }
+                Line(if (Wisp.linked) "Link another computer" else "Link a computer", if (Wisp.linked) null else "Run its servers from here", Modifier.row { Wisp.linking = true }, lead = { Pic("i-plus", Modifier.padding(horizontal = 5.dp).size(28.dp)) }) { Chevron() }
+                if (!Wisp.own.exists) Line("Add your Bedrock account", "With your gamertag, on this phone", Modifier.row { Wisp.naming = true }, lead = { Pic("i-plus", Modifier.padding(horizontal = 5.dp).size(28.dp)) }) { Chevron() }
             }
-            Small("Your computer has to be on, with Wisp open, for its servers. Friends and groups work without it.")
+            if (Wisp.linked) Small("Your computer has to be on, with Wisp open, for its servers. Friends and groups work without it.")
         }
     }
+}
+
+/** What only this phone's own account sets here: a computer's has it in Wisp there. */
+@Composable
+private fun Mine(friends: JSON) {
+    Heading("Your gamertag")
+    Frame {
+        Line("Change it", friends["profile"]["name"].text, Modifier.row { Wisp.naming = true }) { Chevron() }
+        Switch("Friends find you by it", "Off, they need your friend code.", friends["findableByName"].on) { go { Wisp.friend("set_findable_by_name", json("on" to it)) } }
+        Switch("Say when you've read", "Off, you don't see it of others either.", friends["readReceipts"].on) { go { Wisp.friend("set_read_receipts", json("on" to it)) } }
+        Line("Remove this account", "Its friends and chats go with it", Modifier.row { Wisp.dropOwn() }) { Chevron() }
+    }
+    Small("A gamertag isn't proof of who someone is. With somebody new, compare friend codes.")
+    val blocked = friends["blocked"].all
+    if (blocked.isEmpty()) return
+    Heading("Blocked")
+    Frame { blocked.forEach { one -> key(one["code"].text) { Offer(one["name"].some ?: "A player", "Blocked ${agoSaid(one["at"].date)}", "Unblock") { go { Wisp.friend("unblock_friend", json("code" to one["code"]), "Unblocked") } } } } }
 }

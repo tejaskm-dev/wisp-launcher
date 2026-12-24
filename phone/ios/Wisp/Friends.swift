@@ -11,6 +11,12 @@ struct Talk: Identifiable, Equatable {
     var unread: Int
     var at: Date?
     var lit = false
+    /// Who's in a group, without you.
+    var members: [Member] = []
+    /// How a server is, over what was said last.
+    var state: String?
+
+    struct Member: Equatable { let name: String; var face: String? }
 
     static func list(_ friends: JSON) -> [Talk] {
         let last = Dictionary(friends.conversations.all.map { ($0.conversation.text, $0) }, uniquingKeysWith: { $1 }), me = friends.code.text
@@ -22,11 +28,12 @@ struct Talk: Identifiable, Equatable {
         }
         var all = friends.serverChats.all.map { chat in
             let from = chat.last.from.text
-            return Talk(id: chat.conversation.text, kind: .server, name: chat.name.text, sub: words(chat.last, from.hasPrefix("mc:") ? String(from.dropFirst(3)) : nil).nonEmpty ?? (chat.state.text == "running" ? "\(chat.players.all.count) playing" : "Asleep"), unread: chat.muted.on ? 0 : chat.unread.int, at: chat.last.at.date, lit: chat.state.text == "running")
+            let on = chat.state.text == "running", inside = max(chat.players.all.count, chat.online.int), state = !on ? "Asleep" : inside == 0 ? "Nobody in the game" : "\(inside) in the game"
+            return Talk(id: chat.conversation.text, kind: .server, name: chat.name.text, sub: words(chat.last, from.hasPrefix("mc:") ? String(from.dropFirst(from.hasPrefix("mc:.") ? 4 : 3)) : nil), unread: chat.muted.on ? 0 : chat.unread.int, at: chat.last.at.date, lit: on, state: state)
         }
         if friends.party.exists {
             let party = friends.party, message = friends.partyChat.last, from = party.membersShown.all.first { $0.code == message.from }?.name.text
-            all.append(Talk(id: "party:\(party.id.text)", kind: .group, name: party.name.some ?? "Your group", sub: words(message, from).nonEmpty ?? "\(party.members.all.count) people", unread: friends.partyChat.unread.int, at: message.at.date ?? party.created.date))
+            all.append(Talk(id: "party:\(party.id.text)", kind: .group, name: party.name.some ?? "Your group", sub: words(message, from).nonEmpty ?? "\(party.members.all.count) people", unread: friends.partyChat.unread.int, at: message.at.date ?? party.created.date, members: party.membersShown.all.filter { !$0.me.on }.map { Member(name: $0.name.text, face: $0.face.some) }))
         }
         for friend in friends.friends.all {
             let id = "friend:\(friend.code.text)", chat = last[id]
@@ -43,10 +50,10 @@ struct TalkRow: View {
     let talk: Talk
     var body: some View {
         Button { Wisp.shared.open(.chat(talk.id)) } label: {
-            Line(title: talk.name, sub: talk.sub) {
+            Line(title: talk.name, sub: [talk.state, talk.sub.nonEmpty].compactMap(\.self).joined(separator: "\n")) {
                 switch talk.kind {
                 case .server: Lantern(lit: talk.lit).frame(width: 44)
-                case .group: Pic("g-pair").frame(width: 48)
+                case .group: Faces(members: talk.members)
                 case .friend: Face(name: talk.name, face: talk.face)
                 }
             } end: {
@@ -61,9 +68,22 @@ struct TalkRow: View {
     }
 }
 
+/// The faces of a few people, close together: that's a group.
+struct Faces: View {
+    let members: [Talk.Member]
+    var body: some View {
+        if members.isEmpty { Pic("g-pair").frame(width: 48) } else {
+            let few = Array(members.prefix(3)), size: CGFloat = few.count == 1 ? 38 : 27
+            let spots: [CGSize] = few.count == 1 ? [.zero] : few.count == 2 ? [.init(width: -9, height: -7), .init(width: 9, height: 7)] : [.init(width: 0, height: -10), .init(width: -11, height: 9), .init(width: 11, height: 9)]
+            ZStack { ForEach(few.indices, id: \.self) { Face(name: few[$0].name, face: few[$0].face, size: size).offset(spots[$0]) } }.frame(width: 44, height: 48)
+        }
+    }
+}
+
 enum Presence {
     static func words(_ friend: JSON) -> String {
         if let note = friend.note.some { return note }
+        if friend.status.state.text != "playing", let server = friend.hosting.all.first { return "Hosting \(server.name.text)\(server.players.int > 0 ? ", \(server.players.int) playing" : "")" }
         switch friend.status.state.text {
         case "playing": return "Playing \(friend.status.world.some ?? friend.status.label.some ?? "Minecraft")"
         case "online": return ["away": "Away", "busy": "Busy"][friend.availability.text] ?? "On Wisp"
@@ -75,18 +95,21 @@ enum Presence {
 
 struct Friends: View {
     @State private var wisp = Wisp.shared
-    @State private var adding = false
     @State private var naming = false
+    @State private var writing = false
     @State private var group = ""
+    @Environment(\.calm) private var calm
 
     var body: some View {
-        let friends = wisp.friends, talks = Talk.list(friends)
+        let friends = wisp.friends
         ScrollViewReader { reader in
             ScrollView {
                 VStack(spacing: 0) {
                     Top(title: "Friends", lit: true) {
                         HStack(spacing: 8) {
-                            if friends.enabled.on { Button("Add friend") { adding = true }.buttonStyle(.shrine(.wood, small: true)) }
+                            if friends.enabled.on {
+                                if wisp.chatting { Button("Write") { writing = true }.buttonStyle(.shrine(.wood, small: true)) } else { Button("Add friend") { wisp.adding = true }.buttonStyle(.shrine(.wood, small: true)) }
+                            }
                             WhoButton()
                         }
                     }
@@ -95,27 +118,13 @@ struct Friends: View {
                         if !friends.exists { Waiting() } else if !friends.enabled.on {
                             Empty(ghost: "g-pair", title: "Friends is off", sub: "Turn it on in Wisp on \(wisp.several ? wisp.computer(wisp.account.computer.text)?.name ?? "your computer" : "your computer"), under Friends. It shows here by itself.")
                         } else {
-                            Waiters()
-                            if !talks.isEmpty {
-                                Heading("Chats")
-                                Frame { ForEach(talks) { TalkRow(talk: $0) } }
-                            }
-                            Heading("People")
-                            if friends.friends.all.isEmpty { Empty(ghost: "g-wave", title: "Nobody yet", sub: "Add a friend with their code or their Minecraft name.") } else {
-                                Frame {
-                                    ForEach(friends.friends.all.sorted { (Presence.rank($0), $0.name.text) < (Presence.rank($1), $1.name.text) }, id: \.["code"]) { friend in
-                                        Button { wisp.open(.friend(friend.code.text)) } label: {
-                                            Line(title: friend.name.text, sub: Presence.words(friend)) { Face(name: friend.name.text, face: friend.profile.face.some).opacity(friend.status.state.text == "offline" ? 0.6 : 1) } end: { Lantern(lit: friend.status.state.text != "offline", width: 16) }
-                                        }
-                                        .buttonStyle(RowButton())
-                                        .opens(.friend(friend.code.text))
-                                    }
+                            Sides()
+                            ZStack(alignment: .top) {
+                                if wisp.chatting {
+                                    Chats(talks: Talk.list(friends), write: { writing = true }, start: { naming = true }).transition(side(.trailing))
+                                } else {
+                                    People(add: { wisp.adding = true }).transition(side(.leading))
                                 }
-                            }
-                            if !friends.party.exists { Button("Start a group") { naming = true }.buttonStyle(.shrine(.wood, wide: true)).padding(.top, 18) }
-                            if !friends.outgoing.all.isEmpty {
-                                Heading("Waiting for an answer")
-                                Frame { ForEach(friends.outgoing.all, id: \.["code"]) { one in Line(title: one.profile.name.some ?? "A player", sub: "Asked \(agoSaid(one.at.date))") { Face(name: one.profile.name.text, face: one.profile.face.some, size: 36) } end: { EmptyView() } } }
                             }
                         }
                     }
@@ -125,15 +134,184 @@ struct Friends: View {
             }
             .ignoresSafeArea(edges: .top)
             .ducksDock()
-            .keepsName("Friends", after: 62)
+            .keepsName(wisp.chatting ? "Chats" : "Friends", after: 62)
             .onChange(of: wisp.toTop) { if wisp.tab == .friends { withAnimation { reader.scrollTo("top", anchor: .top) } } }
+            .onChange(of: wisp.chatting) { reader.scrollTo("top", anchor: .top) }
             .refreshable { wisp.readFriends() }
         }
-        .clothSheet(isPresented: $adding) { AddFriend() }
+        .clothSheet(isPresented: $wisp.adding) { AddFriend() }
+        .clothSheet(isPresented: $writing) { WriteTo() }
         .clothSheet(isPresented: $naming) {
             SheetTitle(title: "Start a group", sub: "A chat for a few of you. Then ask friends in from their page.")
             Field(placeholder: "Name of the group", text: $group)
             Button("Start it") { naming = false; Task { await wisp.friend("create_party", ["name": .string(group)]) } }.buttonStyle(.shrine(.paper, wide: true)).disabled(group.isEmpty).padding(.top, 14)
+        }
+    }
+
+    private func side(_ edge: HorizontalEdge) -> AnyTransition { calm ? .opacity : .offset(x: edge == .leading ? -40 : 40).combined(with: .opacity) }
+}
+
+/// The page's two sides: who your friends are, and what's being said.
+private struct Sides: View {
+    @State private var wisp = Wisp.shared
+    var body: some View {
+        HStack(spacing: 8) {
+            plate("Friends", chats: false, count: wisp.waiting)
+            plate("Chats", chats: true, count: wisp.unreadChats)
+        }
+        .padding(.top, 14)
+    }
+
+    private func plate(_ name: String, chats: Bool, count: Int) -> some View {
+        let on = wisp.chatting == chats
+        return Button(name) {
+            Feel.play(.tick)
+            withAnimation(.spring(duration: 0.36, bounce: 0.16)) { wisp.chatting = chats }
+        }
+        .buttonStyle(.shrine(on ? .paper : .wood, small: true, wide: true))
+        // What's on this side is on screen already.
+        .overlay(alignment: .topTrailing) { Seal(count: on ? 0 : count).offset(x: 3, y: -8) }
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+}
+
+// MARK: Friends, by what they're doing
+
+private struct People: View {
+    let add: () -> Void
+    @State private var wisp = Wisp.shared
+    @State private var everyone = false
+
+    var body: some View {
+        let friends = wisp.friends, all = friends.friends.all.sorted { (Presence.rank($0), $0.name.text.lowercased()) < (Presence.rank($1), $1.name.text.lowercased()) }
+        let dear = all.filter(\.favorite.on), rest = all.filter { !$0.favorite.on }
+        // Who was here last comes first.
+        let away = rest.filter { $0.status.state.text != "playing" && $0.status.state.text != "online" }.sorted { $0.lastSeen.int > $1.lastSeen.int }
+        VStack(alignment: .leading, spacing: 0) {
+            Waiters()
+            if all.isEmpty {
+                Empty(ghost: "g-wave", title: "Nobody yet", sub: "Add a friend with their code, their Minecraft name or their gamertag.")
+                Button("Add a friend", action: add).buttonStyle(.shrine(.paper, wide: true)).padding(.top, 12)
+            }
+            section("Favourites", dear)
+            section("Playing", rest.filter { $0.status.state.text == "playing" })
+            section("On Wisp", rest.filter { $0.status.state.text == "online" })
+            if !away.isEmpty {
+                Heading("Not here")
+                Frame {
+                    ForEach(everyone || away.count <= 8 ? away : Array(away.prefix(6)), id: \.["code"]) { FriendRow(friend: $0) }
+                    if !everyone, away.count > 8 { More(count: away.count) { everyone = true } }
+                }
+            }
+            if !friends.outgoing.all.isEmpty {
+                Heading("Waiting for an answer")
+                Frame { ForEach(friends.outgoing.all, id: \.["code"]) { one in Line(title: one.profile.name.some ?? "A player", sub: "Asked \(agoSaid(one.at.date))") { Face(name: one.profile.name.text, face: one.profile.face.some, size: 36) } end: { EmptyView() } } }
+            }
+        }
+        .animation(.spring(duration: 0.4), value: all.map { "\($0.code.text)\($0.status.state.text)\($0.favorite.on)" })
+    }
+
+    @ViewBuilder private func section(_ name: String, _ who: [JSON]) -> some View {
+        if !who.isEmpty {
+            Heading(name)
+            Frame { ForEach(who, id: \.["code"]) { FriendRow(friend: $0) } }
+        }
+    }
+}
+
+/// A friend: the row is them, the plate at its end goes straight to your chat.
+private struct FriendRow: View {
+    let friend: JSON
+    var body: some View {
+        let code = friend.code.text, off = friend.status.state.text == "offline", unread = friend.muted.on ? 0 : friend.unread.int
+        HStack(spacing: 8) {
+            Button { Wisp.shared.open(.friend(code)) } label: {
+                Line(title: friend.name.text, sub: Presence.words(friend)) {
+                    Face(name: friend.name.text, face: friend.profile.face.some).opacity(off ? 0.55 : 1)
+                } end: { EmptyView() }
+            }
+            .buttonStyle(RowButton())
+            .opens(.friend(code))
+            Button("Chat") { Wisp.shared.open(.chat("friend:\(code)")) }
+                .buttonStyle(.shrine(unread > 0 ? .paper : .wood, small: true))
+                .overlay(alignment: .topTrailing) { Seal(count: unread).offset(x: 7, y: -8) }
+                .accessibilityLabel("Chat with \(friend.name.text)")
+        }
+    }
+}
+
+private struct More: View {
+    let count: Int
+    let open: () -> Void
+    var body: some View {
+        Button { Feel.play(.tap); withAnimation(.spring(duration: 0.4)) { open() } } label: { Text("Show all \(count)").font(.fig(15.5, .bold)).foregroundStyle(Color.amber).frame(maxWidth: .infinity, minHeight: 50) }.buttonStyle(RowButton())
+    }
+}
+
+// MARK: Chats, by who reads them
+
+private struct Chats: View {
+    let talks: [Talk]
+    let write: () -> Void
+    let start: () -> Void
+    @State private var all = false
+
+    var body: some View {
+        let friends = talks.filter { $0.kind == .friend }, group = talks.first { $0.kind == .group }, servers = talks.filter { $0.kind == .server }
+        VStack(alignment: .leading, spacing: 0) {
+            Head("With friends", friends)
+            if friends.isEmpty {
+                Frame { Button(action: write) { Line(title: "Write to someone", sub: "Only the two of you read it") { Pic("g-wave").frame(width: 48) } end: { Chevron() } }.buttonStyle(RowButton()) }
+            } else {
+                Frame {
+                    ForEach(all || friends.count <= 6 ? friends : Array(friends.prefix(5))) { TalkRow(talk: $0) }
+                    if !all, friends.count > 6 { More(count: friends.count) { all = true } }
+                }
+            }
+            Head("Your group", group.map { [$0] } ?? [])
+            Frame {
+                if let group { TalkRow(talk: group) } else {
+                    Button(action: start) { Line(title: "Start a group", sub: "One chat for a few friends") { Pic("g-pair").frame(width: 48) } end: { Chevron() } }.buttonStyle(RowButton())
+                }
+            }
+            if !servers.isEmpty {
+                Head("Server chats", servers)
+                Frame { ForEach(servers) { TalkRow(talk: $0) } }
+                Small("Everyone on the server reads these, in the game too.")
+            }
+        }
+    }
+
+    /// A heading that says how much is new under it.
+    private func Head(_ text: String, _ talks: [Talk]) -> some View {
+        HStack(spacing: 9) {
+            Heading(text).fixedSize()
+            Seal(count: talks.reduce(0) { $0 + $1.unread }).padding(.top, 17)
+            Spacer()
+        }
+    }
+}
+
+/// Picking who to write to.
+private struct WriteTo: View {
+    @State private var wisp = Wisp.shared
+    @State private var name = ""
+    @Environment(\.dismiss) private var dismiss
+    var body: some View {
+        let all = wisp.friends.friends.all.sorted { (Presence.rank($0), $0.name.text.lowercased()) < (Presence.rank($1), $1.name.text.lowercased()) }
+        let found = name.isEmpty ? all : all.filter { $0.name.text.localizedCaseInsensitiveContains(name) || $0.profile.name.text.localizedCaseInsensitiveContains(name) }
+        SheetTitle(title: "Write to")
+        if all.isEmpty { Empty(ghost: "g-wave", title: "Nobody yet", sub: "Add a friend first, on the Friends side.") }
+        if all.count > 8 { Field(placeholder: "Find a friend", text: $name).autocorrectionDisabled().padding(.bottom, 10) }
+        if !found.isEmpty {
+            Frame {
+                ForEach(found, id: \.["code"]) { friend in
+                    Button { dismiss(); wisp.open(.chat("friend:\(friend.code.text)")) } label: {
+                        Line(title: friend.name.text, sub: Presence.words(friend)) { Face(name: friend.name.text, face: friend.profile.face.some).opacity(friend.status.state.text == "offline" ? 0.55 : 1) } end: { Chevron() }
+                    }
+                    .buttonStyle(RowButton())
+                }
+            }
         }
     }
 }
@@ -159,7 +337,7 @@ private struct AddFriend: View {
         SheetTitle(title: "Add a friend")
         if let code = wisp.friends.friendCode.some { Copy(label: "Your friend code", value: code).padding(.bottom, 8) }
         HStack(spacing: 8) {
-            Field(placeholder: "Their code or Minecraft name", text: $text).textInputAutocapitalization(.never).autocorrectionDisabled().onSubmit(look)
+            Field(placeholder: "Their code, name or gamertag", text: $text).textInputAutocapitalization(.never).autocorrectionDisabled().onSubmit(look)
             Button("Find", action: look).buttonStyle(.shrine(.paper, small: true)).disabled(text.isEmpty || looking)
         }
         if looking { Waiting() }
@@ -181,8 +359,8 @@ private struct AddFriend: View {
         looking = true
         found = []
         Task {
-            // Codes have dashes or are long; names are at most 16 letters.
-            let code = said.contains("-") || said.count > 16
+            // Codes have dashes or are long; names are at most 20 letters.
+            let code = said.contains("-") || said.count > 20
             await wisp.attempt {
                 let answer = try await Engine.call("friend", ["method": code ? "look_up_friend" : "find_friends_by_name", "params": code ? ["code": .string(said)] : ["name": .string(said)]])
                 found = code ? [answer] : answer.all
@@ -213,7 +391,7 @@ struct FriendPage: View {
             Button("Message") { wisp.open(.chat("friend:\(code)")) }.buttonStyle(.shrine(.paper, wide: true)).opens(.chat("friend:\(code)")).padding(.top, 18)
             if !friend.hosting.all.isEmpty {
                 Heading("Hosting")
-                Frame { ForEach(friend.hosting.all, id: \.["id"]) { server in Line(title: server.name.text, sub: "\(server.players.int) of \(server.maxPlayers.int) playing. Join it from Wisp on your computer.") { Lantern(lit: server.online.on).padding(.horizontal, 3) } end: { EmptyView() } } }
+                Frame { ForEach(friend.hosting.all, id: \.["id"]) { server in FriendServerRow(host: friend.name.text, server: server, says: false) } }
             }
             // Another computer's servers are asked to by who you are there.
             let mine = wisp.everyServer.filter { wisp.computer($0.id.computer)?.reachable == true && (!wisp.several || $0.id.computer == wisp.account.computer.text) }
@@ -231,7 +409,7 @@ struct FriendPage: View {
             }
             HStack(spacing: 10) {
                 Button("Remove") { ask("Remove", "remove_friend", friend.name.text, "You won't see each other any more. You can add them again.") }.buttonStyle(.shrine(.danger, wide: true))
-                Button("Block") { ask("Block", "block_friend", friend.name.text, "They can't ask or write to you again. Unblock them in Wisp on your computer.") }.buttonStyle(.shrine(.danger, wide: true))
+                Button("Block") { ask("Block", "block_friend", friend.name.text, "They can't ask or write to you again. Unblock them \(wisp.isOwn ? "on the You page" : "in Wisp on your computer").") }.buttonStyle(.shrine(.danger, wide: true))
             }
             .padding(.top, 26)
         }
@@ -285,7 +463,10 @@ struct Chat: View {
     }
 
     private var here: String {
-        if isServer { return server.state.text == "running" ? (people.isEmpty ? "Nobody in the game" : "\(people.count) in the game right now") : "The server is asleep" }
+        if isServer {
+            let inside = max(people.count, server.online.int)
+            return server.state.text == "running" ? (inside == 0 ? "Nobody in the game" : "\(inside) in the game right now") : "The server is asleep"
+        }
         if isGroup { return "\(people.count + 1) people" }
         return Presence.words(friend)
     }
@@ -310,7 +491,7 @@ struct Chat: View {
         .defaultScrollAnchor(.bottom, for: .sizeChanges)
         .scrollDismissesKeyboard(.interactively)
         .overlay {
-            if messages?.isEmpty == true { VStack { Pic("g-map").frame(width: 120); Text("Say something first").font(.fig(16)).foregroundStyle(Color.soft) } } else if messages == nil { Waiting() }
+            if messages?.isEmpty == true { VStack { Pic("g-map").frame(width: 120); Text(!isServer || server.canSend.on ? "Say something first" : "Nothing to read here yet").font(.fig(16)).foregroundStyle(Color.soft) } } else if messages == nil { Waiting() }
         }
         .overlay(alignment: .top) { header }
         .safeAreaInset(edge: .bottom, spacing: 0) { write }
@@ -497,6 +678,10 @@ struct Chat: View {
                         Pic("g-map").frame(width: 62).offset(y: text.isEmpty ? 0 : 26).frame(width: 62, height: 45, alignment: .top).clipped().offset(x: -60, y: -42)
                             .animation(calm ? nil : .spring(duration: 0.45, bounce: 0.2), value: text.isEmpty)
                     }
+            } else if let number = server.proof.some, server.state.text == "running" {
+                let host = wisp.friends.friends.all.first { $0.code.text == server.host.text }
+                let card = host?.hosting.all.first { $0.id.text == server.serverId.text }
+                SayNumber(number: number, host: server.hostName.some ?? "the host", join: card.flatMap { card in card.phones.some.map { address in { wisp.joinHere(address) } } })
             } else { Text(server.why.some ?? "You can read here, but not write.").font(.fig(14.5)).foregroundStyle(Color.soft).frame(maxWidth: .infinity).padding(.vertical, 12) }
         }
         .padding(.horizontal, 12).padding(.top, 6).padding(.bottom, 8)
@@ -593,7 +778,7 @@ struct You: View {
                                 Face(name: friends.profile.name.text, face: friends.profile.face.some, size: 66)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(friends.profile.name.text).font(.pix(24, relativeTo: .title2)).foregroundStyle(Color.cream)
-                                    if wisp.several, let on = wisp.computer(wisp.account.computer.text) { Text("On \(on.name)").font(.fig(14.5)).foregroundStyle(Color.soft) }
+                                    if wisp.isOwn { Text("On this iPhone").font(.fig(14.5)).foregroundStyle(Color.soft) } else if wisp.several, let on = wisp.computer(wisp.account.computer.text) { Text("On \(on.name)").font(.fig(14.5)).foregroundStyle(Color.soft) }
                                 }
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 if wisp.several {
@@ -609,7 +794,8 @@ struct You: View {
                                 if let code = friends.friendCode.some { Copy(label: "Your friend code", value: code) }
                             }
                         }
-                        Heading("Your computers")
+                        if wisp.isOwn { mine(friends) }
+                        Heading(wisp.own.exists ? "Your computers" : "Computers and accounts")
                         Frame {
                             ForEach(wisp.computers) { computer in
                                 Menu {
@@ -621,9 +807,12 @@ struct You: View {
                                 }
                                 .buttonStyle(RowButton())
                             }
-                            Button { wisp.linking = true } label: { Line(title: "Link another computer") { Pic("i-plus").frame(width: 28).padding(.horizontal, 5) } end: { Chevron() } }.buttonStyle(RowButton())
+                            Button { wisp.linking = true } label: { Line(title: wisp.computers.isEmpty ? "Link a computer" : "Link another computer", sub: wisp.computers.isEmpty ? "Run its servers from here" : nil) { Pic("i-plus").frame(width: 28).padding(.horizontal, 5) } end: { Chevron() } }.buttonStyle(RowButton())
+                            if !wisp.own.exists {
+                                Button { wisp.naming = true } label: { Line(title: "Add your Bedrock account", sub: "With your gamertag, on this iPhone") { Pic("i-plus").frame(width: 28).padding(.horizontal, 5) } end: { Chevron() } }.buttonStyle(RowButton())
+                            }
                         }
-                        Small("Your computer has to be on, with Wisp open, for its servers. Friends and groups work without it.")
+                        if !wisp.computers.isEmpty { Small("Your computer has to be on, with Wisp open, for its servers. Friends and groups work without it.") }
                     }
                     .padding(.horizontal, 18)
                 }
@@ -633,6 +822,29 @@ struct You: View {
             .ducksDock()
             .keepsName("You", after: 62)
             .onChange(of: wisp.toTop) { if wisp.tab == .you { withAnimation { reader.scrollTo("top", anchor: .top) } } }
+        }
+    }
+
+    /// What only this phone's own account sets here: a computer's has it in Wisp there.
+    @ViewBuilder private func mine(_ friends: JSON) -> some View {
+        Heading("Your gamertag")
+        Frame {
+            Button { wisp.naming = true } label: { Line("Change it", sub: friends.profile.name.text) { Chevron() } }.buttonStyle(RowButton())
+            Switch(title: "Friends find you by it", sub: "Off, they need your friend code.", on: friends.findableByName.on) { on in Task { await wisp.friend("set_findable_by_name", ["on": .flag(on)]) } }
+            Switch(title: "Say when you've read", sub: "Off, you don't see it of others either.", on: friends.readReceipts.on) { on in Task { await wisp.friend("set_read_receipts", ["on": .flag(on)]) } }
+            Button { wisp.dropOwn() } label: { Line("Remove this account", sub: "Its friends and chats go with it") { Chevron() } }.buttonStyle(RowButton())
+        }
+        Small("A gamertag isn't proof of who someone is. With somebody new, compare friend codes.")
+        if !friends.blocked.all.isEmpty {
+            Heading("Blocked")
+            Frame {
+                ForEach(friends.blocked.all, id: \.["code"]) { one in
+                    HStack {
+                        Line(one.name.some ?? "A player", sub: "Blocked \(agoSaid(one.at.date))")
+                        Button("Unblock") { Task { await wisp.friend("unblock_friend", ["code": one.code], done: "Unblocked") } }.buttonStyle(.shrine(.wood, small: true))
+                    }
+                }
+            }
         }
     }
 

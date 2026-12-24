@@ -142,7 +142,7 @@ fun Root() {
     MaterialTheme(colours) {
         CompositionLocalProvider(LocalCalm provides calm, LocalDensity provides Density(density.density, minOf(density.fontScale, 1.5f))) {
             Box(Modifier.fillMaxSize().inked()) {
-                Crossfade(Wisp.computers.isEmpty() && !Here.alone && Wisp.ready, animationSpec = tween(400), label = "linked") { alone ->
+                Crossfade(Wisp.isNew && Wisp.ready, animationSpec = tween(400), label = "linked") { alone ->
                     if (alone) Welcome() else Box(Modifier.fillMaxSize()) {
                         BackHandler(Wisp.tab != Tab.Home && Wisp.path.isEmpty()) { Feel.play(Cue.Tap); Wisp.tab = Tab.Home }
                         Tab.entries.forEach { Kept(it) }
@@ -150,12 +150,14 @@ fun Root() {
                         Dock(bottom, Modifier.align(Alignment.BottomCenter).zIndex(2f).offset { IntOffset(0, away.roundToPx()) })
                     }
                 }
-                Notice(Modifier.align(Alignment.BottomCenter).imePadding().padding(bottom = bottom + if (Wisp.hidesDock || (Wisp.computers.isEmpty() && !Here.alone)) 74.dp else 112.dp))
+                Notice(Modifier.align(Alignment.BottomCenter).imePadding().padding(bottom = bottom + if (Wisp.hidesDock || Wisp.isNew) 74.dp else 112.dp))
                 Linking()
             }
             Asking()
             ClothSheet(Wisp.joining, { Wisp.joining = null }) { JoinSheet(it) }
             ClothSheet(Wisp.choosing, { Wisp.choosing = false }) { ChooseAccount() }
+            ClothSheet(Wisp.naming, { Wisp.naming = false }) { GamertagSheet() }
+            ClothSheet(Wisp.door, { Wisp.door = null }) { JoinFriend(it) }
         }
     }
     LaunchedEffect(Wisp.tab) {

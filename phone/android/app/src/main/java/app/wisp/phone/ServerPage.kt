@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
@@ -185,7 +187,8 @@ fun Copy(label: String, value: String, modifier: Modifier = Modifier) {
     Row(modifier.fillMaxWidth().padding(start = 9.dp, end = 2.dp, top = 9.dp, bottom = 9.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(label, style = fig(13.5, color = Ink.soft))
-            SelectionContainer { Text(value, style = fig(16, Semi), maxLines = 2, overflow = TextOverflow.Ellipsis) }
+            // An address stays on one line, smaller if it has to be: broken in two it's easily typed wrong.
+            SelectionContainer { BasicText(value, style = fig(16, Semi), maxLines = 1, overflow = TextOverflow.Ellipsis, autoSize = TextAutoSize.StepBased(11.sp, 16.sp, 0.5.sp)) }
         }
         Press(if (copied) "Copied" else "Copy", small = true) { copy(value); copied = true; Feel.play(Cue.Done) }
         IconPress("i-link", "Share", 20.dp) {

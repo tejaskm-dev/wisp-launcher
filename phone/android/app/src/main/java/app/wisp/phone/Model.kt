@@ -108,8 +108,39 @@ object Wisp {
     /** Waiting for you where you aren't now. */
     val elsewhere get() = accounts.filter { !it["now"].on }.sumOf { it["waiting"].int }
 
+    /** The account that lives on this phone, if there is one. */
+    val own get() = accounts.firstOrNull { it["own"].on } ?: JSON.Null
+
+    /** Who you are now is this phone's own account. */
+    val isOwn get() = account["own"].on
+
+    /** Another computer is linked, not only this phone with servers of its own. */
+    val linked get() = computers.any { !it.isHere }
+
+    /** The engine said who you can be. */
+    private var toldWho by mutableStateOf(false)
+
+    /** Nobody yet: no computer, no servers here and no account. (Who you can be is only known a
+     *  moment after the app opens, so what it was last time stands until then.) */
+    val isNew get() = computers.isEmpty() && !Here.alone && !own.exists && (toldWho || !Taste.own)
+
+    /** The servers friends host right now. */
+    val hosted get() = friends["friends"].all.flatMap { friend -> friend["hosting"].all.map { FriendDoor(friend["name"].text, it) } }
+
     /** Picking who to be. */
     var choosing by mutableStateOf(false)
+
+    /** Typing the gamertag this phone's own account goes by. */
+    var naming by mutableStateOf(false)
+
+    /** A friend's server you're about to join. */
+    var door by mutableStateOf<FriendDoor?>(null)
+
+    /** Adding a friend. */
+    var adding by mutableStateOf(false)
+
+    /** The Friends page is on its other side, the chats. */
+    var chatting by mutableStateOf(false)
     val progress = mutableStateMapOf<String, JSON>()
     val console = mutableStateMapOf<String, List<JSON>>()
 
@@ -268,6 +299,7 @@ object Wisp {
             "friends" -> {
                 linking = false
                 paths = paths + (Tab.Friends to emptyList())
+                chatting = parts.firstOrNull() == "chats"
                 tab = Tab.Friends
             }
             "server", "join" -> {
@@ -421,6 +453,8 @@ object Wisp {
     private fun takeAccounts(found: JSON) {
         val was = account["computer"].some
         accounts = found.all
+        toldWho = true
+        if (Taste.own != own.exists) Taste.own = own.exists
         if (was == null || was == account["computer"].text) return
         // Chats and people that are open belong to who you were.
         paths = paths.mapValues { (_, path) -> path.takeWhile { it !is Route.Chat && it !is Route.Friend } }
@@ -437,6 +471,33 @@ object Wisp {
         friends = now["friends"]
         noted()
         say("You're ${accountName(account)} now", cue = Cue.Bell)
+    }
+
+    /** Makes this phone's own account, and becomes it. */
+    suspend fun makeOwn(found: JSON): Boolean {
+        val first = !own.exists
+        val name = found["name"].text
+        return attempt {
+            val now = Engine.call("make_account", json("name" to name, "face" to found["face"]))
+            takeAccounts(now["accounts"])
+            friends = now["friends"]
+            noted()
+            if (first) { chatting = false; tab = Tab.Friends }
+            say(if (first) "You're $name. Now add a friend" else "You're $name now", cue = Cue.Bell)
+        }
+    }
+
+    fun dropOwn() {
+        val name = own["name"].text
+        question = Question("Remove $name?", "Your friends and chats as $name are deleted from this phone, and friends see you leave. It can't be undone.", "Remove it", "Keep it") {
+            scope.launch {
+                attempt {
+                    takeAccounts(Engine.call("forget_account"))
+                    readFriends()
+                    say("$name is gone from this phone")
+                }
+            }
+        }
     }
 
     /** The friends of the account a server's computer has: only they can be asked over from there. */
@@ -462,6 +523,12 @@ object Wisp {
 
     fun server(id: ServerID): JSON = servers[id.computer]?.firstOrNull { it["id"].text == id.id } ?: JSON.Null
     fun computer(id: String): Computer? = computers.firstOrNull { it.id == id }
+
+    /** Whether the friend whose server you help run seems to be there. Null when that isn't known. */
+    fun hostOn(server: JSON): Boolean? {
+        friends["friends"].all.firstOrNull { it["code"].text == server["host"].text }?.let { return it["status"]["state"].text != "offline" || it["hosting"].all.isNotEmpty() }
+        return if (server["hostOn"].exists) server["hostOn"].on else null
+    }
     fun here(id: ServerID) = computer(id.computer)?.reachable == true
 
     val everyServer: List<Pair<ServerID, JSON>>
@@ -566,13 +633,19 @@ object Wisp {
     }
 
     /** Friends' and servers' messages not read yet, and who waits for an answer. */
-    val unread: Int
+    val unread get() = unreadChats + waiting
+
+    /** What was said that wasn't read: friends, your group and servers. */
+    val unreadChats: Int
         get() {
             val muted = friends["friends"].all.filter { it["muted"].on }.map { "friend:${it["code"].text}" }.toSet()
             val chats = friends["conversations"].all.filter { it["conversation"].text !in muted && !it["conversation"].text.startsWith("party:") }.sumOf { it["unread"].int }
             val servers = friends["serverChats"].all.filter { !it["muted"].on }.sumOf { it["unread"].int }
-            return chats + servers + friends["partyChat"]["unread"].int + friends["incoming"].all.size + friends["invites"].all.size + serverInvites.count { mark(it) !in seen.invites }
+            return chats + servers + friends["partyChat"]["unread"].int
         }
+
+    /** Friends who ask you something. */
+    val waiting get() = friends["incoming"].all.size + friends["invites"].all.size + serverInvites.count { mark(it) !in seen.invites }
 
     // MARK: Getting around
 
@@ -665,10 +738,16 @@ object ComputerWay {
 }
 
 object Presence {
-    fun words(friend: JSON): String = friend["note"].some ?: when (friend["status"]["state"].text) {
+    fun words(friend: JSON): String = friend["note"].some ?: hosting(friend) ?: when (friend["status"]["state"].text) {
         "playing" -> "Playing ${friend["status"]["world"].some ?: friend["status"]["label"].some ?: "Minecraft"}"
         "online" -> when (friend["availability"].text) { "away" -> "Away"; "busy" -> "Busy"; else -> "On Wisp" }
         else -> friend["lastSeen"].date?.let { "Last here ${agoSaid(it)}" } ?: "Not here"
+    }
+
+    private fun hosting(friend: JSON): String? {
+        val server = friend["hosting"].all.firstOrNull() ?: return null
+        if (friend["status"]["state"].text == "playing") return null
+        return "Hosting ${server["name"].text}" + if (server["players"].int > 0) ", ${server["players"].int} playing" else ""
     }
 
     fun rank(friend: JSON) = (if (friend["favorite"].on) 0 else 4) + when (friend["status"]["state"].text) { "playing" -> 0; "online" -> 1; else -> 2 }

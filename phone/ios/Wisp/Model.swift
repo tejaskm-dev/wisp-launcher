@@ -68,7 +68,7 @@ final class Wisp {
     var newsBy: [String: [JSON]] = [:]
     var friends: JSON = .null { didSet { noted() } }
     /// Who you can be in Friends: one for every computer.
-    var accounts: [JSON] = []
+    var accounts: [JSON] = [] { didSet { UserDefaults.standard.set(own.exists, forKey: "own") } }
     var progress: [String: JSON] = [:]
     var console: [String: [JSON]] = [:]
     var typing: [String: (name: String, until: Date)] = [:]
@@ -85,8 +85,16 @@ final class Wisp {
     var toast: Toast?
     var question: Question?
     var linking = false
+    /// Typing the gamertag this phone's own account goes by.
+    var naming = false
+    /// A friend's server you're about to join.
+    var door: FriendDoor?
     /// Picking who to be.
     var choosing = false
+    /// Adding a friend.
+    var adding = false
+    /// The Friends page is on its other side, the chats.
+    var chatting = false
     var joining: ServerID?
 
     @ObservationIgnored private var reading: [String: Task<Void, Never>] = [:]
@@ -96,6 +104,13 @@ final class Wisp {
 
     var path: [Route] { paths[tab] ?? [] }
     var hidesDock: Bool { path.last?.hidesDock ?? false }
+
+    /// Nobody yet: no computer is linked, and this phone has no account of its own. (Who you can be
+    /// is only known a moment after the app opens, so what it was last time stands until then.)
+    var isNew: Bool { computers.isEmpty && !own.exists && !(accounts.isEmpty && !toldWho && UserDefaults.standard.bool(forKey: "own")) }
+    /// The engine said who you can be.
+    private(set) var toldWho = false
+    func whoIsKnown() { toldWho = true }
 
     // MARK: Starting
 
@@ -210,6 +225,7 @@ final class Wisp {
         case "friends":
             linking = false
             paths[.friends] = []
+            chatting = parts.first == "chats"
             tab = .friends
         case "server", "join":
             guard parts.count >= 2 else { return }
@@ -364,6 +380,12 @@ final class Wisp {
     func server(_ id: ServerID) -> JSON { servers[id.computer]?.first { $0.id.text == id.id } ?? .null }
     func computer(_ id: String) -> Computer? { computers.first { $0.id == id } }
 
+    /// Whether the friend whose server you help run seems to be there. Nil when that isn't known.
+    func hostOn(_ server: JSON) -> Bool? {
+        if let host = friends.friends.all.first(where: { $0.code.text == server.host.text }) { return host.status.state.text != "offline" || !host.hosting.all.isEmpty }
+        return server.hostOn.exists ? server.hostOn.on : nil
+    }
+
     var everyServer: [(id: ServerID, server: JSON)] {
         computers.flatMap { computer in (servers[computer.id] ?? []).map { (ServerID(computer: computer.id, id: $0.id.text), $0) } }
     }
@@ -432,12 +454,18 @@ final class Wisp {
     func left() { if path.isEmpty { saw(tab) } }
 
     /// Friends' and servers' messages not read yet, and who waits for an answer.
-    var unread: Int {
+    var unread: Int { unreadChats + waiting }
+
+    /// What was said that wasn't read: friends, your group and servers.
+    var unreadChats: Int {
         let muted = Set(friends.friends.all.filter(\.muted.on).map { "friend:\($0.code.text)" })
         let chats = friends.conversations.all.filter { !muted.contains($0.conversation.text) && !$0.conversation.text.hasPrefix("party:") }.reduce(0) { $0 + $1.unread.int }
         let servers = friends.serverChats.all.filter { !$0.muted.on }.reduce(0) { $0 + $1.unread.int }
-        return chats + servers + friends.partyChat.unread.int + friends.incoming.all.count + friends.invites.all.count + serverInvites.count { !invitesSeen.contains(Self.mark($0)) }
+        return chats + servers + friends.partyChat.unread.int
     }
+
+    /// Friends who ask you something.
+    var waiting: Int { friends.incoming.all.count + friends.invites.all.count + serverInvites.count { !invitesSeen.contains(Self.mark($0)) } }
 
     // MARK: Getting around
 
