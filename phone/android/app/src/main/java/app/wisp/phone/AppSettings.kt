@@ -26,30 +26,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 
-/** Before a computer is linked, there's one thing to do. */
-@Composable
-fun Welcome() {
-    var lit by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { delay(700); lit = true }
-    Box(Modifier.fillMaxSize().inked(), Alignment.BottomStart) {
-        Scene(lit, Modifier.fillMaxSize())
-        if (Taste.petals && !LocalCalm.current) Petals(Modifier.fillMaxSize())
-        Spacer(Modifier.fillMaxSize().shade(0.3f to Color.Transparent, 0.58f to Ink.ink.copy(alpha = 0.85f), 0.72f to Ink.ink))
-        Column(Modifier.navigationBarsPadding().padding(start = 22.dp, end = 22.dp, bottom = 26.dp)) {
-            Pic("wordmark", Modifier.height(72.dp))
-            Text("Your servers and friends, wherever you are.", Modifier.padding(top = 14.dp), style = fig(18))
-            Text("On your computer, open Wisp, go to Settings, then Phone, and press Link a phone.", Modifier.padding(top = 6.dp), style = fig(15.5, color = Ink.soft))
-            Mascot(true, 96.dp, Modifier.align(Alignment.End).padding(end = 18.dp).offset(y = 3.dp))
-            Press("Scan the code", modifier = Modifier.fillMaxWidth()) { Wisp.linking = true }
-            if (Here.can) Press("No computer? Host on this phone", Kind.Wood, Modifier.padding(top = 10.dp).fillMaxWidth()) {
-                Here.goAlone()
-                Wisp.open(Route.NewServer(Here.ID), Tab.Servers)
-            }
-            UpdateCard()
-        }
-    }
-}
-
 /** How the app itself behaves on this phone. A server's settings are on its own page. */
 @Composable
 fun AppSettings() {

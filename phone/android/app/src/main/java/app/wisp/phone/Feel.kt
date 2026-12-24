@@ -45,6 +45,10 @@ object Taste {
     var petals by flags[3]
     var signs by flags[4]
 
+    /** The way up to the shrine has been seen, so Wisp opens at its top. */
+    private val seen = Flag("welcomed", false)
+    var welcomed by seen
+
     /** soft, normal or loud */
     private val louds = Choice("loud", "normal")
     var loud by louds
@@ -56,6 +60,7 @@ object Taste {
     fun load(context: Context) {
         store = context.getSharedPreferences("taste", Context.MODE_PRIVATE)
         flags.forEach { it.read() }
+        seen.read()
         louds.read()
         starts.read()
     }

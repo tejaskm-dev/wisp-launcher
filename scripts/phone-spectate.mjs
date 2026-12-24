@@ -33,6 +33,8 @@ canvas { display: block; touch-action: none; }
 #names { pointer-events: none; overflow: hidden; }
 #names span { position: absolute; left: 0; top: 0; padding: 2px 7px; border-radius: 4px; background: rgba(13, 10, 9, .62); color: #f4e9d8; font: 700 12px system-ui, sans-serif; white-space: nowrap; }
 html, #steer * { touch-action: none; }
+#edge { position: absolute; left: 50%; top: 36%; transform: translateX(-50%); padding: 9px 14px; border-radius: 8px; background: rgba(13, 10, 9, .72); color: #f4e9d8; font: 600 15px system-ui, sans-serif; white-space: nowrap; pointer-events: none; opacity: 0; transition: opacity .3s; }
+#edge.on { opacity: 1; }
 #steer { --left: 22px; --right: 22px; --bottom: 96px; position: absolute; inset: 0; pointer-events: none; opacity: 0; transition: opacity .25s; }
 #steer.on { opacity: 1; }
 #steer.on #zone, #steer.on [data-way] { pointer-events: auto; }
@@ -48,7 +50,7 @@ html, #steer * { touch-action: none; }
 [data-way="1"]::after { transform: rotate(-90deg); }
 [data-way].held { background: rgba(13, 10, 9, .92); }
 </style>
-<div id="stage"></div><div id="names"></div>
+<div id="stage"></div><div id="names"></div><div id="edge" role="status">Nobody has explored past here yet</div>
 <div id="steer"><div id="zone" aria-label="Fly"><div id="ring"><div id="knob"></div></div></div><div data-way="1" role="button" aria-label="Up"></div><div data-way="-1" role="button" aria-label="Down"></div></div>
 <script>${code}</script>
 </html>

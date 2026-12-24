@@ -1,30 +1,5 @@
 import SwiftUI
 
-/// Before a computer is linked, there's one thing to do.
-struct Welcome: View {
-    @State private var lit = false
-    var body: some View {
-        ZStack(alignment: .bottom) {
-            Scene(lit: lit)
-            Petals()
-            LinearGradient(stops: [.init(color: .ink.opacity(0), location: 0.3), .init(color: .ink.opacity(0.85), location: 0.58), .init(color: .ink, location: 0.72)], startPoint: .top, endPoint: .bottom)
-            VStack(alignment: .leading, spacing: 0) {
-                Pic("wordmark").frame(height: 72)
-                Text("Your servers and friends, wherever you are.").font(.fig(18)).foregroundStyle(Color.cream).padding(.top, 14)
-                Text("On your computer, open Wisp, go to Settings, then Phone, and press Link a phone.").font(.fig(15.5)).foregroundStyle(Color.soft).padding(.top, 6)
-                Button("Scan the code") { Wisp.shared.linking = true }.buttonStyle(.shrine(.paper, wide: true))
-                    .background(alignment: .topTrailing) { Mascot(awake: true).frame(width: 96).alignmentGuide(.top) { $0[.bottom] - 3 }.padding(.trailing, 18) }
-                    .padding(.top, 88)
-            }
-            .padding(.horizontal, 22)
-            .padding(.bottom, 52)
-        }
-        .task {
-            try? await Task.sleep(for: .seconds(0.7))
-            lit = true
-        }
-    }
-}
 
 /// The straw-hat ghost: breathes, blinks, and sleeps when the server does.
 struct Mascot: View {
