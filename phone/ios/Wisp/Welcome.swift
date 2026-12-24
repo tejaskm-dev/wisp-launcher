@@ -34,7 +34,7 @@ private struct Climb {
 
 /// The first time Wisp opens on this phone: up the steps to the shrine, one swipe at a time. The
 /// camera follows the finger, the ghost hops along, and the lanterns light on the way. At the top
-/// is the one thing to do: linking a computer. Afterwards only the top is shown.
+/// is the one thing to do: linking a computer, or going by your gamertag without one. Afterwards only the top is shown.
 struct Welcome: View {
     @AppStorage("welcomed") private var welcomed = false
     @State private var place: CGFloat = 0
@@ -133,6 +133,8 @@ struct Welcome: View {
             Text("Link your computer").font(.pix(30, relativeTo: .title)).foregroundStyle(Color.cream).accessibilityAddTraits(.isHeader)
             Text("Open Wisp on it, go to Settings, then Phone, and press Link a phone. Then point this phone at the code.").font(.fig(16)).foregroundStyle(Color.soft).padding(.top, 8)
             Button("Scan the code") { Wisp.shared.linking = true }.buttonStyle(.shrine(.paper, wide: true)).padding(.top, 26)
+            Button("I only play on this iPhone") { Wisp.shared.naming = true }.buttonStyle(.shrine(.wood, wide: true)).padding(.top, 12)
+            Text("Without a computer you still have friends, groups and chats, and can join friends' servers.").font(.fig(14.5)).foregroundStyle(Color.soft).padding(.top, 12)
         }
     }
 }

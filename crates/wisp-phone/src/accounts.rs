@@ -2,6 +2,9 @@
 //! to several has as many. It's one of them at a time: the one that was picked, and it stays that
 //! one while its computer is off. The others are kept up to date by their computers, each with
 //! friends, chats and messages of its own.
+//!
+//! Someone who only plays on the phone has an account that is the phone's own. It goes by the
+//! phone's id, the one its servers go by too.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -11,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use wisp_core::companion::{Happened, Phone};
 
-use crate::{Tell, friends::Friends};
+use crate::{Tell, friends::Friends, host::PHONE};
 
 #[derive(Default, Serialize, Deserialize)]
 struct Kept {
@@ -26,6 +29,8 @@ struct Inner {
     all: SyncMutex<HashMap<String, Friends>>,
     kept: SyncMutex<Kept>,
     awake: AtomicBool,
+    /// The phone has an account of its own.
+    own: AtomicBool,
 }
 
 #[derive(Clone)]
@@ -44,7 +49,8 @@ impl Accounts {
     pub fn new(dir: &str, tell: Tell) -> Self {
         let dir = PathBuf::from(dir);
         let kept = std::fs::read(dir.join("account.json")).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
-        Self(Arc::new(Inner { dir, tell, phone: OnceLock::new(), all: SyncMutex::default(), kept: SyncMutex::new(kept), awake: AtomicBool::new(false) }))
+        let own = AtomicBool::new(dir.join("accounts").join(PHONE).join("social").exists());
+        Self(Arc::new(Inner { dir, tell, phone: OnceLock::new(), all: SyncMutex::default(), kept: SyncMutex::new(kept), awake: AtomicBool::new(false), own }))
     }
 
     pub fn know(&self, phone: Phone) {
@@ -66,13 +72,16 @@ impl Accounts {
         self.0.dir.join("accounts").join(computer.chars().filter(char::is_ascii_alphanumeric).collect::<String>())
     }
 
-    fn linked(&self) -> Vec<wisp_core::companion::Computer> {
-        self.0.phone.get().map(Phone::computers).unwrap_or_default()
+    /// Whose accounts there are: the linked computers' in the order they were linked, and last the
+    /// phone's own.
+    fn linked(&self) -> Vec<String> {
+        let computers = self.0.phone.get().map(Phone::computers).unwrap_or_default().into_iter().map(|computer| computer.id);
+        computers.chain(self.0.own.load(Ordering::SeqCst).then(|| PHONE.to_string())).collect()
     }
 
-    /// A linked computer's account.
+    /// A linked computer's account, or the phone's own.
     pub fn of(&self, computer: &str) -> Option<Friends> {
-        if !self.linked().iter().any(|known| known.id == computer) {
+        if !self.linked().iter().any(|known| known == computer) {
             return None;
         }
         let mut all = lock(&self.0.all);
@@ -91,6 +100,9 @@ impl Accounts {
                             accounts.changed();
                         }
                     });
+                    if computer == PHONE {
+                        return Friends::new_own(&self.place(computer), tell);
+                    }
                     let friends = Friends::new(&self.place(computer), Some(self.0.dir.clone()), tell);
                     if let Some(phone) = self.0.phone.get() {
                         friends.know(phone.clone(), computer);
@@ -106,12 +118,12 @@ impl Accounts {
     pub fn now(&self) -> Option<String> {
         let linked = self.linked();
         let picked = lock(&self.0.kept).picked.clone();
-        if let Some(picked) = picked.filter(|picked| linked.iter().any(|computer| computer.id == *picked)) {
+        if let Some(picked) = picked.filter(|picked| linked.contains(picked)) {
             return Some(picked);
         }
         let all = lock(&self.0.all);
-        let on = linked.iter().find(|computer| all.get(&computer.id).is_some_and(Friends::on));
-        on.or(linked.first()).map(|computer| computer.id.clone())
+        let on = linked.iter().find(|computer| all.get(*computer).is_some_and(Friends::on));
+        on.or(linked.first()).cloned()
     }
 
     pub fn current(&self) -> Option<Friends> {
@@ -136,9 +148,10 @@ impl Accounts {
         self.linked()
             .iter()
             .filter_map(|computer| {
-                let mut card = self.of(&computer.id)?.card();
-                card["computer"] = json!(computer.id);
-                card["now"] = json!(now.as_deref() == Some(computer.id.as_str()));
+                let mut card = self.of(computer)?.card();
+                card["computer"] = json!(computer);
+                card["now"] = json!(now.as_ref() == Some(computer));
+                card["own"] = json!(computer == PHONE);
                 Some(card)
             })
             .collect::<Vec<_>>()
@@ -167,6 +180,27 @@ impl Accounts {
         }
         self.changed();
         Ok(next)
+    }
+
+    /// Makes the phone an account of its own and becomes it, or changes who that account is.
+    pub async fn make(&self, name: &str, face: Option<String>) -> Result<Friends, String> {
+        let name = name.trim();
+        if wisp_core::friend_names::tidy(name).is_none() {
+            return Err("Gamertags are letters, numbers and spaces.".into());
+        }
+        self.0.own.store(true, Ordering::SeqCst);
+        let own = self.of(PHONE).ok_or("Wisp couldn't make your account.")?;
+        own.be(name, face.filter(|face| face.starts_with("data:image/png;base64,") && face.len() < 4096));
+        self.pick(PHONE).await
+    }
+
+    /// The phone's own account goes for good.
+    pub async fn unmake(&self) {
+        if let Some(own) = self.of(PHONE) {
+            own.leave_for_good().await;
+            self.0.own.store(false, Ordering::SeqCst);
+            self.gone(PHONE);
+        }
     }
 
     /// Something happened on a computer. Says whether the app should hear of it as it is: what

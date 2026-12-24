@@ -285,7 +285,7 @@ fn my_status(app: &AppHandle, share: bool) -> Status {
 fn presence_for(app: &AppHandle, data: &SocialData, friend: &str, hello: bool) -> Message {
     let profile = profile(app, data);
     if data.availability == Availability::Invisible {
-        return Message::Presence { profile, status: Status::Offline, hosting: Vec::new(), hello, availability: Availability::Online, note: None };
+        return Message::Presence { profile, status: Status::Offline, hosting: Vec::new(), hello, availability: Availability::Online, note: None, sent: Some(now_ms()) };
     }
     Message::Presence {
         profile,
@@ -294,6 +294,7 @@ fn presence_for(app: &AppHandle, data: &SocialData, friend: &str, hello: bool) -
         hello,
         availability: data.availability,
         note: data.status_text.clone(),
+        sent: Some(now_ms()),
     }
 }
 
@@ -659,8 +660,8 @@ async fn handle(app: &AppHandle, received: Received) {
             tauri::async_runtime::spawn(crate::hosting::chat::saying(app.clone(), from, server_id, id, text));
             return;
         }
-        Applied::ServerChatArrived { from, server_id, lines, player, refused, quiet } => {
-            crate::server_chat::arrived(app, &from, &server_id, lines, player, refused, quiet);
+        Applied::ServerChatArrived { from, server_id, lines, player, refused, quiet, proof } => {
+            crate::server_chat::arrived(app, &from, &server_id, lines, wisp_core::server_chat::follow::Answer { player, refused, quiet, proof });
             return;
         }
         Applied::ServerChatAnswered { from, server_id, id, line, error } => {
@@ -857,7 +858,7 @@ pub async fn stop(app: &AppHandle) {
     };
     for code in friends {
         if let Ok(to) = social::parse_code(&code) {
-            let _ = net.send(&to, &Message::Presence { profile: profile.clone(), status: Status::Offline, hosting: Vec::new(), hello: false, availability: Availability::Online, note: None }).await;
+            let _ = net.send(&to, &Message::Presence { profile: profile.clone(), status: Status::Offline, hosting: Vec::new(), hello: false, availability: Availability::Online, note: None, sent: Some(now_ms()) }).await;
         }
     }
     for task in social.tasks.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).drain(..) {
@@ -1134,23 +1135,6 @@ pub struct FriendLookup {
     seen: Option<i64>,
 }
 
-/// Where we stand with a key already.
-fn already_of(data: &SocialData, me: &str, key: &str) -> Option<&'static str> {
-    if key == me {
-        Some("me")
-    } else if data.is_friend(key) {
-        Some("friend")
-    } else if data.is_blocked(key) {
-        Some("blocked")
-    } else if data.outgoing.iter().any(|request| request.code == key) {
-        Some("asked")
-    } else if data.incoming.iter().any(|request| request.code == key) {
-        Some("asking")
-    } else {
-        None
-    }
-}
-
 async fn look_up(app: &AppHandle, typed: &str) -> Result<FriendLookup, String> {
     let social = app.state::<Social>();
     let card: Option<FriendCard> = match friend_codes::read(typed) {
@@ -1168,7 +1152,7 @@ async fn look_up(app: &AppHandle, typed: &str) -> Result<FriendLookup, String> {
     };
     let card = card.ok_or("That isn't a friend code.")?;
     let me = social.my_code();
-    let already = already_of(&social.data(), &me, &card.key);
+    let already = social.data().already(&me, &card.key);
     let friend_code = social::parse_code(&card.key).map(|key| friend_codes::code_of(&key)).unwrap_or_default();
     Ok(FriendLookup { friend_code, name: (!card.name.is_empty()).then_some(card.name), face: card.face, key: card.key, already, minecraft: None, seen: None })
 }
@@ -1177,7 +1161,7 @@ async fn look_up(app: &AppHandle, typed: &str) -> Result<FriendLookup, String> {
 /// A name isn't proof (offline accounts pick any), so each comes with their friend code to check.
 #[tauri::command]
 pub async fn find_friends_by_name(name: String, app: AppHandle) -> Result<Vec<FriendLookup>, String> {
-    let wanted = friend_names::tidy(&name).ok_or("Minecraft names are letters, numbers and underscores, up to 16.")?;
+    let wanted = friend_names::tidy(&name).ok_or("Minecraft names are letters, numbers, spaces and underscores, up to 20.")?;
     let net = net(&app).await.ok_or("Turn Friends on first.")?;
     let cards = friend_names::resolve(net.client(), &wanted).await.map_err(|error| format!("Couldn't look it up: {error}"))?;
     let social = app.state::<Social>();
@@ -1187,7 +1171,7 @@ pub async fn find_friends_by_name(name: String, app: AppHandle) -> Result<Vec<Fr
         .into_iter()
         .map(|card| FriendLookup {
             friend_code: social::parse_code(&card.key).map(|key| friend_codes::code_of(&key)).unwrap_or_default(),
-            already: already_of(&data, &me, &card.key),
+            already: data.already(&me, &card.key),
             name: Some(if card.name.is_empty() { card.minecraft.clone() } else { card.name }),
             face: card.face,
             key: card.key,

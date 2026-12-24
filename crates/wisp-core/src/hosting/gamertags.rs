@@ -81,6 +81,56 @@ pub async fn find(client: &HttpClient, tag: &str) -> Found {
     }
 }
 
+/// An Xbox account, as Xbox writes its gamertag.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Xbox {
+    pub tag: String,
+    pub xuid: u64,
+}
+
+/// Whose a gamertag is: nobody's (`Ok(None)`), or it couldn't be asked. The service only asks Xbox
+/// so often, and says so: then it's asked once more a moment later.
+pub async fn look_up(client: &HttpClient, tag: &str) -> Result<Option<Xbox>, NotNow> {
+    let mut found = ask_xbox(client, tag).await;
+    if found.is_err() {
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        found = ask_xbox(client, tag).await;
+    }
+    found
+}
+
+/// Xbox couldn't be asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NotNow;
+
+async fn ask_xbox(client: &HttpClient, tag: &str) -> Result<Option<Xbox>, NotNow> {
+    let ask = client.get(format!("https://playerdb.co/api/player/xbox/{}", crate::url_encode(tag))).timeout(Duration::from_secs(8));
+    let answer: Value = ask.send().await.map_err(|_| NotNow)?.json().await.map_err(|_| NotNow)?;
+    read_xbox(&answer)
+}
+
+fn read_xbox(answer: &Value) -> Result<Option<Xbox>, NotNow> {
+    let player = &answer["data"]["player"];
+    match (answer["code"].as_str(), number(&player["id"]), player["username"].as_str().and_then(clean)) {
+        (Some("player.found"), Some(xuid), Some(tag)) => Ok(Some(Xbox { tag, xuid })),
+        // Only this means there's nobody by it. "Asked too often" doesn't.
+        (Some("xbox.not_found"), ..) => Ok(None),
+        _ => Err(NotNow),
+    }
+}
+
+/// The skin someone wore when they last played on a server phones can join (Geyser keeps those),
+/// as a PNG.
+pub async fn skin(client: &HttpClient, xuid: u64) -> Option<Vec<u8>> {
+    let within = Duration::from_secs(8);
+    let answer: Value = client.get(format!("https://api.geysermc.org/v2/skin/{xuid}")).timeout(within).send().await.ok()?.json().await.ok()?;
+    let texture = answer["texture_id"].as_str().filter(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_hexdigit()))?;
+    let response = client.get(format!("https://textures.minecraft.net/texture/{texture}")).timeout(within).send().await.ok()?;
+    let response = response.error_for_status().ok()?;
+    let png = response.bytes().await.ok()?;
+    (png.len() < 256 * 1024).then(|| png.to_vec())
+}
+
 fn number(value: &Value) -> Option<u64> {
     value.as_u64().or_else(|| value.as_str()?.parse().ok()).filter(|xuid| *xuid != 0)
 }
@@ -133,6 +183,14 @@ pub fn door(line: &str) -> Option<Door> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_clear_no_means_nobody() {
+        let read = |text: &str| read_xbox(&serde_json::from_str(text).unwrap());
+        assert_eq!(read(r#"{"code":"player.found","data":{"player":{"id":"2535453759792258","username":"Mr Fox"}}}"#), Ok(Some(Xbox { tag: "Mr Fox".into(), xuid: 2535453759792258 })));
+        assert_eq!(read(r#"{"code":"xbox.not_found","data":{}}"#), Ok(None));
+        assert_eq!(read(r#"{"code":"xbox.rate_limited","data":{}}"#), Err(NotNow), "too busy isn't nobody");
+    }
 
     #[test]
     fn reads_gamertags_the_way_people_write_them() {

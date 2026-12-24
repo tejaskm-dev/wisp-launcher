@@ -843,6 +843,17 @@ mod tests {
         ear
     }
 
+    #[test]
+    fn hears_players_on_phones() {
+        for plugins in [None, Some(&["Geyser-Spigot", "floodgate"][..])] {
+            let mut ear = with_two(plugins);
+            main(&mut ear, ".Mr_Fox1234[/127.0.0.1:0] logged in with entity id 40 at (0.5, -60.0, 0.5)");
+            main(&mut ear, ".Mr_Fox1234 joined the game");
+            assert_eq!(main(&mut ear, "[Not Secure] <.Mr_Fox1234> 4821"), said(".Mr_Fox1234", "4821"));
+            assert_eq!(main(&mut ear, "<.Mr_Fox1234> hi there"), said(".Mr_Fox1234", "hi there"));
+        }
+    }
+
     // The lines in the next three tests are from real servers (26.4.1 and 26.3 with Fabric), under other names.
     #[test]
     fn hears_what_players_say_on_vanilla_and_fabric() {

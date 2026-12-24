@@ -1,6 +1,7 @@
 import SwiftUI
 
-// Every computer has a Friends account of its own. With several linked you're one of them at a
+// Every computer has a Friends account of its own, and this phone can have one too, by your
+// gamertag. With several you're one of them at a
 // time, and stay it until you pick another; the servers of all of them are always there.
 
 extension Wisp {
@@ -26,6 +27,7 @@ extension Wisp {
 
     func take(accounts found: JSON) {
         let was = account.computer.some
+        whoIsKnown()
         accounts = found.all
         guard let was, was != account.computer.text else { return }
         // Chats and people that are open belong to who you were.
@@ -101,11 +103,15 @@ struct ChooseAccount: View {
                 .disabled(!one.enabled.on || going != nil)
                 .accessibilityAddTraits(one.now.on ? .isSelected : [])
             }
-            Button { dismiss(); wisp.linking = true } label: { Line(title: "Link another computer") { Pic("i-plus").frame(width: 28).padding(.horizontal, 10) } end: { Chevron() } }.buttonStyle(RowButton())
+            if !wisp.own.exists {
+                Button { dismiss(); wisp.naming = true } label: { Line(title: "Add your Bedrock account", sub: "With your gamertag, on this iPhone") { Pic("i-plus").frame(width: 28).padding(.horizontal, 10) } end: { Chevron() } }.buttonStyle(RowButton())
+            }
+            Button { dismiss(); wisp.linking = true } label: { Line(title: wisp.computers.isEmpty ? "Link a computer" : "Link another computer") { Pic("i-plus").frame(width: 28).padding(.horizontal, 10) } end: { Chevron() } }.buttonStyle(RowButton())
         }
     }
 
     private func about(_ one: JSON) -> String {
+        if one.own.on { return "Bedrock, on this iPhone" }
         let computer = wisp.computer(one.computer.text), name = computer?.name ?? "your computer"
         if one.enabled.on { return computer?.way == "off" ? "On \(name), which is off" : "On \(name)" }
         return computer?.reachable == true ? "Friends is off there. Turn it on in Wisp on \(name)." : "Turn on \(name) once to see who you are there."

@@ -7,6 +7,7 @@ mod accounts;
 #[cfg(target_os = "android")]
 mod android;
 mod friends;
+mod gamertag;
 pub mod host;
 mod update;
 
@@ -160,7 +161,7 @@ impl Engine {
     }
 
     fn friends(&self) -> Result<Friends, String> {
-        self.accounts.current().ok_or_else(|| "Link your computer first.".into())
+        self.accounts.current().ok_or_else(|| "Link a computer or add your gamertag first.".into())
     }
 
     pub async fn call(self, method: String, params: Value) -> Result<Value, String> {
@@ -209,6 +210,16 @@ impl Engine {
                 let now = self.accounts.pick(&value::<String>(&params, "computer")?).await?;
                 // What's known here shows at once; the computer's own view follows.
                 Ok(json!({ "accounts": self.accounts.list(), "friends": now.own_view() }))
+            }
+            // For who only plays on the phone: whose gamertag it is, being them, and stopping.
+            "gamertag" => gamertag::look_up(&value::<String>(&params, "name")?).await,
+            "make_account" => {
+                let now = self.accounts.make(&value::<String>(&params, "name")?, value(&params, "face")?).await?;
+                Ok(json!({ "accounts": self.accounts.list(), "friends": now.own_view() }))
+            }
+            "forget_account" => {
+                self.accounts.unmake().await;
+                Ok(self.accounts.list())
             }
             // The Friends of who you are, or of one computer's account.
             "friends" => match value::<Option<String>>(&params, "computer")? {

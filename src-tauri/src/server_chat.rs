@@ -10,65 +10,28 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex as SyncMutex, MutexGuard};
-use std::time::Duration;
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 use wisp_core::notifications::{Category, Notification, Target};
-use wisp_core::server_chat::batch::RENEW_EVERY_MS;
+use wisp_core::server_chat::follow::{self, Answer, Following, LOOK_EVERY, OFF_THE_GAME, SAID_WITHIN, last_from_host, shown};
+pub use wisp_core::server_chat::follow::ServerMessage;
 use wisp_core::server_chat::lines::{GameEar, InGame};
 use wisp_core::server_chat::{ChatLine, Kept, Place, ServerChats, say, store};
-use wisp_core::social::{Delivery, Message};
+use wisp_core::social::Message;
 
 use crate::{Paths, hosting, notifications, now_ms, social};
 
 /// Sent when the list of servers changes: one comes up, who's on, a new line (payload: null).
 pub const SERVER_CHATS_EVENT: &str = "server-chats";
-/// How long the host's Wisp has to answer before Wisp says it isn't.
-const ANSWER_WITHIN_MS: i64 = 20_000;
-/// How long a message waits for the host's word on it.
-const SAID_WITHIN: Duration = Duration::from_secs(25);
 /// One alert per server at most this often, unless someone says your name.
 const ALERT_EVERY_MS: i64 = 5 * 60 * 1000;
 /// The same when they say your name.
 const NAMED_EVERY_MS: i64 = 20 * 1000;
-/// How often a host that said no is asked again, with the chat on screen.
-const STOPPED_EVERY_MS: i64 = 45 * 1000;
 /// What was said longer ago than this is caught up on without an alert.
 const NEWS_MS: i64 = 10 * 60 * 1000;
 /// How exactly the time a server was last heard from is kept (every change is written to disk).
 const SEEN_EVERY_MS: i64 = 60_000;
-/// How often friends' servers are looked over (asks are renewed far less often).
-const LOOK_EVERY: Duration = Duration::from_secs(10);
-/// Starts the ids of lines read off the game on a friend's server, for want of the host's. The host
-/// doesn't know those ids, and brings the same lines with its own once it answers.
-const OFF_THE_GAME: &str = "game-";
-/// How far apart the host's and the game's word on one line can be.
-const SAME_LINE_MS: i64 = 2 * 60 * 1000;
-
-/// What a friend's Wisp said about following a server of theirs.
-#[derive(Default, Clone)]
-struct Following {
-    asked_at: Option<i64>,
-    answered_at: Option<i64>,
-    /// Asked as open on screen.
-    open: bool,
-    /// The server was up when last looked at.
-    up: bool,
-    /// Who the host knows us as there.
-    player: Option<String>,
-    /// Why we can't read it, and why we can't write (in the host's words).
-    refused: Option<String>,
-    quiet: Option<String>,
-}
-
-impl Following {
-    /// Asked, and nothing came back.
-    fn silent(&self, now: i64) -> bool {
-        self.asked_at.is_some_and(|asked| self.answered_at.is_none_or(|answered| answered < asked) && now - asked > ANSWER_WITHIN_MS)
-    }
-}
-
 /// A game being played from this Wisp.
 #[derive(Default)]
 struct Game {
@@ -271,27 +234,10 @@ async fn look_over(app: &AppHandle) {
             let state = app.state::<ServerChatState>();
             let mut following = lock(&state.following);
             let follow = following.entry(conversation.clone()).or_default();
-            let since = follow.asked_at.map_or(i64::MAX, |at| now - at);
-            // Came up, opened or closed: at once. Otherwise when the last ask is running out. One
-            // that isn't up is asked only when it's opened, for what was said before.
-            let ask = if up {
-                // Told we cannot write or read, the host is asked more often: a mute ends by itself.
-                let stopped = open && (follow.quiet.is_some() || follow.refused.is_some());
-                !follow.up || open != follow.open || since > if stopped { STOPPED_EVERY_MS } else { RENEW_EVERY_MS }
-            } else {
-                open && (!follow.open || since > RENEW_EVERY_MS)
-            };
             // Appearing offline, only what you open tells the host you're here (they know when
             // you're playing there).
-            let ask = ask && (open || !invisible || playing);
-            newly_silent |= follow.silent(now) && since < ANSWER_WITHIN_MS + 2 * LOOK_EVERY.as_millis() as i64;
-            follow.up = up;
-            if ask || !open {
-                follow.open = open;
-            }
-            if ask {
-                follow.asked_at = Some(now);
-            }
+            let (ask, silent) = follow.look(up, open, invisible && !playing, now);
+            newly_silent |= silent;
             ask
         };
         if ask {
@@ -307,69 +253,27 @@ async fn look_over(app: &AppHandle) {
     }
 }
 
-/// The last line that came from the host, which is where it goes on from.
-fn last_from_host(lines: &[Kept]) -> Option<String> {
-    lines.iter().rev().find(|kept| kept.delivery.is_none() && !kept.line.id.starts_with(OFF_THE_GAME)).map(|kept| kept.line.id.clone())
-}
-
-/// Lines read off the game that the host has now brought too, one for each of its own.
-fn brought_again(kept: &[Kept], arrived: &[ChatLine]) -> Vec<String> {
-    let mut again: Vec<String> = Vec::new();
-    for line in arrived {
-        let same = kept.iter().find(|kept| {
-            kept.line.id.starts_with(OFF_THE_GAME)
-                && kept.line.player.eq_ignore_ascii_case(&line.player)
-                && kept.line.text == line.text
-                && (kept.line.at - line.at).abs() < SAME_LINE_MS
-                && !again.contains(&kept.line.id)
-        });
-        again.extend(same.map(|kept| kept.line.id.clone()));
-    }
-    again
-}
-
-/// Why the host's Wisp won't, as it's shown here. It's another computer's text where Wisp's own
-/// would be: short, plain, and never sending anyone to a website.
-fn hosts_words(why: &str) -> String {
-    let words: String = wisp_core::server_chat::say::visible(why).chars().take(200).collect();
-    let lower = words.to_lowercase();
-    if words.is_empty() || ["://", "www.", ".com", ".gg", ".net"].iter().any(|link| lower.contains(link)) { "The host's Wisp said no, without a reason Wisp can show.".into() } else { words }
-}
-
 /// A host passed on what's said on their server (or why it won't).
-pub fn arrived(app: &AppHandle, from: &str, server_id: &str, lines: Vec<ChatLine>, player: Option<String>, refused: Option<String>, quiet: Option<String>) {
+pub fn arrived(app: &AppHandle, from: &str, server_id: &str, lines: Vec<ChatLine>, answer: Answer) {
     let place = Place::Friend { code: from.to_string(), server_id: server_id.to_string() };
     let conversation = place.key();
-    let (refused, quiet) = (refused.map(|why| hosts_words(&why)), quiet.map(|why| hosts_words(&why)));
-    let now = now_ms();
+    let player = answer.player.clone();
     let changed = {
         let state = app.state::<ServerChatState>();
         let mut following = lock(&state.following);
         // Only what we asked for: a friend can't put servers on our list.
-        let Some(follow) = following.get_mut(&conversation).filter(|follow| follow.asked_at.is_some()) else {
+        let Some(changed) = following.get_mut(&conversation).and_then(|follow| follow.answered(answer, now_ms())) else {
             return;
         };
-        let changed = follow.answered_at.is_none() || follow.silent(now_ms()) || follow.player != player || follow.refused != refused || follow.quiet != quiet;
-        follow.answered_at = Some(now_ms());
-        follow.player.clone_from(&player);
-        follow.refused = refused;
-        follow.quiet = quiet;
         changed
     };
     let name = server_name(app, from, server_id);
     chats(app, |chats| {
-        for id in brought_again(chats.lines(&conversation), &lines) {
+        for id in follow::brought_again(chats.lines(&conversation), &lines) {
             chats.delete(&conversation, &id);
         }
     });
-    let kept: Vec<Kept> = lines
-        .into_iter()
-        .map(|line| {
-            let mine = player.as_deref().is_some_and(|player| player.eq_ignore_ascii_case(&line.player));
-            // Only our own lines can take the place of what we're waiting to hear about.
-            Kept { line: ChatLine { sent_as: line.sent_as.clone().filter(|_| mine), at: line.at.min(now), ..line }, mine, delivery: None, problem: None }
-        })
-        .collect();
+    let kept = follow::kept(lines, player.as_deref(), now_ms());
     if kept.is_empty() {
         if changed {
             list_changed(app);
@@ -389,38 +293,9 @@ fn server_name(app: &AppHandle, code: &str, server_id: &str) -> String {
 
 /// The host's word on something we said.
 pub fn answered(app: &AppHandle, from: &str, server_id: &str, id: &str, line: Option<ChatLine>, error: Option<String>) {
-    let place = Place::Friend { code: from.to_string(), server_id: server_id.to_string() };
-    let conversation = place.key();
-    // Only about something we said: anything else would fill up memory.
-    if !chats(app, |chats| chats.entry(&conversation).is_some() && chats.lines(&conversation).iter().any(|kept| kept.mine && kept.line.id == id)) {
-        return;
-    }
-    match line {
-        // Its own id says which of ours it is, whatever the host put in it.
-        Some(line) => {
-            let line = ChatLine { sent_as: Some(id.to_string()), wisp: true, ..line };
-            chats(app, |chats| {
-                if chats.lines(&conversation).iter().any(|kept| kept.mine && kept.line.id == id) {
-                    chats.add(&conversation, vec![Kept { line, mine: true, delivery: None, problem: None }]);
-                }
-            });
-        }
-        None => {
-            let problem = error.map(|why| hosts_words(&why)).unwrap_or_else(|| "The host's Wisp didn't say why.".into());
-            chats(app, |chats| failed(chats, &conversation, id, &problem));
-        }
-    }
-    chat_changed(app, &conversation);
-}
-
-/// One of ours didn't go, and why. One that got through meanwhile stays as it is.
-fn failed(chats: &mut ServerChats, conversation: &str, id: &str, problem: &str) {
-    let waiting = chats.lines(conversation).iter().any(|kept| kept.line.id == id && kept.delivery == Some(Delivery::Sending));
-    if waiting {
-        chats.change(conversation, id, |kept| {
-            kept.delivery = Some(Delivery::Failed);
-            kept.problem = Some(problem.to_string());
-        });
+    let conversation = Place::Friend { code: from.to_string(), server_id: server_id.to_string() }.key();
+    if chats(app, |chats| follow::settle(chats, &conversation, id, line, error)) {
+        chat_changed(app, &conversation);
     }
 }
 
@@ -437,11 +312,7 @@ fn hand_over(app: &AppHandle, code: String, server_id: String, id: String, text:
             }
             Err(error) => error,
         };
-        let changed = chats(&app, |chats| {
-            let waiting = chats.lines(&conversation).iter().any(|kept| kept.line.id == id && kept.delivery == Some(Delivery::Sending));
-            failed(chats, &conversation, &id, &problem);
-            waiting
-        });
+        let changed = chats(&app, |chats| follow::failed(chats, &conversation, &id, &problem));
         if changed {
             chat_changed(&app, &conversation);
         }
@@ -581,38 +452,6 @@ fn saved_name(app: &AppHandle, instance_id: &str, address: &str) -> String {
 
 // ── What the Friends page shows ──
 
-/// A line as the chat view shows it (the shape of social's ChatMessage, and a little more).
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ServerMessage {
-    id: String,
-    /// "me", or "mc:<player>".
-    from: String,
-    text: String,
-    at: i64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    delivery: Option<Delivery>,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    action: bool,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    via_wisp: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    problem: Option<String>,
-}
-
-fn shown(kept: &Kept) -> ServerMessage {
-    ServerMessage {
-        id: kept.line.id.clone(),
-        from: if kept.mine { "me".into() } else { format!("mc:{}", kept.line.player) },
-        text: kept.line.text.clone(),
-        at: kept.line.at,
-        delivery: kept.delivery,
-        action: kept.line.action,
-        via_wisp: kept.line.wisp,
-        problem: kept.problem.clone(),
-    }
-}
-
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerChatSummary {
@@ -633,6 +472,8 @@ pub struct ServerChatSummary {
     player: Option<String>,
     can_send: bool,
     why: Option<String>,
+    /// The number to say in the game's chat to show which player we are, playing on a phone.
+    proof: Option<String>,
     notice: Option<String>,
     muted: bool,
     unread: usize,
@@ -664,6 +505,7 @@ fn summary(app: &AppHandle, place: &Place) -> ServerChatSummary {
         player: None,
         can_send: false,
         why: None,
+        proof: None,
         notice: None,
         muted: entry.muted,
         unread,
@@ -710,21 +552,12 @@ fn summary(app: &AppHandle, place: &Place) -> ServerChatSummary {
             summary.max_players = card.as_ref().map(|card| card.max_players);
             summary.player = follow.player.clone();
             let silent = follow.silent(now_ms());
-            summary.why = if !social::is_on(app) {
-                Some("Turn on Friends to follow this chat.".into())
-            } else if !social::is_online(app, code) {
-                Some(format!("{host} is offline, and messages to {} go through their Wisp.", summary.name))
-            } else if silent {
-                Some(format!("{host}'s Wisp isn't answering, so nothing can be sent right now. It may need an update."))
-            } else if let Some(refused) = follow.refused.clone() {
-                Some(refused)
-            } else if summary.state == "starting" {
-                Some(format!("{} is starting. You can write once it's up.", summary.name))
-            } else if summary.state == "stopped" {
-                Some(format!("{} isn't running right now.", summary.name))
+            summary.why = if social::is_on(app) {
+                follow.why(&follow::Server { name: &summary.name, host: &host, host_on: social::is_online(app, code), state: summary.state }, now_ms())
             } else {
-                follow.quiet.clone()
+                Some("Turn on Friends to follow this chat.".into())
             };
+            summary.proof = follow.proof.filter(|_| follow.refused.is_some());
             // Said above the chat only when it would otherwise look like nobody's talking.
             summary.notice = (silent && summary.state == "running").then(|| format!("{host}'s Wisp isn't passing this chat on, so new messages only show up here while you play."));
             summary.host_name = Some(host);
@@ -868,14 +701,8 @@ pub async fn send(app: &AppHandle, conversation: &str, text: &str) -> Result<Vec
     match place {
         Place::Own(id) => hosting::chat::say_as_host(app, &id, &text).await?,
         Place::Friend { code, server_id } => {
-            let now = now_ms();
-            let id = wisp_core::journal::new_id(now);
             let player = lock(&app.state::<ServerChatState>().following).get(conversation).and_then(|follow| follow.player.clone()).or_else(|| my_name(app)).unwrap_or_default();
-            let line = ChatLine { id: id.clone(), player, text: text.clone(), at: now, action: false, wisp: true, sent_as: None };
-            chats(app, |chats| {
-                chats.add(conversation, vec![Kept { line, mine: true, delivery: Some(Delivery::Sending), problem: None }]);
-                chats.mark_read(conversation);
-            });
+            let id = chats(app, |chats| follow::sending(chats, conversation, player, &text, now_ms()));
             list_changed(app);
             hand_over(app, code, server_id, id, text);
         }
@@ -888,16 +715,7 @@ pub fn retry(app: &AppHandle, conversation: &str, id: &str) -> Result<Vec<Server
     let Some(Place::Friend { code, server_id }) = Place::parse(conversation) else {
         return Err("That message can't be sent again.".into());
     };
-    let text = chats(app, |chats| {
-        let text = chats.lines(conversation).iter().find(|kept| kept.mine && kept.line.id == id && kept.delivery == Some(Delivery::Failed)).map(|kept| kept.line.text.clone())?;
-        chats.change(conversation, id, |kept| {
-            kept.delivery = Some(Delivery::Sending);
-            kept.problem = None;
-        });
-        Some(text)
-    })
-    .ok_or("That message is gone.")?;
-    // The same id: if the host said it already and only its answer got lost, it isn't said twice.
+    let text = chats(app, |chats| follow::again(chats, conversation, id)).ok_or("That message is gone.")?;
     hand_over(app, code, server_id, id.to_string(), text);
     Ok(messages(app, conversation))
 }
@@ -914,6 +732,7 @@ pub fn delete(app: &AppHandle, conversation: &str, id: &str) -> Result<Vec<Serve
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wisp_core::social::Delivery;
 
     fn line(id: &str, player: &str, text: &str, at: i64) -> ChatLine {
         ChatLine { id: id.into(), player: player.into(), text: text.into(), at, action: false, wisp: false, sent_as: None }
@@ -921,20 +740,6 @@ mod tests {
 
     fn kept(line: ChatLine, delivery: Option<Delivery>) -> Kept {
         Kept { line, mine: delivery.is_some(), delivery, problem: None }
-    }
-
-    #[test]
-    fn a_host_is_silent_only_after_a_while_without_a_word() {
-        let mut follow = Following::default();
-        assert!(!follow.silent(1_000_000), "never asked");
-        follow.asked_at = Some(1_000_000);
-        assert!(!follow.silent(1_000_000 + ANSWER_WITHIN_MS), "still has time");
-        assert!(follow.silent(1_000_001 + ANSWER_WITHIN_MS));
-        follow.answered_at = Some(1_000_500);
-        assert!(!follow.silent(1_000_000 + 10 * ANSWER_WITHIN_MS), "it answered");
-        // An answer from before the last ask doesn't speak for it.
-        follow.asked_at = Some(2_000_000);
-        assert!(follow.silent(2_000_001 + ANSWER_WITHIN_MS));
     }
 
     #[test]
@@ -947,31 +752,5 @@ mod tests {
         assert_eq!(news(&had, &[kept(line("old", "Bob", "earlier", now - NEWS_MS), None)], now), None);
         let arrived = [kept(line("c", "Bob", "first", now), None), kept(line("d", "Cleo", "second", now), None), mine("e")];
         assert_eq!(news(&had, &arrived, now).map(|line| line.id).as_deref(), Some("d"));
-    }
-
-    #[test]
-    fn asks_go_on_from_the_hosts_own_last_line() {
-        let lines = [
-            kept(line("a", "Bob", "hi", 1), None),
-            kept(line("game-b", "Bob", "read off the game", 2), None),
-            kept(line("c", "Alex", "not there yet", 3), Some(Delivery::Sending)),
-        ];
-        assert_eq!(last_from_host(&lines).as_deref(), Some("a"));
-        assert_eq!(last_from_host(&lines[1..]), None);
-    }
-
-    #[test]
-    fn what_the_game_already_showed_isnt_shown_twice() {
-        let lines = [
-            kept(line("game-1", "Bob", "gg", 10_000), None),
-            kept(line("game-2", "Bob", "gg", 11_000), None),
-            kept(line("game-3", "Cleo", "gg", 11_000), None),
-            kept(line("host-0", "Bob", "gg", 9_000), None),
-            kept(line("game-4", "Bob", "gg", 11_000 + SAME_LINE_MS), None),
-        ];
-        // One for one, by who and what, and near in time.
-        assert_eq!(brought_again(&lines, &[line("h1", "bob", "gg", 10_100)]), ["game-1"]);
-        assert_eq!(brought_again(&lines, &[line("h1", "Bob", "gg", 10_100), line("h2", "Bob", "gg", 10_900)]), ["game-1", "game-2"]);
-        assert!(brought_again(&lines, &[line("h1", "Bob", "gg!", 10_100)]).is_empty());
     }
 }

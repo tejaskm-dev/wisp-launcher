@@ -332,7 +332,7 @@ mod tests {
             let lines: Vec<ChatLine> = (0..500).map(|id| ChatLine { text: text.clone(), wisp: true, sent_as: Some(format!("01JFQ{id:021}")), ..line(id) }).collect();
             let batch = since(&lines, None);
             assert!(batch.len() >= 10 && batch.last() == lines.last(), "{} of {text:.4}", batch.len());
-            let message = crate::social::Message::ServerChatLines { server_id: "s".repeat(64), lines: batch, player: Some("A".repeat(16)), refused: None, quiet: Some("\"".repeat(200)) };
+            let message = crate::social::Message::ServerChatLines { server_id: "s".repeat(64), lines: batch, player: Some("A".repeat(16)), refused: None, quiet: Some("\"".repeat(200)), proof: Some("4821".into()) };
             let wrapped = crate::social::wrap(&host, &to, &message).unwrap();
             assert!(serde_json::to_string(&wrapped).unwrap().len() < 64 * 1024, "{text:.4}");
             assert_eq!(crate::social::unwrap(&friend, &wrapped).unwrap().message, message);

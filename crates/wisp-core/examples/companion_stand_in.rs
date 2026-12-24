@@ -23,6 +23,18 @@ fn server(id: &str, name: &str, state: &str, loader: &str, players: &[&str]) -> 
     json!({ "id": id, "name": name, "state": state, "loader": loader, "gameVersion": "26.3", "players": players, "maxPlayers": 10, "eula": true, "lastStarted": now(), "address": format!("{id}.example.net"), "roles": { "roles": [], "members": [] } })
 }
 
+/// What the nth friend is up to: status, availability and what they host.
+fn doing(n: usize) -> (Value, &'static str, Value) {
+    let on = json!({ "state": "online" });
+    match n {
+        0 => (json!({ "state": "playing", "world": "Lantern Pond", "label": "Lantern Pond" }), "online", json!([])),
+        1 => (on, "online", json!([{ "id": "caves", "name": "Mossy Caves", "gameVersion": "26.3", "loader": "fabric", "online": true, "players": 2, "maxPlayers": 8 }])),
+        2 => (on, "online", json!([])),
+        3 => (on, "away", json!([])),
+        _ => (json!({ "state": "offline" }), "online", json!([])),
+    }
+}
+
 impl Pretend {
     fn me(&self) -> String {
         social::code_of(&self.data.lock().unwrap().keys().public_key())
@@ -35,20 +47,47 @@ impl Pretend {
         let friends: Vec<Value> = data.friends.iter().enumerate().map(|(n, friend)| {
             let mut view = serde_json::to_value(friend).unwrap();
             view["name"] = json!(friend.shown_name());
-            view["status"] = json!({ "state": if n == 0 { "online" } else { "offline" } });
-            view["availability"] = json!("online");
-            view["hosting"] = json!([]);
+            let (status, availability, hosting) = doing(n);
+            view["status"] = status;
+            view["availability"] = json!(availability);
+            view["hosting"] = hosting;
+            view["unread"] = json!(log.unread(&format!("friend:{}", friend.code), &me));
             view
         }).collect();
         let conversations: Vec<Value> = log.conversations.keys().map(|one| json!({ "conversation": one, "unread": log.unread(one, &me), "last": log.messages(one).last() })).collect();
-        json!({ "enabled": true, "code": me, "friendCode": format!("PRETEND-{}", &me[..8]), "profile": data.profile, "availability": "online", "statusText": null, "friends": friends, "incoming": [], "outgoing": [], "party": null, "partyChat": null, "invites": [], "serverInvites": [], "conversations": conversations })
+        // Only the one with many friends has a group and someone asking.
+        let busy = data.friends.len() > 4;
+        let member = |n: usize| json!({ "code": friends[n]["code"], "name": friends[n]["name"], "face": null, "status": friends[n]["status"], "me": false, "leader": false });
+        let party = busy.then(|| json!({ "id": "crew", "name": "Nether crew", "created": now(), "members": [me, friends[0]["code"], friends[1]["code"], friends[2]["code"]], "leading": true, "leader": me, "membersShown": [json!({ "code": me, "name": data.profile.name, "face": null, "status": { "state": "online" }, "me": true, "leader": true }), member(0), member(1), member(2)] }));
+        let party_chat = busy.then(|| json!({ "conversation": "party:crew", "unread": 1, "last": { "id": "p1", "from": friends[2]["code"], "text": "The hub is done, bring gold blocks", "at": now() - 8 * 60_000 } }));
+        let someone = |name: &str| json!({ "code": format!("npub-{name}"), "profile": { "name": name, "face": null }, "at": now() - 3 * 3_600_000, "note": null });
+        let (incoming, outgoing) = if busy { (vec![someone("Hazel")], vec![someone("Thistle")]) } else { Default::default() };
+        json!({ "enabled": true, "code": me, "friendCode": format!("PRETEND-{}", &me[..8]), "profile": data.profile, "availability": "online", "statusText": null, "friends": friends, "incoming": incoming, "outgoing": outgoing, "party": party, "partyChat": party_chat, "invites": [], "serverInvites": [], "conversations": conversations })
+    }
+
+    /// Two servers' chats, and two friends' servers this one helps run: one whose host is off, and
+    /// one whose host is on but doesn't answer.
+    fn servers_of_friends(&self, chats: bool) -> Value {
+        let data = self.data.lock().unwrap();
+        if data.friends.len() <= 4 {
+            return json!([]);
+        }
+        if chats {
+            return json!([
+                { "conversation": "server:own:pond", "kind": "own", "name": "Lantern Pond", "state": "running", "players": ["Willow", ".Bramble", "Moss"], "muted": false, "unread": 4, "canSend": true, "last": { "id": "s1", "from": "mc:Willow", "text": "who took my shulker box", "at": now() - 90_000 } },
+                { "conversation": "server:friend:caves", "kind": "friend", "name": "Mossy Caves", "state": "stopped", "players": [], "muted": false, "unread": 0, "canSend": false, "last": { "id": "s2", "from": "mc:Moss", "text": "night all", "at": now() - 26 * 3_600_000 } },
+            ]);
+        }
+        let helping = |n: usize, id: &str, name: &str| json!({ "host": data.friends[n].code, "hostName": data.friends[n].shown_name(), "serverId": id, "serverName": name, "role": "Admin", "powers": ["operator", "wisp-power", "wisp-console"], "since": 0 });
+        json!([helping(6, "keep", "Juniper's Keep"), helping(1, "caves", "Mossy Caves")])
     }
 
     fn answer(&self, method: &str, params: &Value) -> Result<Value, String> {
         let conversation = params["conversation"].as_str().unwrap_or_default();
         Ok(match method {
             "get_hosted_servers" => self.servers.lock().unwrap().clone(),
-            "get_moderated_servers" | "get_server_chats" => json!([]),
+            "get_moderated_servers" => self.servers_of_friends(false),
+            "get_server_chats" => self.servers_of_friends(true),
             "get_notifications" => json!({ "items": [{ "id": self.me(), "at": now() - 60_000, "read": false, "category": "servers", "title": format!("{} backed up its worlds", self.data.lock().unwrap().profile.name), "body": null }] }),
             "get_social" => self.view(),
             "companion_friends" => {
@@ -101,19 +140,38 @@ async fn pretend(dir: PathBuf, name: &str, player: &str, friends: &[&str], serve
         data.keys();
         data.profile.name = player.into();
         // Friends with keys of nobody.
-        for friend in friends {
+        for (n, friend) in friends.iter().enumerate() {
             let code = social::code_of(&SocialData::default().keys().public_key());
-            data.friends.push(Friend::new(&code, Profile { name: (*friend).into(), ..Profile::default() }, now(), None));
+            let mut friend = Friend::new(&code, Profile { name: (*friend).into(), ..Profile::default() }, now(), Some(now() - n as i64 * 7 * 3_600_000));
+            friend.favorite = friends.len() > 4 && (n == 2 || n == 5);
+            data.friends.push(friend);
         }
         store.save(&data).unwrap();
     }
     let desk = Desk::new(&dir, name).unwrap();
     let one = Arc::new(Pretend { desk: desk.clone(), servers: Mutex::new(servers), data: Mutex::new(data), chat: Mutex::new(ChatLog::default()) });
     one.said(&format!("Hi {player}, you on later?"));
+    // Older chats with a few others, read already.
+    let others: Vec<String> = one.data.lock().unwrap().friends.iter().skip(1).take(7).map(|friend| friend.code.clone()).collect();
+    if others.len() > 4 {
+        let mut chat = one.chat.lock().unwrap();
+        for (n, code) in others.iter().enumerate() {
+            let at = now() - (n as i64 + 1) * 5 * 3_600_000;
+            let text = ["gg", "Can you send me the seed?", "I found a mansion near spawn, the big one behind the second hill", "ok", "Tomorrow then", "lol", "Thanks for the diamonds"][n];
+            chat.add(&format!("friend:{code}"), ChatMessage::new(format!("old-{n}"), code, text, at));
+            chat.mark_read(&format!("friend:{code}"), at);
+        }
+    }
     let answering = one.clone();
     desk.answer_with(Arc::new(move |_, method, params| {
         let answer = answering.answer(&method, &params);
-        Box::pin(async move { answer })
+        Box::pin(async move {
+            if method == "moderate_server" {
+                tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+                return Err("Moss's Wisp isn't answering. Their computer may be asleep, or Wisp closed there.".into());
+            }
+            answer
+        })
     }), Arc::new(|| {}));
     desk.start().await.expect("the relays");
     one
@@ -123,7 +181,7 @@ async fn pretend(dir: PathBuf, name: &str, player: &str, friends: &[&str], serve
 async fn main() {
     let dir = PathBuf::from(std::env::args().nth(1).expect("a folder"));
     let all = [
-        pretend(dir.join("one"), "MacBook Pro", "Ash", &["Willow", "Moss"], json!([server("pond", "Lantern Pond", "running", "fabric", &["Willow"]), server("creative", "Creative Flats", "stopped", "vanilla", &[])])).await,
+        pretend(dir.join("one"), "MacBook Pro", "Ash", &["Willow", "Moss", "Fern", "Rowan", "Clover", "Basil", "Juniper", "Aster", "Nettle", "Yarrow", "Sorrel", "Linden", "Bryony"], json!([server("pond", "Lantern Pond", "running", "fabric", &["Willow"]), server("creative", "Creative Flats", "stopped", "vanilla", &[])])).await,
         pretend(dir.join("two"), "Gaming PC", "Birch", &["Fern", "Rowan"], json!([server("keep", "Stonekeep", "stopped", "paper", &[]), server("mods", "The Big Modpack", "stopped", "neoforge", &[]), server("event", "Friday Games", "stopped", "vanilla", &[])])).await,
     ];
     for one in &all {

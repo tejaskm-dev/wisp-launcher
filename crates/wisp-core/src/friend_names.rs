@@ -42,10 +42,16 @@ pub struct NameCard {
     pub at: i64,
 }
 
-/// A Minecraft name as typed, if it could be one: 1 to 16 letters, digits or underscores.
+/// The longest name there is: a gamertag with its number.
+const LONGEST: usize = 20;
+
+/// A Minecraft name as typed, if it could be one: letters, digits or underscores. A gamertag is
+/// the same name with spaces, with the `#` before its number, or the way servers write it
+/// (`.Mr_Fox`).
 pub fn tidy(typed: &str) -> Option<String> {
-    let name = typed.trim().trim_start_matches('@');
-    (!name.is_empty() && name.len() <= 16 && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')).then(|| name.to_string())
+    let name = typed.trim().trim_start_matches(['@', '.']);
+    let name = name.replace('#', "").split_whitespace().collect::<Vec<_>>().join("_");
+    (!name.is_empty() && name.len() <= LONGEST && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')).then_some(name)
 }
 
 /// Where a name's cards are filed: a hash of it, so the relays never see it.
@@ -120,7 +126,7 @@ pub fn settle(minecraft: &str, events: impl IntoIterator<Item = Event>) -> Vec<N
 /// Looks a Minecraft name up on a connected client's relays.
 pub async fn resolve(client: &nostr_sdk::prelude::Client, minecraft: &str) -> Result<Vec<NameCard>, String> {
     let minecraft = tidy(minecraft).ok_or("That isn't a Minecraft name.")?;
-    let events = client.fetch_events(filter(&minecraft)).timeout(LOOKUP_WITHIN).await.map_err(|error| error.to_string())?;
+    let events = crate::social::ask_relays(client, &filter(&minecraft), LOOKUP_WITHIN).await?;
     Ok(settle(&minecraft, events))
 }
 
@@ -138,8 +144,11 @@ mod tests {
         assert_eq!(tidy(" @Tess_01 ").as_deref(), Some("Tess_01"));
         assert_eq!(tidy("Notch").as_deref(), Some("Notch"));
         assert_eq!(tidy(""), None);
-        assert_eq!(tidy("seventeen_letters"), None);
-        assert_eq!(tidy("two words"), None);
+        assert_eq!(tidy("a_name_much_too_long_"), None);
+        // A gamertag, however it's written, is one name.
+        for tag in ["Mr Fox#1234", " mr fox1234", ".Mr_Fox1234"] {
+            assert_eq!(tidy(tag).map(|name| lookup(&name)), Some(lookup("Mr_Fox1234")), "{tag}");
+        }
         assert_eq!(tidy("K7M2-9QXA"), None, "a friend code isn't a name");
     }
 

@@ -29,7 +29,7 @@ impl Players {
     /// already (unless Mojang vouched for this login and not for theirs).
     pub fn saw(&mut self, friend: &str, player: &str, checked: bool, taken: &[String], now: i64) -> bool {
         // The server only writes names it let in, but this one goes into a console command later.
-        if player.is_empty() || player.len() > 16 || !player.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        if player.len() > 16 || !super::say::is_name(player) {
             return false;
         }
         let same = |name: &str| name.eq_ignore_ascii_case(player);
@@ -61,6 +61,46 @@ impl Players {
 
     pub fn forget(&mut self, friend: &str) {
         self.0.retain(|bound| bound.friend != friend);
+    }
+}
+
+/// How long a number to say in the game is good for.
+const PROOF_FOR_MS: i64 = 30 * 60 * 1000;
+
+/// Friends who come on a phone don't come over their own link, so nothing says which player they
+/// are. Their Wisp shows them a number to say once in the server's chat: whoever says it is them.
+/// Only phone players count (a name with Floodgate's dot): everyone else has the link.
+#[derive(Debug, Default)]
+pub struct Proofs(Vec<(String, String, i64)>);
+
+impl Proofs {
+    /// The number a friend has to say: the same one for as long as it's good.
+    pub fn ask(&mut self, friend: &str, now: i64) -> String {
+        self.0.retain(|(.., at)| now - at < PROOF_FOR_MS);
+        if let Some((_, number, _)) = self.0.iter().find(|(known, ..)| known == friend) {
+            return number.clone();
+        }
+        let number = loop {
+            let number = (1000 + rand_core::RngCore::next_u32(&mut rand_core::OsRng) % 9000).to_string();
+            if !self.0.iter().any(|(_, known, _)| *known == number) {
+                break number;
+            }
+        };
+        self.0.push((friend.to_string(), number.clone(), now));
+        number
+    }
+
+    /// Someone said something: the friend it shows them to be, if it was a number we gave out.
+    pub fn heard(&mut self, player: &str, text: &str, now: i64) -> Option<String> {
+        if !player.starts_with('.') {
+            return None;
+        }
+        let at = self.0.iter().position(|(_, number, at)| number == text.trim() && now - at < PROOF_FOR_MS)?;
+        Some(self.0.remove(at).0)
+    }
+
+    pub fn forget(&mut self, friend: &str) {
+        self.0.retain(|(known, ..)| known != friend);
     }
 }
 
@@ -188,6 +228,27 @@ mod tests {
 
     fn names(names: &[&str]) -> Vec<String> {
         names.iter().map(|name| name.to_string()).collect()
+    }
+
+    #[test]
+    fn a_number_said_in_the_game_shows_who_a_phone_player_is() {
+        let mut proofs = Proofs::default();
+        let number = proofs.ask("npub1fox", 0);
+        assert_eq!(number.len(), 4);
+        assert_eq!(proofs.ask("npub1fox", 1000), number, "the same one while it's good");
+        let other = proofs.ask("npub1bee", 1000);
+        assert_ne!(other, number);
+        // Nobody with a computer needs it, so their saying it means nothing.
+        assert_eq!(proofs.heard("Fox", &number, 2000), None);
+        assert_eq!(proofs.heard(".Mr_Fox", "hello", 2000), None);
+        assert_eq!(proofs.heard(".Mr_Fox", &format!(" {number} "), 2000).as_deref(), Some("npub1fox"));
+        assert_eq!(proofs.heard(".Mr_Bee", &number, 2000), None, "only once");
+        assert_eq!(proofs.heard(".Mr_Bee", &other, 1000 + PROOF_FOR_MS), None, "not forever");
+
+        let mut players = Players::default();
+        assert!(players.saw("npub1fox", ".Mr_Fox", false, &[], 1));
+        assert!(!players.saw("npub1bee", ".mr_fox", false, &[], 2));
+        assert!(!players.saw("npub1bee", "..x", false, &[], 2) && !players.saw("npub1bee", ".", false, &[], 2));
     }
 
     #[test]

@@ -24,7 +24,7 @@ use wisp_core::hosting::HostedServer;
 use wisp_core::netlog::Level;
 use wisp_core::server_chat::batch::{self, Watchers};
 use wisp_core::server_chat::lines::{Heard, ServerEar};
-use wisp_core::server_chat::rules::{self, Pace, Standing};
+use wisp_core::server_chat::rules::{self, Pace, Proofs, Refusal, Standing};
 use wisp_core::server_chat::{ChatLine, Kept, Place, mutes, say};
 use wisp_core::social::Message;
 use wisp_core::tunnel::Service;
@@ -65,6 +65,8 @@ struct Run {
     /// Friends who play under a name that's someone else's here.
     clashes: SyncMutex<HashMap<String, String>>,
     waiting: SyncMutex<HashMap<String, Waiting>>,
+    /// Numbers friends say in the game to show which phone player they are.
+    proofs: SyncMutex<Proofs>,
     wake: tokio::sync::Notify,
     tasks: SyncMutex<Vec<JoinHandle<()>>>,
 }
@@ -99,6 +101,7 @@ pub(super) fn starting(app: &AppHandle, server: &HostedServer, dir: &std::path::
         plays: SyncMutex::default(),
         clashes: SyncMutex::default(),
         waiting: SyncMutex::default(),
+        proofs: SyncMutex::default(),
         wake: tokio::sync::Notify::new(),
         tasks: SyncMutex::default(),
     });
@@ -249,6 +252,13 @@ fn heard(app: &AppHandle, id: &str, run: &Arc<Run>, line: &str, at: i64) {
     };
     match said {
         Heard::Chat(spoken) => {
+            // A friend on a phone showing who they are: that was for us, not for the chat.
+            let shown = lock(&run.proofs).heard(&spoken.player, &spoken.text, at).filter(|friend| social::is_friend(app, friend));
+            if let Some(friend) = shown {
+                netlog(app, Some(id), Level::Info, "chat", &format!("{} is {} here: they said their number in the chat.", social::friend_name(app, &friend), spoken.player));
+                known(app, id, run, &friend, &spoken.player);
+                return;
+            }
             let line = ChatLine { id: wisp_core::journal::new_id(at), player: spoken.player, text: spoken.text, at, action: spoken.action, wisp: false, sent_as: None };
             let mine = shared::is_mine(app, &line.player);
             keep(app, id, line, mine);
@@ -449,9 +459,9 @@ pub async fn watched(app: AppHandle, from: String, server_id: String, after: Opt
 }
 
 async fn follow(app: &AppHandle, friend: &str, server_id: &str, after: Option<String>, open: bool) {
-    let answer = |lines: Vec<ChatLine>, player: Option<String>, refused: Option<String>, quiet: Option<String>| Message::ServerChatLines { server_id: server_id.to_string(), lines, player, refused, quiet };
+    let answer = |lines: Vec<ChatLine>, player: Option<String>, refused: Option<String>, quiet: Option<String>, proof: Option<String>| Message::ServerChatLines { server_id: server_id.to_string(), lines, player, refused, quiet, proof };
     let Some(server) = store(&app.state::<Paths>()).get(server_id) else {
-        let _ = social::send(app, friend, &answer(Vec::new(), None, Some("That server isn't there anymore.".into()), None)).await;
+        let _ = social::send(app, friend, &answer(Vec::new(), None, Some("That server isn't there anymore.".into()), None, None)).await;
         return;
     };
     let standing = standing(app, friend, &server);
@@ -459,13 +469,15 @@ async fn follow(app: &AppHandle, friend: &str, server_id: &str, after: Option<St
     let player = match rules::may_read(&standing) {
         Ok(player) => player,
         Err(refusal) => {
+            // Who joins from a phone comes in by its address, not over a friend's link.
+            let proof = run.as_ref().filter(|_| refusal == Refusal::NotSeenYet && server.phones.is_some()).map(|run| lock(&run.proofs).ask(friend, now_ms()));
             if let Some(run) = &run {
                 lock(&run.watchers).stop(friend);
                 if standing.player.is_none() {
                     lock(&run.waiting).insert(friend.to_string(), Waiting { after, open, at: now_ms() });
                 }
             }
-            let _ = social::send(app, friend, &answer(Vec::new(), None, Some(refusal.to_string()), None)).await;
+            let _ = social::send(app, friend, &answer(Vec::new(), None, Some(refusal.to_string()), None, proof)).await;
             return;
         }
     };
@@ -479,7 +491,7 @@ async fn follow(app: &AppHandle, friend: &str, server_id: &str, after: Option<St
         lock(&run.watchers).watch(friend, last, open, now_ms());
         run.wake.notify_one();
     }
-    if social::send(app, friend, &answer(lines, Some(player), None, quiet)).await.is_err()
+    if social::send(app, friend, &answer(lines, Some(player), None, quiet, None)).await.is_err()
         && let Some(run) = &run
     {
         // It didn't leave: they ask again with where they really are.
@@ -544,11 +556,11 @@ async fn pass_on(app: AppHandle, id: String, run: Arc<Run>) {
                     let message = match rules::may_read(&standing) {
                         Ok(player) => {
                             let quiet = rules::may_speak(&standing).err().map(|refusal| refusal.to_string());
-                            Message::ServerChatLines { server_id: id.clone(), lines: for_friend(lines, &player), player: Some(player), refused: None, quiet }
+                            Message::ServerChatLines { server_id: id.clone(), lines: for_friend(lines, &player), player: Some(player), refused: None, quiet, proof: None }
                         }
                         Err(refusal) => {
                             lock(&run.watchers).stop(&friend);
-                            Message::ServerChatLines { server_id: id.clone(), lines: Vec::new(), player: None, refused: Some(refusal.to_string()), quiet: None }
+                            Message::ServerChatLines { server_id: id.clone(), lines: Vec::new(), player: None, refused: Some(refusal.to_string()), quiet: None, proof: None }
                         }
                     };
                     let (app, run) = (app.clone(), run.clone());
@@ -639,6 +651,7 @@ pub fn friend_gone(app: &AppHandle, code: &str) {
     for run in runs {
         lock(&run.watchers).stop(code);
         lock(&run.waiting).remove(code);
+        lock(&run.proofs).forget(code);
         lock(&run.links).retain(|_, friend| friend != code);
         lock(&run.plays).retain(|(_, friend)| friend != code);
     }

@@ -2,6 +2,11 @@
 //! player as that computer: it has the same friends key, so it gets what friends send and can write to them while the computer is off.
 //! While the computer is on, the computer's word counts: who's a friend, who's in the party, and
 //! what was said there is taken over from it, and what's said here is told to it.
+//!
+//! One account can be the phone's own, without a computer (`own.rs`).
+
+mod own;
+mod servers;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex as SyncMutex, MutexGuard};
@@ -11,6 +16,8 @@ use serde_json::{Value, json};
 use tokio::sync::Mutex;
 use wisp_core::companion::{Happened, Phone};
 use wisp_core::friend_codes;
+use wisp_core::server_chat::follow::{Answer, LOOK_EVERY};
+use wisp_core::server_chat::store::ServerChats;
 use wisp_core::social::{self, Applied, Availability, ChatKind, ChatLog, ChatMessage, ChatStore, ClientNotification, Delivery, Message, Net, ServerCard, SocialData, SocialStore, Status, StreamExt as _};
 
 use crate::{Tell, reachable};
@@ -50,6 +57,8 @@ struct Inner {
     pulling: SyncMutex<(bool, bool)>,
     owed: SyncMutex<Vec<(String, ChatMessage)>>,
     awake: std::sync::atomic::AtomicBool,
+    /// This account is the phone's own.
+    own: Option<own::Own>,
 }
 
 #[derive(Clone)]
@@ -123,6 +132,17 @@ fn owed_in(dir: &std::path::Path) -> Vec<(String, ChatMessage)> {
 
 impl Friends {
     pub fn new(dir: &std::path::Path, old: Option<std::path::PathBuf>, tell: Tell) -> Self {
+        Self::open(dir, old, tell, None)
+    }
+
+    /// The phone's own account.
+    pub fn new_own(dir: &std::path::Path, tell: Tell) -> Self {
+        let own = own::Own::default();
+        *lock(&own.servers.chats) = ServerChats::open(dir);
+        Self::open(dir, None, tell, Some(own))
+    }
+
+    fn open(dir: &std::path::Path, old: Option<std::path::PathBuf>, tell: Tell, own: Option<own::Own>) -> Self {
         let dir = dir.to_path_buf();
         let store = SocialStore::new(dir.join("social"));
         let chat_store = ChatStore::new(dir.join("social"));
@@ -142,6 +162,7 @@ impl Friends {
             pulling: SyncMutex::default(),
             owed: SyncMutex::new(owed),
             awake: std::sync::atomic::AtomicBool::new(false),
+            own,
             dir,
         }))
     }
@@ -167,12 +188,13 @@ impl Friends {
     /// The account in a few words, for picking one: who it is, and how much waits there.
     pub fn card(&self) -> Value {
         let me = self.me();
+        let there = self.unread_there();
         let data = lock(&self.0.data);
         let waiting = me.as_deref().map_or(0, |me| {
             let log = lock(&self.0.chat);
             let quiet = |conversation: &str| conversation.strip_prefix("friend:").and_then(|code| data.friend(code)).is_some_and(|friend| friend.muted);
             let unread: usize = log.conversations.keys().filter(|conversation| !quiet(conversation)).map(|conversation| log.unread(conversation, me)).sum();
-            unread + data.incoming.len() + data.invites.len()
+            unread + there + data.incoming.len() + data.invites.len()
         });
         json!({ "enabled": me.is_some(), "known": data.secret.is_some(), "name": data.profile.name, "face": data.profile.face, "waiting": waiting })
     }
@@ -368,6 +390,13 @@ impl Friends {
 
     pub async fn sleep(&self) {
         self.0.awake.store(false, std::sync::atomic::Ordering::SeqCst);
+        self.goodbye().await;
+        if self.is_awake() {
+            // It was opened again before the goodbyes were out.
+            let friends = self.clone();
+            tokio::spawn(async move { friends.greet(true).await });
+            return;
+        }
         if let Some((net, listening)) = self.0.net.lock().await.take() {
             listening.abort();
             net.shutdown().await;
@@ -420,6 +449,11 @@ impl Friends {
         let listening = tokio::spawn(async move {
             let mut resend = tokio::time::interval(RESEND_EVERY);
             let mut resending: Option<tokio::task::JoinHandle<()>> = None;
+            let own = friends.is_own();
+            let mut look = tokio::time::interval(LOOK_EVERY);
+            // A moment for the relays to settle before the first hello.
+            let mut beat = tokio::time::interval_at(tokio::time::Instant::now() + Duration::from_secs(1), social::PRESENCE_EVERY);
+            let mut hello = true;
             loop {
                 tokio::select! {
                     arrived = arriving.next() => match arrived {
@@ -437,6 +471,15 @@ impl Friends {
                             resending = Some(tokio::spawn(async move { friends.resend().await }));
                         }
                     }
+                    _ = look.tick(), if own => {
+                        let friends = friends.clone();
+                        tokio::spawn(async move { friends.look_over().await });
+                    }
+                    _ = beat.tick(), if own => {
+                        let friends = friends.clone();
+                        tokio::spawn(async move { friends.beat(hello).await });
+                        hello = false;
+                    }
                 }
             }
         });
@@ -446,19 +489,26 @@ impl Friends {
         let friends = self.clone();
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_secs(6)).await;
-            if friends.computer().is_none() {
+            if !friends.is_own() && friends.computer().is_none() {
                 friends.greet(true).await;
             }
         });
         self.changed();
     }
 
+    /// That we're on. Someone invisible is sent as offline.
+    fn presence(&self, hello: bool) -> Message {
+        let data = lock(&self.0.data);
+        let profile = data.profile.clone();
+        if data.availability == Availability::Invisible {
+            return Message::Presence { profile, status: Status::Offline, hosting: Vec::new(), hello, availability: Availability::Online, note: None, sent: Some(now_ms()) };
+        }
+        Message::Presence { profile, status: Status::Online, hosting: Vec::new(), hello, availability: data.availability, note: data.status_text.clone(), sent: Some(now_ms()) }
+    }
+
     async fn greet(&self, hello: bool) {
-        let (codes, message) = {
-            let data = lock(&self.0.data);
-            let message = Message::Presence { profile: data.profile.clone(), status: Status::Online, hosting: Vec::new(), hello, availability: data.availability, note: data.status_text.clone() };
-            (data.friends.iter().map(|friend| friend.code.clone()).collect::<Vec<_>>(), message)
-        };
+        let message = self.presence(hello);
+        let codes: Vec<String> = lock(&self.0.data).friends.iter().map(|friend| friend.code.clone()).collect();
         for code in codes {
             self.send(&code, &message).await;
         }
@@ -482,8 +532,9 @@ impl Friends {
         if matches!(received.message, Message::Typing { .. }) && now - at > 15_000 {
             return;
         }
-        // A server's chat goes through the computer that's on it.
-        if received.message.is_server_chat() {
+        // A server's chat goes through the computer that's on it, where there is one.
+        let server_chat = received.message.is_server_chat();
+        if server_chat && !self.is_own() {
             return;
         }
         let hosting = match &received.message {
@@ -492,7 +543,16 @@ impl Friends {
         };
         let is_presence = matches!(received.message, Message::Presence { .. });
         let message_id = received.id.clone();
-        let applied = self.change(|data| data.apply(&received.id, &from, &me, received.message, if is_presence { at } else { now }));
+        let applied = if server_chat {
+            // Nothing about it is kept there, and there's a lot of it.
+            lock(&self.0.data).apply(&received.id, &from, &me, received.message, now)
+        } else {
+            self.change(|data| data.apply(&received.id, &from, &me, received.message, if is_presence { at } else { now }))
+        };
+        if self.is_own() {
+            let (friends, applied) = (self.clone(), applied.clone());
+            tokio::spawn(async move { friends.see_to(&applied).await });
+        }
         match applied {
             Applied::Nothing => return,
             Applied::Presence { code, status, hello, availability, note } => {
@@ -502,13 +562,7 @@ impl Friends {
                 }
                 if hello && now - at < 60_000 && self.computer().is_none() {
                     let friends = self.clone();
-                    tokio::spawn(async move {
-                        let message = {
-                            let data = lock(&friends.0.data);
-                            Message::Presence { profile: data.profile.clone(), status: Status::Online, hosting: Vec::new(), hello: false, availability: data.availability, note: data.status_text.clone() }
-                        };
-                        friends.send(&code, &message).await;
-                    });
+                    tokio::spawn(async move { friends.send(&code, &friends.presence(false)).await });
                 }
             }
             Applied::BecameFriends { code, reply, .. } => {
@@ -553,6 +607,10 @@ impl Friends {
                 (self.0.tell)(json!({ "name": "typing", "payload": { "conversation": conversation, "from": from, "name": name } }));
                 return;
             }
+            Applied::ServerChatArrived { from, server_id, lines, player, refused, quiet, proof } => {
+                return self.there_was_said(&from, &server_id, lines, Answer { player, refused, quiet, proof });
+            }
+            Applied::ServerChatAnswered { from, server_id, id, line, error } => return self.they_answered(&from, &server_id, &id, line, error),
             _ => {}
         }
         self.changed();
@@ -586,6 +644,7 @@ impl Friends {
         let Some(me) = self.me() else {
             return off(lock(&self.0.data).secret.is_some());
         };
+        let server_chats = self.server_chats();
         let data = lock(&self.0.data).clone();
         let seen = lock(&self.0.seen);
         let log = lock(&self.0.chat);
@@ -639,18 +698,30 @@ impl Friends {
             "invites": data.invites,
             "serverInvites": data.server_invites,
             "conversations": conversations,
-            "serverChats": [],
+            "serverChats": server_chats,
+            "blocked": data.blocked,
+            "readReceipts": data.read_receipts,
+            "findableByName": data.findable_by_name,
             "throughComputer": false,
+            "own": self.is_own(),
         })
     }
 
     pub fn looking(&self, conversation: Option<String>) {
+        let there = conversation.as_deref().is_some_and(is_server);
         *lock(&self.0.viewing) = conversation;
+        if there && self.is_own() {
+            let friends = self.clone();
+            tokio::spawn(async move { friends.look_over().await });
+        }
     }
 
     /// A conversation's messages, read from now on.
     pub async fn chat(&self, conversation: &str) -> Result<Value, String> {
         if is_server(conversation) {
+            if self.is_own() {
+                return Ok(self.read_there(conversation));
+            }
             let (phone, computer) = self.computer().ok_or("A server's chat comes through your computer. Turn it on and open Wisp there.")?;
             return phone.call(&computer, "get_chat", json!({ "conversation": conversation })).await.map_err(|error| error.to_string());
         }
@@ -700,6 +771,9 @@ impl Friends {
             return Err("Write something first.".into());
         }
         if is_server(conversation) {
+            if self.is_own() {
+                return self.say_there(conversation, &text);
+            }
             let (phone, computer) = self.computer().ok_or("A server's chat comes through your computer. Turn it on and open Wisp there.")?;
             return phone.call(&computer, "send_chat", json!({ "conversation": conversation, "text": text, "replyTo": reply_to })).await.map_err(|error| error.to_string());
         }
@@ -739,7 +813,7 @@ impl Friends {
         // Deleted meanwhile: the computer needn't hear of it.
         let there = self.change_chat(|log| log.set_delivery(&conversation, &message.id, state));
         self.chat_changed(&conversation);
-        if sent && there {
+        if sent && there && !self.is_own() {
             let said = ChatMessage { delivery: Some(Delivery::Sent), ..message };
             self.owe(|owed| owed.push((conversation, said)));
             self.pull_soon();
@@ -780,7 +854,9 @@ impl Friends {
 
     /// Takes one of our messages away, here and on the computer.
     async fn delete(&self, conversation: &str, id: &str) -> Result<Value, String> {
-        let only_here = self.unsent(conversation, id).is_some();
+        let mine = || self.me().is_some_and(|me| lock(&self.0.chat).get(conversation, id).is_some_and(|message| message.from == me));
+        // Nobody else has the phone's own account, so its messages are only here.
+        let only_here = if self.is_own() { mine() } else { self.unsent(conversation, id).is_some() };
         match self.computer() {
             Some((phone, computer)) => {
                 let done = phone.call(&computer, "delete_chat_message", json!({ "conversation": conversation, "id": id })).await;
@@ -789,6 +865,7 @@ impl Friends {
                 }
             }
             None if only_here => {}
+            None if self.is_own() => return Err("Only your own messages can be deleted.".into()),
             None => return Err("Your computer has to be on for that, with Wisp open.".into()),
         }
         self.change_chat(|log| log.delete(conversation, id));
@@ -828,6 +905,9 @@ impl Friends {
                 }
                 _ => {}
             }
+        }
+        if self.is_own() {
+            return self.do_own(method, &params).await;
         }
         if let Some((phone, computer)) = self.computer() {
             let done = phone.call(&computer, method, params).await.map_err(|error| error.to_string());

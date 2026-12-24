@@ -158,7 +158,9 @@ private fun Top() {
     Text("Link your computer", Modifier.semantics { heading() }, style = pix(30))
     Text("On your computer, open Wisp, go to Settings, then Phone, and press Link a phone. Then point this phone at the code.", Modifier.padding(top = 8.dp), style = fig(16, color = Ink.soft))
     Press("Scan the code", modifier = Modifier.padding(top = 26.dp).fillMaxWidth()) { Wisp.linking = true }
-    if (Here.can) Press("No computer? Host on this phone", Kind.Wood, Modifier.padding(top = 10.dp).fillMaxWidth()) {
+    Press("I only play on this phone", Kind.Wood, Modifier.padding(top = 10.dp).fillMaxWidth()) { Wisp.naming = true }
+    Text("Without a computer you still have friends, groups and chats, and can join friends' servers.", Modifier.padding(top = 10.dp), style = fig(14.5, color = Ink.soft))
+    if (Here.can) Press("Host a server on this phone", Kind.Wood, Modifier.padding(top = 14.dp).fillMaxWidth()) {
         Here.goAlone()
         Wisp.open(Route.NewServer(Here.ID), Tab.Servers)
     }

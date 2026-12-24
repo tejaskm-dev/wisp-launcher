@@ -37,7 +37,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 
-// Every computer has a Friends account of its own. With several linked you're one of them at a
+// Every computer has a Friends account of its own, and this phone can have one too, by your
+// gamertag. With several you're one of them at a
 // time, and stay it until you pick another; the servers of all of them are always there.
 
 /** Your face, where there's more than one you could have. It has the seal when someone waits for
@@ -81,7 +82,8 @@ fun ChooseAccount() {
                 }
             }
         }
-        Line("Link another computer", null, Modifier.row { Wisp.choosing = false; Wisp.linking = true }, lead = { Pic("i-plus", Modifier.padding(horizontal = 10.dp).size(28.dp)) }) { Chevron() }
+        if (!Wisp.own.exists) Line("Add your Bedrock account", "With your gamertag, on this phone", Modifier.row { Wisp.choosing = false; Wisp.naming = true }, lead = { Pic("i-plus", Modifier.padding(horizontal = 10.dp).size(28.dp)) }) { Chevron() }
+        Line(if (Wisp.linked) "Link another computer" else "Link a computer", null, Modifier.row { Wisp.choosing = false; Wisp.linking = true }, lead = { Pic("i-plus", Modifier.padding(horizontal = 10.dp).size(28.dp)) }) { Chevron() }
     }
 }
 
@@ -89,6 +91,7 @@ private fun about(one: JSON): String {
     val computer = Wisp.computer(one["computer"].text)
     val name = computer?.name ?: "your computer"
     return when {
+        one["own"].on -> "Bedrock, on this phone"
         one["enabled"].on -> if (computer?.way == "off") "On $name, which is off" else "On $name"
         computer?.reachable == true -> "Friends is off there. Turn it on in Wisp on $name."
         else -> "Turn on $name once to see who you are there."

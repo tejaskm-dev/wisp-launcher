@@ -11,6 +11,7 @@
 //! messages and server notices are left out ([`lines`]).
 
 pub mod batch;
+pub mod follow;
 pub mod lines;
 pub mod mutes;
 pub mod rules;

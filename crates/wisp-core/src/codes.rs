@@ -21,8 +21,6 @@ const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 /// How long a server's word lasts on the relays without being said again.
 const LASTS: Duration = Duration::from_secs(2 * 24 * 60 * 60);
 const ASK_WITHIN: Duration = Duration::from_secs(8);
-/// How long looking up or publishing waits for the relays to connect first.
-const CONNECT_WITHIN: Duration = Duration::from_secs(5);
 
 #[derive(Debug, thiserror::Error)]
 pub enum CodeError {
@@ -210,7 +208,8 @@ async fn client(relays: &[String]) -> Result<nostr_sdk::prelude::Client, CodeErr
         return Err(CodeError::Offline);
     }
     // Waits a moment for them: asking before any relay is connected finds nothing.
-    client.connect().and_wait(CONNECT_WITHIN).await;
+    client.connect().await;
+    crate::social::enough_relays(&client).await;
     Ok(client)
 }
 
@@ -242,7 +241,7 @@ pub async fn find(code: &str, relays: &[String]) -> Result<Option<Found>, CodeEr
 /// `find` on a client already connected.
 pub async fn find_with(client: &nostr_sdk::prelude::Client, code: &str) -> Result<Option<Found>, CodeError> {
     let filter = Filter::new().kind(Kind::Custom(KIND)).identifier(lookup(code));
-    let events = client.fetch_events(filter).timeout(ASK_WITHIN).await.map_err(|error| CodeError::Nostr(error.to_string()))?;
+    let events = crate::social::ask_relays(client, &filter, ASK_WITHIN).await.map_err(CodeError::Nostr)?;
     Ok(newest(code, events))
 }
 

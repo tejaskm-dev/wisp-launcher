@@ -139,7 +139,7 @@ pub fn filter(code: &str) -> Filter {
 
 /// Looks a code up on a connected client's relays: the newest card its player filed.
 pub async fn resolve(client: &nostr_sdk::prelude::Client, code: &str) -> Result<Option<FriendCard>, String> {
-    let events = client.fetch_events(filter(code)).timeout(LOOKUP_WITHIN).await.map_err(|error| error.to_string())?;
+    let events = crate::social::ask_relays(client, &filter(code), LOOKUP_WITHIN).await?;
     Ok(events.into_iter().filter_map(|event| read_card(code, &event)).max_by_key(|card| card.at))
 }
 
