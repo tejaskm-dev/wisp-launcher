@@ -172,6 +172,10 @@ impl Names {
 /// for checking what a game really asks.
 pub type Observe = Arc<dyn Fn(&str, &str, u16) + Send + Sync>;
 
+/// Told a skin's address and its picture right before the address is given out, for whoever can't
+/// fetch it from here (see `hosting::phones::give_skin`).
+pub type Shown = Arc<dyn Fn(&str, &[u8]) + Send + Sync>;
+
 /// A running skin server.
 #[derive(Debug, Clone)]
 pub struct SkinServer {
@@ -200,6 +204,7 @@ struct Inner {
     observe: Option<Observe>,
     trusted: Option<Trusted>,
     names: Option<KnownNames>,
+    shown: Option<Shown>,
     hand_in_wait: Duration,
 }
 
@@ -248,12 +253,12 @@ pub async fn start_observed(key: RsaPrivateKey, lookup: Lookup, observe: Option<
 /// `start_observed`, also trusting `trusted` keys (read each time the game asks), and waiting up
 /// to `hand_in_wait` for a player logging in whose skin hasn't been handed in yet.
 pub async fn start_with(key: RsaPrivateKey, lookup: Lookup, observe: Option<Observe>, trusted: Option<Trusted>, hand_in_wait: Duration) -> std::io::Result<SkinServer> {
-    start_named(key, lookup, observe, trusted, None, hand_in_wait).await
+    start_named(key, lookup, observe, trusted, None, None, hand_in_wait).await
 }
 
 /// `start_with`, answering name lookups with names as `names` has them written, and learning how
-/// the players logging in write theirs.
-pub async fn start_named(key: RsaPrivateKey, lookup: Lookup, observe: Option<Observe>, trusted: Option<Trusted>, names: Option<KnownNames>, hand_in_wait: Duration) -> std::io::Result<SkinServer> {
+/// the players logging in write theirs. `shown` is told about each skin it gives an address for.
+pub async fn start_named(key: RsaPrivateKey, lookup: Lookup, observe: Option<Observe>, trusted: Option<Trusted>, names: Option<KnownNames>, shown: Option<Shown>, hand_in_wait: Duration) -> std::io::Result<SkinServer> {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
     let port = listener.local_addr()?.port();
     let public = RsaPublicKey::from(&key);
@@ -269,7 +274,7 @@ pub async fn start_named(key: RsaPrivateKey, lookup: Lookup, observe: Option<Obs
         "signaturePublickey": public_pem,
     })
     .to_string();
-    let inner = Arc::new(Inner { port, signer: SigningKey::<sha1_10::Sha1>::new(key), public_der: public_der.clone(), metadata: metadata.clone(), lookup, observe, trusted, names, hand_in_wait });
+    let inner = Arc::new(Inner { port, signer: SigningKey::<sha1_10::Sha1>::new(key), public_der: public_der.clone(), metadata: metadata.clone(), lookup, observe, trusted, names, shown, hand_in_wait });
     tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
             let inner = inner.clone();
@@ -459,7 +464,11 @@ fn profile(inner: &Inner, who: Who<'_>, signed: bool) -> Response {
     };
     let mut textures = serde_json::Map::new();
     if let Some(skin) = &player.skin {
-        let mut entry = json!({ "url": format!("http://127.0.0.1:{}/textures/{}/{}", inner.port, player.uuid, texture_hash(&skin.png)) });
+        let address = format!("http://127.0.0.1:{}/textures/{}/{}", inner.port, player.uuid, texture_hash(&skin.png));
+        if let Some(shown) = &inner.shown {
+            shown(&address, &skin.png);
+        }
+        let mut entry = json!({ "url": address });
         if skin.slim {
             entry["metadata"] = json!({ "model": "slim" });
         }
@@ -632,7 +641,7 @@ mod tests {
             _ => None,
         });
         let key = RsaPrivateKey::new(&mut rand_core::OsRng, 1024).unwrap();
-        let server = start_named(key, lookup, None, None, Some(names.clone()), Duration::from_millis(10)).await.unwrap();
+        let server = start_named(key, lookup, None, None, Some(names.clone()), None, Duration::from_millis(10)).await.unwrap();
         // Before anything is known, the name comes back as asked.
         let (_, body) = get(server.port, "POST", "/api/profiles/minecraft", r#"["tejas"]"#).await;
         assert_eq!(serde_json::from_slice::<Value>(&body).unwrap()[0]["name"], "tejas");
@@ -650,6 +659,27 @@ mod tests {
         assert_eq!(again.written("tejas"), Some("Tejas"));
         assert_eq!(again.written("someone"), None);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_skin_is_shown_before_its_address_is_out() {
+        let given: Arc<std::sync::Mutex<Vec<(String, Vec<u8>)>>> = Arc::default();
+        let shown: Shown = {
+            let given = given.clone();
+            Arc::new(move |address, png| given.lock().unwrap().push((address.into(), png.to_vec())))
+        };
+        let lookup: Lookup = Arc::new(|who| {
+            let Who::Name(name) = who else { return None };
+            Some(Player { uuid: crate::accounts::offline_uuid(name), name: name.into(), skin: (name == "Tejas").then(|| Skin { png: b"skin".to_vec(), slim: false }) })
+        });
+        let key = RsaPrivateKey::new(&mut rand_core::OsRng, 1024).unwrap();
+        let server = start_named(key, lookup, None, None, None, Some(shown), Duration::from_millis(10)).await.unwrap();
+        let joins = |name: &'static str| async move { get(server.port, "GET", &format!("/sessionserver/session/minecraft/hasJoined?username={name}&serverId=x"), "").await.1 };
+        joins("Nobody").await;
+        assert!(given.lock().unwrap().is_empty(), "no skin, nothing to show");
+        let answer: Value = serde_json::from_slice(&joins("Tejas").await).unwrap();
+        let textures: Value = serde_json::from_slice(&STANDARD.decode(answer["properties"][0]["value"].as_str().unwrap()).unwrap()).unwrap();
+        assert_eq!(*given.lock().unwrap(), [(textures["textures"]["SKIN"]["url"].as_str().unwrap().to_string(), b"skin".to_vec())]);
     }
 
     #[test]

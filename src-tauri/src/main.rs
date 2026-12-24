@@ -626,10 +626,7 @@ async fn start_instance(
             let joined = skins_state.2.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(&id).cloned();
             match joined {
                 Some(host) => Some(host),
-                None => {
-                    let names = known_names(&app);
-                    skins_state.0.get_or_init(|| start_skin_server(paths.data.clone(), skins_state.1.clone(), skins_state.3.clone(), names)).await.clone()
-                }
+                None => skin_server(&app).await,
             }
         }
         _ => None,
@@ -1986,13 +1983,17 @@ async fn skin_server(app: &AppHandle) -> Option<wisp_core::skin_server::SkinServ
     let state = app.state::<SkinServerState>();
     let data = app.state::<Paths>().data.clone();
     let names = known_names(app);
-    state.0.get_or_init(|| start_skin_server(data, state.1.clone(), state.3.clone(), names)).await.clone()
+    let shown: wisp_core::skin_server::Shown = {
+        let app = app.clone();
+        std::sync::Arc::new(move |address, png| hosting::phones::skin_shown(&app, address, png))
+    };
+    state.0.get_or_init(|| start_skin_server(data, state.1.clone(), state.3.clone(), names, shown)).await.clone()
 }
 
 /// Starts the skin server: it answers for the account playing, wearing the skin worn in Wisp, and
 /// for friends playing on a server hosted here. Anyone else asked for by name is an offline
 /// player (a server looks names up to put them on its whitelist).
-async fn start_skin_server(data: PathBuf, guests: wisp_core::skin_server::Guests, trusted: wisp_core::skin_server::Trusted, names: wisp_core::skin_server::KnownNames) -> Option<wisp_core::skin_server::SkinServer> {
+async fn start_skin_server(data: PathBuf, guests: wisp_core::skin_server::Guests, trusted: wisp_core::skin_server::Trusted, names: wisp_core::skin_server::KnownNames, shown: wisp_core::skin_server::Shown) -> Option<wisp_core::skin_server::SkinServer> {
     use wisp_core::skin_server::{self, Player, Who};
     // Tester builds sign with the key they all share (so every tester's game trusts every
     // tester's server); others with this computer's own.
@@ -2040,7 +2041,7 @@ async fn start_skin_server(data: PathBuf, guests: wisp_core::skin_server::Guests
             _ => None,
         }
     });
-    skin_server::start_named(key, lookup, None, Some(trusted), Some(names), skin_server::HAND_IN_WAIT).await.ok()
+    skin_server::start_named(key, lookup, None, Some(trusted), Some(names), Some(shown), skin_server::HAND_IN_WAIT).await.ok()
 }
 
 /// Whether this build can update itself (see `main`).

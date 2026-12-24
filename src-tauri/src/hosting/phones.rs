@@ -92,6 +92,12 @@ pub(super) fn seen(app: &AppHandle, server: &HostedServer, live: Option<&super::
     })
 }
 
+/// Where phones come in from anywhere, while they can ("host:port").
+pub(super) fn address(app: &AppHandle, server: &HostedServer) -> Option<String> {
+    let seen = seen(app, server, lock(&app.state::<Hosting>().live).get(&server.id), None)?;
+    seen.host.filter(|_| seen.state == "ready").map(|host| format!("{host}:{}", seen.port))
+}
+
 fn set_problem(app: &AppHandle, id: &str, problem: Option<String>) {
     let hosting = app.state::<Hosting>();
     let mut problems = lock(&hosting.phone_problems);
@@ -308,6 +314,10 @@ pub(super) async fn before_start(app: &AppHandle, id: &str) {
         Err(_) => netlog(app, Some(id), Level::Warn, "phones", "playit is slow to answer about phones. Starting with the address they had."),
     }
     phones::forget_older_tunnel(&server, &dir);
+    phones::forget_skins(&server, &dir);
+    if let Err(problem) = phones::show_skins(&server, &dir, super::signs_in_through_wisp()) {
+        netlog(app, Some(id), Level::Warn, "phones", &format!("Couldn't set Geyser up to show skins, so phones see plain ones: {problem}"));
+    }
     let _ = store.update(id, |server| server.phones = Some(phones));
     if let Some(live) = lock(&app.state::<Hosting>().live).get_mut(id) {
         live.phones = Some(Running::default());
@@ -378,6 +388,22 @@ pub(super) async fn open_ports(app: &AppHandle, id: &str) {
     emit(app, id, Change::Changed);
 }
 
+/// A player's skin is about to be shown to a server here: the ones phones can join need it by
+/// their side, since Geyser can't fetch it from Wisp.
+pub(crate) fn skin_shown(app: &AppHandle, address: &str, png: &[u8]) {
+    let running: Vec<String> = lock(&app.state::<Hosting>().live).iter().filter(|(_, live)| live.phones.is_some()).map(|(id, _)| id.clone()).collect();
+    if running.is_empty() {
+        return;
+    }
+    let store = store(&app.state::<Paths>());
+    for id in running {
+        let (Some(server), Some(dir)) = (store.get(&id), store.dir_of(&id)) else { continue };
+        if let Err(problem) = phones::give_skin(&server, &dir, address, png) {
+            netlog(app, Some(&id), Level::Warn, "phones", &format!("Couldn't give Geyser a player's skin, so phones see a plain one: {problem}"));
+        }
+    }
+}
+
 /// The server stopped: the router's openings go.
 pub(super) async fn ended(running: Option<Running>) {
     for opening in running.map(|running| running.openings).unwrap_or_default() {
@@ -410,6 +436,8 @@ fn geyser_said(app: &AppHandle, id: &str, said: Said) {
                 phones.ready = true;
             }
             netlog(app, Some(id), Level::Info, "phones", "Geyser is up: phones can join.");
+            // Friends on phones get the way in with it.
+            crate::social::announce_soon(app);
         }
         Said::Registered => {
             netlog(app, Some(id), Level::Info, "phones", "playit answers for this server: phones can join from anywhere.");

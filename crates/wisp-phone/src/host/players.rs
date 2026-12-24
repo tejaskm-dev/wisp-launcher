@@ -80,7 +80,7 @@ impl Skins {
                 _ => None,
             })
         });
-        skin_server::start_named(key, lookup, None, Some(self.trusted.clone()), Some(self.names.clone()), skin_server::HAND_IN_WAIT).await.ok()
+        skin_server::start_named(key, lookup, None, Some(self.trusted.clone()), Some(self.names.clone()), None, skin_server::HAND_IN_WAIT).await.ok()
     }
 
     /// Remembers how a player writes their name: for offline players its case decides who it is.

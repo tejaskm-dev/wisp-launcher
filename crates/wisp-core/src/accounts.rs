@@ -122,7 +122,12 @@ pub fn valid_username(name: &str) -> bool {
 /// The UUID Minecraft itself gives an offline player: a version 3 UUID of "OfflinePlayer:<name>"
 /// (Java's `UUID.nameUUIDFromBytes`).
 pub fn offline_uuid(name: &str) -> String {
-    let mut hash = Md5::digest(format!("OfflinePlayer:{name}").as_bytes());
+    java_uuid(format!("OfflinePlayer:{name}").as_bytes())
+}
+
+/// Java's `UUID.nameUUIDFromBytes`, without dashes.
+pub(crate) fn java_uuid(bytes: &[u8]) -> String {
+    let mut hash = Md5::digest(bytes);
     hash[6] = (hash[6] & 0x0f) | 0x30;
     hash[8] = (hash[8] & 0x3f) | 0x80;
     hex(hash.as_slice())

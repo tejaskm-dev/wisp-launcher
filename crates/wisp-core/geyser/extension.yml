@@ -1,0 +1,6 @@
+id: wispskins
+name: WispSkins
+main: app.wisp.skins.WispSkins
+api: 2.7.0
+version: 1.0.0
+authors: [Wisp]

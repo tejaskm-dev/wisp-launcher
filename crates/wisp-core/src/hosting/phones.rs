@@ -310,7 +310,8 @@ pub fn remove(server: &HostedServer, dir: &Path, phones: &Phones) -> std::io::Re
         }
         content::forget(dir, file);
     }
-    Ok(())
+    forget_skins(server, dir);
+    show_skins(server, dir, false)
 }
 
 /// The mods on this server its players need too, by name: with any of these, a phone can't join.
@@ -446,6 +447,73 @@ pub fn forget_older_tunnel(server: &HostedServer, dir: &Path) {
     if registered.is_some_and(|registered| registered != configured) {
         let _ = std::fs::rename(&state, state.with_extension("json.before-wisp"));
     }
+}
+
+// ── Skins phones can see ──
+
+/// The skins Wisp put with Geyser, one file name a line.
+const SKINS_GIVEN: &str = "wisp-skins.txt";
+
+/// The Geyser extension that lets phones see those skins: its source is in `geyser/`.
+const EXTENSION: &[u8] = include_bytes!("../../geyser/wisp-skins.jar");
+
+/// Puts Wisp's extension with Geyser, or takes it away, while the server is stopped. Geyser drops
+/// every skin that Mojang didn't sign, and an offline player's is signed by Wisp: the extension
+/// lets the ones through whose picture [`give_skin`] put there.
+pub fn show_skins(server: &HostedServer, dir: &Path, on: bool) -> std::io::Result<()> {
+    let Some(folder) = config_dir(server, dir).map(|folder| folder.join("extensions")) else { return Ok(()) };
+    let path = folder.join("wisp-skins.jar");
+    if !on {
+        return if path.is_file() { std::fs::remove_file(path) } else { Ok(()) };
+    }
+    if std::fs::read(&path).is_ok_and(|there| there == EXTENSION) {
+        return Ok(());
+    }
+    std::fs::create_dir_all(folder)?;
+    std::fs::write(path, EXTENSION)
+}
+
+/// Gives Geyser the skin at `address` (one of Wisp's skin server's), so phones see it. Geyser only
+/// fetches skins from Mojang's own addresses, and an offline player's is on this computer. But it
+/// looks among the pictures it already has first, by the address (which it makes https) as a Java
+/// UUID, and that's where this goes. It has to be there before Geyser hears of the player: one it
+/// couldn't get stays blank for as long as it remembers. Says if it's new.
+pub fn give_skin(server: &HostedServer, dir: &Path, address: &str, png: &[u8]) -> std::io::Result<bool> {
+    let cache = config_dir(server, dir).ok_or_else(|| std::io::Error::other("this server can't take phones"))?.join("cache");
+    let asked = address.strip_prefix("http://").map_or_else(|| address.to_string(), |rest| format!("https://{rest}"));
+    let uuid = crate::accounts::java_uuid(asked.as_bytes());
+    let name = format!("{}-{}-{}-{}-{}.png", &uuid[..8], &uuid[8..12], &uuid[12..16], &uuid[16..20], &uuid[20..]);
+    let path = cache.join("images").join(&name);
+    if path.is_file() {
+        return Ok(false);
+    }
+    // Plain RGBA: Geyser paints the parts that can't be see-through solid, which would shift the
+    // colours of a picture that comes with a palette.
+    let mut plain = std::io::Cursor::new(Vec::new());
+    image::load_from_memory_with_format(png, image::ImageFormat::Png)
+        .map(|picture| image::DynamicImage::ImageRgba8(picture.to_rgba8()))
+        .and_then(|picture| picture.write_to(&mut plain, image::ImageFormat::Png))
+        .map_err(std::io::Error::other)?;
+    std::fs::create_dir_all(cache.join("images"))?;
+    // On the list first, so it's never left behind.
+    let mut list = std::fs::OpenOptions::new().create(true).append(true).open(cache.join(SKINS_GIVEN))?;
+    std::io::Write::write_all(&mut list, format!("{name}\n").as_bytes())?;
+    let arriving = path.with_extension("wisp");
+    std::fs::write(&arriving, plain.into_inner())?;
+    std::fs::rename(&arriving, &path)?;
+    Ok(true)
+}
+
+/// Clears out the skins given to Geyser before, while the server is stopped: their addresses
+/// change each time Wisp runs.
+pub fn forget_skins(server: &HostedServer, dir: &Path) {
+    let Some(cache) = config_dir(server, dir).map(|folder| folder.join("cache")) else { return };
+    let list = cache.join(SKINS_GIVEN);
+    let Ok(names) = std::fs::read_to_string(&list) else { return };
+    for name in names.lines().filter(|name| name.ends_with(".png") && !name.contains(['/', '\\', ':'])) {
+        let _ = std::fs::remove_file(cache.join("images").join(name));
+    }
+    let _ = std::fs::remove_file(list);
 }
 
 /// Whether a line is a setting, how far in it is, and its name.
@@ -669,6 +737,35 @@ mod tests {
         std::fs::write(&state, r#"{"registration":{"serviceId":"tun_3"}}"#).unwrap();
         forget_older_tunnel(&paper, &dir);
         assert!(!state.is_file(), "another tunnel's");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_skin_is_where_geyser_looks() {
+        let dir = temp("skins");
+        let paper = server(Some(Software::Paper), Loader::Vanilla);
+        let mut picture = image::RgbaImage::new(64, 64);
+        picture.put_pixel(9, 9, image::Rgba([200, 60, 40, 255]));
+        let mut png = std::io::Cursor::new(Vec::new());
+        picture.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let png = png.into_inner();
+        assert!(give_skin(&paper, &dir, "http://127.0.0.1:51234/textures/abc/def", &png).unwrap());
+        assert!(!give_skin(&paper, &dir, "http://127.0.0.1:51234/textures/abc/def", &png).unwrap(), "it's there");
+        // UUID.nameUUIDFromBytes("https://127.0.0.1:51234/textures/abc/def".getBytes()), from Java.
+        let images = dir.join("plugins/Geyser-Spigot/cache/images");
+        let theirs = images.join("40c6485f-89cc-39a4-8921-65d53b394381.png");
+        assert_eq!(image::open(&theirs).unwrap().to_rgba8(), picture);
+        assert!(give_skin(&paper, &dir, "http://127.0.0.1:51234/textures/abc/other", b"not a picture").is_err());
+        // And Geyser is let use it, until phones are turned off.
+        let extension = dir.join("plugins/Geyser-Spigot/extensions/wisp-skins.jar");
+        show_skins(&paper, &dir, true).unwrap();
+        assert!(std::fs::read(&extension).unwrap().starts_with(b"PK"));
+        show_skins(&paper, &dir, false).unwrap();
+        assert!(!extension.exists());
+        // Only Wisp's own go.
+        std::fs::write(images.join("geysers.png"), "theirs").unwrap();
+        forget_skins(&paper, &dir);
+        assert!(!theirs.exists() && images.join("geysers.png").is_file());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
