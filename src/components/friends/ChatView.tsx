@@ -1,4 +1,4 @@
-import { AlertCircle, ArrowDown, Check, CheckCheck, Clock3, Copy, CornerUpLeft, LogIn, MessageCircleOff, PartyPopper, RotateCcw, SendHorizontal, Server, Trash2, X } from "lucide-react";
+import { AlertCircle, ArrowDown, Check, CheckCheck, Clock3, Copy, CornerUpLeft, Flag, LogIn, MessageCircleOff, PartyPopper, RotateCcw, SendHorizontal, Server, Trash2, X } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent, type ReactNode } from "react";
 import { deleteChatMessage, getChat, onChat, onTyping, retryChat, sendChat, sendTyping, setOpenConversation } from "../../data/api";
@@ -31,6 +31,8 @@ interface ChatViewProps {
   emptyLine?: string;
   /** Your server: stops the player who wrote a message from writing from Wisp. */
   onSilence?: (from: string) => void;
+  /** Tells Wisp's developers about a message somebody else wrote. */
+  onReport: (message: ChatMessage) => void;
   /** What goes above the messages: who it's with, and the buttons. */
   header: ReactNode;
   /** Placeholder for the composer. */
@@ -60,7 +62,7 @@ const NO_MESSAGES: ChatMessage[] = [];
  * under one face with the ghost's tail on the last, invites as cards, your messages' ticks
  * (sending, sent, delivered, read), and a way to send again what didn't go.
  */
-export function ChatView({ conversation, me, nameOf, faceOf, group = false, server = false, closed = null, closedAction, notice = null, emptyLine = "Say hi. Messages are end-to-end encrypted and wait on the relays until they're online.", onSilence, header, placeholder, now, onJoinServer, onJoinParty, onFailed, unreadAtOpen = 0 }: ChatViewProps) {
+export function ChatView({ conversation, me, nameOf, faceOf, group = false, server = false, closed = null, closedAction, notice = null, emptyLine = "Say hi. Messages are end-to-end encrypted and wait on the relays until they're online.", onSilence, onReport, header, placeholder, now, onJoinServer, onJoinParty, onFailed, unreadAtOpen = 0 }: ChatViewProps) {
   // Kept from the moment it opened: reading it zeroes the count, the line stays.
   const [unreadOnOpen] = useState(unreadAtOpen);
   const [messages, setMessages] = useState<ChatMessage[] | null>(null);
@@ -292,7 +294,7 @@ export function ChatView({ conversation, me, nameOf, faceOf, group = false, serv
   };
 
   // The same functions throughout, so a row is drawn again only when it changed.
-  const latest = useLatest({ reply, retry, remove, onJoinServer, onJoinParty, onSilence });
+  const latest = useLatest({ reply, retry, remove, onJoinServer, onJoinParty, onSilence, onReport });
   const [does] = useState<RowActions>(() => ({
     onReply: (message) => latest.current.reply(message),
     onRetry: (message) => void latest.current.retry(message),
@@ -300,6 +302,7 @@ export function ChatView({ conversation, me, nameOf, faceOf, group = false, serv
     onJoinServer: (code, card) => latest.current.onJoinServer(code, card),
     onJoinParty: (partyId) => latest.current.onJoinParty(partyId),
     onSilence: (from) => latest.current.onSilence?.(from),
+    onReport: (message) => latest.current.onReport(message),
   }));
 
   return (
@@ -395,6 +398,7 @@ interface RowActions {
   onJoinServer: (code: string, server: ServerCard) => void;
   onJoinParty: (partyId: string) => void;
   onSilence: (from: string) => void;
+  onReport: (message: ChatMessage) => void;
 }
 
 interface RowProps {
@@ -613,6 +617,7 @@ function Bubble({
           <BubbleButton label="Copy" onClick={() => void navigator.clipboard?.writeText(message.text)} icon={<Copy size={13} aria-hidden="true" />} />
           {mine && !(server && sending) && <BubbleButton label="Delete here" onClick={() => does.onDelete(message)} icon={<Trash2 size={13} aria-hidden="true" />} />}
           {silences && <BubbleButton label={`Stop ${silences} writing from Wisp`} onClick={() => does.onSilence(message.from)} icon={<MessageCircleOff size={13} aria-hidden="true" />} />}
+          {!mine && <BubbleButton label="Report" onClick={() => does.onReport(message)} icon={<Flag size={13} aria-hidden="true" />} />}
         </span>
       )}
     </div>

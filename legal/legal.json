@@ -1,0 +1,242 @@
+{
+  "updated": "24 December 2026",
+  "contact": "wisplaunchercontact@gmail.com",
+  "agree": {
+    "start": "By using Wisp you agree to the terms of service. The privacy policy says what happens with your data.",
+    "friends": "Friends is for people aged 13 and over. By turning it on you agree to the terms of service. The privacy policy says who sees what."
+  },
+  "documents": [
+    {
+      "id": "privacy",
+      "title": "Privacy policy",
+      "tagline": "What Wisp knows about you, and who else does.",
+      "short": [
+        { "ghost": "crate", "title": "Your stuff stays with you", "text": "Worlds, settings, chats and logs are kept on your own device. We have no server that stores them." },
+        { "ghost": "sleep", "title": "Nobody is watching", "text": "No ads, no tracking and no statistics about how you use Wisp." },
+        { "ghost": "pair", "title": "Chats are locked", "text": "Only you and the people you write to can read them. We can't." },
+        { "ghost": "map", "title": "Some things need others", "text": "Downloading the game, mods or friends means talking to other services. Every one is listed below." },
+        { "ghost": "wave", "title": "Ask us anything", "text": "Email us about anything here. A person reads it and answers." }
+      ],
+      "sections": [
+        {
+          "id": "who", "title": "Who we are",
+          "blocks": [
+            { "text": "Wisp is made by its own small team of developers, who answer for it. This policy covers Wisp on computers, Wisp on phones and the Wisp website. You can reach us at wisplaunchercontact@gmail.com." },
+            { "text": "Wisp is not an official Minecraft product, and it is not approved by or associated with Mojang or Microsoft." }
+          ]
+        },
+        {
+          "id": "device", "title": "What stays on your device",
+          "blocks": [
+            { "text": "These are saved on your computer or phone, and nobody else gets them unless you send them:" },
+            { "list": [
+              "Your worlds, instances, mods, screenshots and skins.",
+              "Your settings, your journal and the names of your accounts.",
+              "Your friends list, your chats and the key that makes your friend code yours.",
+              "Logs that help find problems. They are kept for up to 30 days or 100 MB unless you change that in Settings. Sign-in secrets are taken out before a log is saved, and what players say in chat is never written down."
+            ] },
+            { "text": "Deleting something in Wisp deletes it from your device. Wisp's data folder holds everything else, and removing that folder removes the rest." }
+          ]
+        },
+        {
+          "id": "accounts", "title": "Your Minecraft account",
+          "blocks": [
+            { "text": "When you sign in with Microsoft, you do it on Microsoft's own page. Wisp never sees your password. Microsoft hands Wisp a key that lets it start the game as you, and that key is kept in a file only your user on this computer can open. It is only ever sent to Microsoft, Xbox and Mojang." },
+            { "text": "Signing out in Wisp deletes the key. You can also take Wisp's access away on your Microsoft account page." }
+          ]
+        },
+        {
+          "id": "friends", "title": "Friends and chats",
+          "blocks": [
+            { "text": "Friends is off until you turn it on. It works without an account or an email. Messages travel through relays, which are public message servers run by other people. Everything is encrypted before it leaves your device." },
+            { "text": "Your friends can see:" },
+            { "list": [
+              "Your name, the face of your skin and the status you write.",
+              "Whether you're around, and which instance and world you're playing. You can turn the instance and world off.",
+              "The servers you host for friends, and when you've read their messages. You can turn read receipts off too."
+            ] },
+            { "text": "A relay can see your internet address, that a message arrived for someone's key, and when. It can't see who wrote it or what it says." },
+            { "text": "Wisp asks relays to delete things by themselves: whether you're online after 15 minutes, messages and friend requests after 30 days, and the locked card that lets a friend code or Minecraft name find you after 45 days. Relays belong to others, so we can't promise that every one of them does." },
+            { "text": "People can find you by your Minecraft name unless you turn that off in Settings, Notifications." }
+          ]
+        },
+        {
+          "id": "together", "title": "Playing on each other's servers",
+          "blocks": [
+            { "text": "When you join a friend's server, the two devices connect straight to each other where they can, so each learns the other's internet address. That is how most games work. A server shared through playit shows playit's address instead of the host's." },
+            { "text": "Whoever hosts a server can see who joins, with their Minecraft name, their account number and their internet address, and what is said in the server's chat. The host's device keeps the server's own logs. Join servers of people you trust." },
+            { "text": "If a join fails, Wisp offers to send the host a report of what went wrong. It is only sent if you say so." }
+          ]
+        },
+        {
+          "id": "phones", "title": "The phone apps",
+          "blocks": [
+            { "text": "A linked phone and computer talk straight to each other, or through the same relays, encrypted. Wisp asks your phone for these, and only when they're needed:" },
+            { "list": [
+              "Camera: to scan the code that links a computer. No picture is kept.",
+              "Photos: only the picture you choose as a server's icon.",
+              "Local network: to reach your computer over the same Wi-Fi.",
+              "Notifications: made on your phone by Wisp itself."
+            ] }
+          ]
+        },
+        {
+          "id": "sync", "title": "Cloud sync",
+          "blocks": [
+            { "text": "Sync is off until you turn it on. It puts your worlds and settings in a folder of a cloud you already use, such as iCloud Drive, OneDrive, Google Drive or Dropbox. We never see that folder. Wisp doesn't lock what's in it, so anybody who can open the folder can read it." }
+          ]
+        },
+        {
+          "id": "talks", "title": "Who Wisp talks to",
+          "blocks": [
+            { "text": "Any service Wisp contacts can see your internet address, as with any website you open. What each of them does with it is in its own privacy policy." },
+            { "who": [
+              { "name": "Mojang and Microsoft", "why": "Minecraft, its Java, the news on Home, players' skins and signing in.", "when": "Always" },
+              { "name": "GitHub", "why": "New versions of Wisp, and a helper that shows skins for local accounts.", "when": "Always" },
+              { "name": "Modrinth", "why": "Mods, modpacks and what you search for in Discover.", "when": "In Discover" },
+              { "name": "CurseForge", "why": "The same, for mods that are only there.", "when": "In Discover" },
+              { "name": "Fabric, Quilt, Forge and NeoForge", "why": "Their mod loaders.", "when": "When an instance uses one" },
+              { "name": "Friend relays", "why": "Carry friends' messages and find a linked phone. The list is on the Friends page.", "when": "With Friends or a phone" },
+              { "name": "Google and Cloudflare", "why": "Tell your device its own internet address, so friends and phones can connect to it.", "when": "With Friends or a phone" },
+              { "name": "playit", "why": "Gives a server you host an address friends can use.", "when": "If you turn it on" },
+              { "name": "Paper, Purpur, Spigot, Geyser and authlib-injector", "why": "The programs a server you host runs on.", "when": "When you host" },
+              { "name": "PlayerDB and Geyser", "why": "Find out who a gamertag belongs to.", "when": "When you type one" },
+              { "name": "Termux", "why": "The Java a server needs on an Android phone.", "when": "When a phone hosts" },
+              { "name": "Other websites", "why": "Pictures in mod descriptions. Turn them off in Settings, Privacy.", "when": "In Discover" }
+            ] }
+          ]
+        },
+        {
+          "id": "website", "title": "The website and email",
+          "blocks": [
+            { "text": "The website sets no cookies and counts no visitors. Vercel runs it and can see your internet address when you open it, and your browser asks GitHub for the list of downloads." },
+            { "text": "If you email us, we see what you wrote and your address, and use them only to answer you or to act on a report. Our mailbox is with Google. We delete your emails when you ask." }
+          ]
+        },
+        {
+          "id": "children", "title": "Younger players",
+          "blocks": [
+            { "text": "Friends and chats are for people aged 13 and over. If you're under 18, ask a parent or guardian before you turn Friends on or host a server. Wisp doesn't ask your age and doesn't collect anything about it." },
+            { "text": "Parents can write to us with any question or worry, and we'll help." }
+          ]
+        },
+        {
+          "id": "rights", "title": "Your rights",
+          "blocks": [
+            { "text": "Depending on where you live, you may ask what a company knows about you, and have it corrected or deleted. All we could have is emails you sent us. Write to us and we'll do it, wherever you live." },
+            { "text": "We don't sell or rent anybody's data. We hand something over only if the law makes us, and we can only hand over what we have." }
+          ]
+        },
+        {
+          "id": "changes", "title": "When this changes",
+          "blocks": [
+            { "text": "If Wisp starts doing something new with your data, this policy changes first. The date at the top tells you when it last did, and the notes of that update say what's different." }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "terms",
+      "title": "Terms of service",
+      "tagline": "What you can expect from Wisp, and what we ask of you.",
+      "short": [
+        { "ghost": "tea", "title": "Wisp is free", "text": "Use it as much as you like, on as many devices as you like." },
+        { "ghost": "lantern", "title": "Own the game", "text": "You need Minecraft: Java Edition, and Mojang's rules still count." },
+        { "ghost": "pair", "title": "Be decent", "text": "No bullying, scams or anything illegal in chats or on servers." },
+        { "ghost": "crate", "title": "Keep copies", "text": "Worlds matter. Wisp makes backups, but keep your own of anything precious." },
+        { "ghost": "wave", "title": "Tell us", "text": "Report people who hurt others. We read every report." }
+      ],
+      "sections": [
+        {
+          "id": "agreement", "title": "What this is",
+          "blocks": [
+            { "text": "These terms are an agreement between you and the developers of Wisp. By using Wisp on a computer, on a phone or on its website, you agree to them. If you don't, please don't use Wisp." }
+          ]
+        },
+        {
+          "id": "age", "title": "Who can use Wisp",
+          "blocks": [
+            { "text": "You have to be 13 or older to use Friends and chats. If you're under 18, a parent or guardian has to agree to these terms with you." }
+          ]
+        },
+        {
+          "id": "minecraft", "title": "Minecraft is Mojang's",
+          "blocks": [
+            { "text": "Wisp starts Minecraft: Java Edition. It doesn't sell it, give it away or replace it. You need to own the game, and Mojang's Minecraft licence and usage guidelines apply to how you play, share and host." },
+            { "text": "Wisp is not an official Minecraft product, and it is not approved by or associated with Mojang or Microsoft." }
+          ]
+        },
+        {
+          "id": "rules", "title": "Friends, chats and servers",
+          "blocks": [
+            { "text": "Don't use Wisp to:" },
+            { "list": [
+              "Bully, threaten or stalk anyone, or share their private details.",
+              "Send sexual content to people who don't want it, or anything sexual about children, ever.",
+              "Pretend to be somebody else, scam people or send spam.",
+              "Spread viruses, break into accounts or knock servers offline.",
+              "Do anything else that's against the law where you or they live."
+            ] },
+            { "text": "You can block anyone, and report them from their profile or from a message. Blocking stops them at once. A report comes to us by email, and we read every one. Chats are encrypted and pass through relays we don't run, so we can't read, search or remove them ourselves. What you put in a report is what we see. We may pass serious cases on to the police or a child protection service." }
+          ]
+        },
+        {
+          "id": "hosting", "title": "Servers you host",
+          "blocks": [
+            { "text": "A server you host runs on your own device and is yours. You decide who joins, and you're responsible for what happens on it, for its mods and for agreeing to Mojang's licence before it starts. Look after your players' details, such as their internet addresses." }
+          ]
+        },
+        {
+          "id": "others", "title": "Mods and other services",
+          "blocks": [
+            { "text": "Mods, packs, skins and maps are made by other people and come with their own licences. We don't check them, and some can harm your computer. Only install what you trust." },
+            { "text": "Modrinth, CurseForge, playit, Microsoft and the other services Wisp works with have their own terms, and we can't answer for them when they change or stop." }
+          ]
+        },
+        {
+          "id": "yours", "title": "What's yours and what's ours",
+          "blocks": [
+            { "text": "Your worlds, skins, builds and messages stay yours. We claim nothing in them." },
+            { "text": "Wisp's name, art and code belong to its developers, apart from the parts made by others, which keep their own licences. You may use Wisp for free and share the link to it. Don't sell it, and don't pass off a changed copy as Wisp." }
+          ]
+        },
+        {
+          "id": "testing", "title": "Test versions",
+          "blocks": [
+            { "text": "Tester builds come out early and can break, lose data or stop working. They're only for people who own Minecraft: Java Edition. Keep copies of your worlds, and keep tester codes between testers." }
+          ]
+        },
+        {
+          "id": "promises", "title": "What we can't promise",
+          "blocks": [
+            { "text": "We work hard on Wisp, but it comes as it is. We can't promise that it always works, that it has no mistakes, or that nothing is ever lost. As far as the law allows, we aren't liable for damage or loss from using it, including lost worlds. Rights that the law gives you and that can't be signed away stay yours." }
+          ]
+        },
+        {
+          "id": "ending", "title": "Stopping",
+          "blocks": [
+            { "text": "You can stop any time by deleting Wisp. We may change Wisp, or stop making it. If you break these terms, your permission to use Wisp ends." }
+          ]
+        },
+        {
+          "id": "changes", "title": "When this changes",
+          "blocks": [
+            { "text": "We may change these terms as Wisp grows. The date at the top tells you when we last did, and the notes of that update say what's different. If you keep using Wisp after that, the new terms count. Questions go to wisplaunchercontact@gmail.com." }
+          ]
+        }
+      ]
+    }
+  ],
+  "report": {
+    "note": "Your report goes to Wisp's developers as an email from you. Chats are locked, so we only see what you put in it.",
+    "danger": "If someone is in danger right now, call your local emergency number first.",
+    "reasons": [
+      { "id": "bullying", "label": "Bullying or harassment" },
+      { "id": "threats", "label": "Threats or violence" },
+      { "id": "sexual", "label": "Sexual content" },
+      { "id": "child", "label": "A child may be in danger" },
+      { "id": "scam", "label": "Scam, spam or viruses" },
+      { "id": "other", "label": "Something else" }
+    ]
+  }
+}

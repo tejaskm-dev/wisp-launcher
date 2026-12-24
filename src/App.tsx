@@ -65,6 +65,7 @@ import { drawSoon } from "./state/album";
 import { AppContext, type AppContextValue, type InstanceTab, type SettingsPatch } from "./state/AppContext";
 import { useToasts } from "./state/useToasts";
 
+const LegalWindows = lazy(() => import("./components/legal/LegalWindows"));
 const Welcome = lazy(() => import("./components/welcome/Welcome").then((module) => ({ default: module.Welcome })));
 // Home ships in the main bundle; every other page loads from disk the first time it's opened.
 const InstancesPage = lazy(() => sidebarPageCode.instances().then((module) => ({ default: module.InstancesPage })));
@@ -1216,6 +1217,9 @@ export default function App() {
             <InstallPanel />
             <LaunchPanel />
           </Toasts>
+          <Suspense fallback={null}>
+            <LegalWindows />
+          </Suspense>
           {/* A new Wisp is announced in its own window, above everything. */}
           <JoinProblemDialog />
           <UpdatePanel />

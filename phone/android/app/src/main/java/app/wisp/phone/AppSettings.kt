@@ -50,6 +50,11 @@ fun AppSettings() {
         }
         Heading("Widgets")
         Widgets()
+        Heading("Privacy and terms")
+        Frame {
+            Door("i-lantern", "Privacy policy", "What Wisp knows about you, and who else does", Route.Legal("privacy"))
+            Door("i-book", "Terms of service", "What you can expect, and what we ask of you", Route.Legal("terms"))
+        }
         Heading("About")
         Frame {
             VersionLine(remember { context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty() })

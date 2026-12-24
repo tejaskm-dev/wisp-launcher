@@ -412,6 +412,7 @@ struct FriendPage: View {
                 Button("Block") { ask("Block", "block_friend", friend.name.text, "They can't ask or write to you again. Unblock them \(wisp.isOwn ? "on the You page" : "in Wisp on your computer").") }.buttonStyle(.shrine(.danger, wide: true))
             }
             .padding(.top, 26)
+            Button("Report \(friend.name.text)") { wisp.reporting = Reported(name: friend.name.text, key: code, friendCode: friend.friendCode.text) }.buttonStyle(.shrine(.wood, wide: true)).padding(.top, 10)
         }
         .clothSheet(isPresented: $naming) {
             SheetTitle(title: "Nickname")
@@ -646,7 +647,13 @@ struct Chat: View {
         }
         if !isServer { Button("Reply", systemImage: "arrowshape.turn.up.left") { replying = message } }
         Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = message["text"].text }
+        if !mine(message) { Button("Report", systemImage: "flag") { report(message) } }
         Button("Delete for you", systemImage: "trash", role: .destructive) { Task { if await wisp.friend("delete_chat_message", ["conversation": .string(conversation), "id": message.id]) { messages?.removeAll { $0.id == message.id } } } }
+    }
+
+    private func report(_ message: JSON) {
+        let from = message.from.text, inFriends = !from.hasPrefix("mc:")
+        wisp.reporting = Reported(name: name(from).name, key: inFriends ? from : "", friendCode: wisp.friends.friends.all.first { $0.code.text == from }?.friendCode.text ?? "", server: isServer ? title : "", message: message["text"].text, at: message.at.double)
     }
 
     private func typing(_ name: String) -> some View {

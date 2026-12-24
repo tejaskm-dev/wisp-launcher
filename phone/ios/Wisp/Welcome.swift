@@ -135,7 +135,9 @@ struct Welcome: View {
             Button("Scan the code") { Wisp.shared.linking = true }.buttonStyle(.shrine(.paper, wide: true)).padding(.top, 26)
             Button("I only play on this iPhone") { Wisp.shared.naming = true }.buttonStyle(.shrine(.wood, wide: true)).padding(.top, 12)
             Text("Without a computer you still have friends, groups and chats, and can join friends' servers.").font(.fig(14.5)).foregroundStyle(Color.soft).padding(.top, 12)
+            AgreeLine(to: "start").padding(.top, 12)
         }
+        .fixedSize(horizontal: false, vertical: true)
     }
 }
 

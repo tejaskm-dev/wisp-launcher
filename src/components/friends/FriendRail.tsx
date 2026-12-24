@@ -1,4 +1,4 @@
-import { Ban, Check, ChevronDown, Copy, LogIn, MessageCircle, PartyPopper, Search, Star, UserMinus, UserPlus, Volume2, VolumeX, X } from "lucide-react";
+import { Ban, Check, ChevronDown, Copy, Flag, LogIn, MessageCircle, PartyPopper, Search, Star, UserMinus, UserPlus, Volume2, VolumeX, X } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { blockFriend, removeFriend, setAvailability, setFriendFavorite, setFriendMuted, setStatusText, unblockFriend } from "../../data/api";
 import type { Availability, Friend, ServerCard, ServerChatSummary, SocialView } from "../../data/types";
@@ -6,6 +6,7 @@ import { cn } from "../../lib/cn";
 import { AVAILABILITY, filterFriends, firstServers, joinableServer, listServers, presenceOf, sectionFriends, type FriendTab, type PresenceTone } from "../../lib/friends";
 import { timeAgo } from "../../lib/format";
 import { useLatest } from "../../lib/hooks";
+import { report } from "../../state/legal";
 import { Button } from "../ui/Button";
 import { ContextMenu, type MenuAt, type MenuItem } from "../ui/ContextMenu";
 import { Dialog } from "../ui/Dialog";
@@ -131,6 +132,7 @@ export function FriendRail({ social, servers = NO_SERVERS, serverDoes, selected,
       { kind: "separator" },
       { label: "Remove friend", icon: UserMinus, danger: true, onSelect: () => setConfirm({ kind: "remove", friend }) },
       { label: "Block", icon: Ban, danger: true, onSelect: () => setConfirm({ kind: "block", friend }) },
+      { label: "Report", icon: Flag, danger: true, onSelect: () => report({ name: friend.name, key: friend.code, friendCode: friend.friendCode, canBlock: true }) },
     ];
   };
 

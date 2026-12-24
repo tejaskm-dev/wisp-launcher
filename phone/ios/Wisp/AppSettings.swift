@@ -42,6 +42,11 @@ struct AppSettings: View {
             }
             Heading("Widgets")
             Small("Hold an empty spot on your home screen, press Edit, then Add Widget, and look for Wisp. For the lock screen, hold it and press Customize.")
+            Heading("Privacy and terms")
+            Frame {
+                Door(icon: "i-lantern", title: "Privacy policy", sub: "What Wisp knows about you, and who else does", route: .legal("privacy"))
+                Door(icon: "i-book", title: "Terms of service", sub: "What you can expect, and what we ask of you", route: .legal("terms"))
+            }
             Heading("About")
             Frame {
                 Line("Version", sub: "\(Self.version), a test build")

@@ -9,6 +9,7 @@ mod android;
 mod friends;
 mod gamertag;
 pub mod host;
+mod legal;
 mod update;
 
 use std::ffi::{CStr, CString, c_char};
@@ -242,6 +243,9 @@ impl Engine {
                 Ok(Value::Null)
             }
             "friend" => self.friends()?.act(&value::<String>(&params, "method")?, params.get("params").cloned().unwrap_or(json!({}))).await,
+            // The privacy policy and the terms, and telling Wisp's developers about someone.
+            "legal" => Ok(legal::text()),
+            "report" => Ok(legal::report(&serde_json::from_value(params).map_err(|error| error.to_string())?)),
             // A newer app (Android only).
             "update" => self.updates.look(value(&params, "have")?).await,
             "update_fetch" => self.updates.fetch(&self.tell).await,

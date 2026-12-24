@@ -7,6 +7,7 @@ import { useLook, useModern } from "../../lib/look";
 import { blendLook, switchLook } from "../../lib/lookSwitch";
 import { easeOutExpo } from "../../lib/motion";
 import { useApp } from "../../state/AppContext";
+import { AgreeLine } from "../legal/LegalText";
 import { Ghost } from "../brand/Ghost";
 import { WORDMARK_LETTERS } from "../brand/Logo";
 import { Sparkle } from "../brand/Sparkle";
@@ -152,6 +153,9 @@ function Hello({ ready, onStart, onSkip }: { ready: boolean; onStart: () => void
             <Button size="lg" variant="secondary" onClick={onSkip}>
               Look around first
             </Button>
+          </m.div>
+          <m.div {...line(0.4)}>
+            <AgreeLine to="start" className="mt-1" />
           </m.div>
         </>
       )}

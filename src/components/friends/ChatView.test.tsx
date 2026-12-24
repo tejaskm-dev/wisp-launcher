@@ -28,7 +28,7 @@ async function setup({ closed = null, unreadAtOpen = 0 }: { closed?: string | nu
   const social = await preview.view();
   const juniper = social.friends.find((friend: Friend) => friend.profile.name === "Juniper")!;
   const conversation = `friend:${juniper.code}` as const;
-  const handlers = { onJoinServer: vi.fn(), onJoinParty: vi.fn(), onFailed: vi.fn() };
+  const handlers = { onJoinServer: vi.fn(), onJoinParty: vi.fn(), onReport: vi.fn(), onFailed: vi.fn() };
   render(
     <ChatView
       conversation={conversation}
@@ -136,6 +136,15 @@ describe("a conversation", () => {
     expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
     expect(screen.getByText("Turn Friends on to write")).toBeTruthy();
   });
+
+  it("reports what somebody else wrote, never your own message", async () => {
+    const { user, juniper, onReport } = await setup();
+    const buttons = screen.getAllByRole("button", { name: "Report" });
+    await user.click(buttons[0]);
+    expect(onReport).toHaveBeenCalledWith(expect.objectContaining({ from: juniper.code }));
+    const theirs = (await preview.chat(`friend:${juniper.code}`)).filter((message) => message.from === juniper.code && !message.kind);
+    expect(buttons).toHaveLength(theirs.length);
+  });
 });
 
 describe("a server's chat", () => {
@@ -145,7 +154,7 @@ describe("a server's chat", () => {
     preview.reset(NOW);
     const key = preview.SERVERS[conversation];
     const server = (await preview.serverChats()).find((candidate) => candidate.conversation === key)!;
-    const handlers = { onJoinServer: vi.fn(), onJoinParty: vi.fn(), onFailed: vi.fn() };
+    const handlers = { onJoinServer: vi.fn(), onJoinParty: vi.fn(), onReport: vi.fn(), onFailed: vi.fn() };
     render(
       <ChatView
         conversation={server.conversation}

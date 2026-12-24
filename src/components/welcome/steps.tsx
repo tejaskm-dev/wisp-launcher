@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { createInstance, getVersions, setSocialEnabled } from "../../data/api";
 import type { VersionList } from "../../data/types";
 import { useApp } from "../../state/AppContext";
+import { AgreeLine } from "../legal/LegalText";
 import { useSocial } from "../friends/useSocial";
 import { BringOver } from "../launchers/BringOver";
 import { useLookArt } from "../modern/art";
@@ -106,6 +107,7 @@ function FriendsCard() {
           <Button icon={Users} variant="secondary" disabled={!social || busy !== null} onClick={() => void act("enable", () => setSocialEnabled(true), "Couldn't turn friends on")}>
             {busy ? "Connecting…" : "Turn on friends"}
           </Button>
+          <AgreeLine to="friends" />
         </>
       )}
     </div>

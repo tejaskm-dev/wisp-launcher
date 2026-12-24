@@ -1,4 +1,4 @@
-import { Ban, Boxes, LogIn, MessageCircle, PartyPopper, Plus, Server, UserPlus } from "lucide-react";
+import { Ban, Boxes, Flag, LogIn, MessageCircle, PartyPopper, Plus, Server, UserPlus } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
 import { useState } from "react";
 import { acceptFriend, blockFriend, createParty, declineFriend, declineParty, declineServerInvite, joinParty, leaveSetup, removeFriend } from "../../data/api";
@@ -8,6 +8,7 @@ import { timeAgo } from "../../lib/format";
 import { cn } from "../../lib/cn";
 import { rowMotion } from "../../lib/motion";
 import { useApp } from "../../state/AppContext";
+import { report } from "../../state/legal";
 import { Ghost } from "../brand/Ghost";
 import { Button } from "../ui/Button";
 import { FriendAvatar } from "./FriendAvatar";
@@ -69,6 +70,9 @@ export function FriendsHome({ social, busy, act, now, joining, onChat, onJoin, o
                   </div>
                   <IconAction label={`Block ${request.profile.name}`} onClick={() => void act(`block-${request.code}`, () => blockFriend(request.code), "Couldn't block them")}>
                     <Ban size={14} aria-hidden="true" />
+                  </IconAction>
+                  <IconAction label={`Report ${request.profile.name}`} onClick={() => report({ name: request.profile.name, key: request.code, message: request.note ? { text: request.note, at: request.at } : undefined, canBlock: true })}>
+                    <Flag size={14} aria-hidden="true" />
                   </IconAction>
                   <Quiet onClick={() => void act(`decline-${request.code}`, () => declineFriend(request.code), "Couldn't decline it")}>Decline</Quiet>
                   <Bright busy={busy === `accept-${request.code}`} onClick={() => void act(`accept-${request.code}`, () => acceptFriend(request.code), "Couldn't accept it")}>

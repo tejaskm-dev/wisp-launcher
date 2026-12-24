@@ -50,7 +50,7 @@ describe("the friends list", () => {
     const { user, act } = await setup();
     fireEvent.contextMenu(row("Arlo"), { clientX: 120, clientY: 200 });
     const menu = screen.getByRole("menu", { name: "Arlo" });
-    expect(within(menu).getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["Message", "Add to favourites", "Mute alerts", "Copy friend code", "Remove friend", "Block"]);
+    expect(within(menu).getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["Message", "Add to favourites", "Mute alerts", "Copy friend code", "Remove friend", "Block", "Report"]);
     await user.click(within(menu).getByRole("menuitem", { name: "Add to favourites" }));
     expect(act).toHaveBeenCalledWith(expect.stringContaining("favorite-"), expect.any(Function), "Couldn't change it");
     expect(screen.queryByRole("menu")).toBeNull();
@@ -63,7 +63,7 @@ describe("the friends list", () => {
     await user.keyboard("{ArrowDown}");
     expect(document.activeElement?.textContent).toBe("Add to favourites");
     await user.keyboard("{ArrowUp}{ArrowUp}");
-    expect(document.activeElement?.textContent).toBe("Block");
+    expect(document.activeElement?.textContent).toBe("Report");
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("menu")).toBeNull();
   });

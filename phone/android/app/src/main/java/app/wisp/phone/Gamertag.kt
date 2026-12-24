@@ -54,6 +54,7 @@ fun ColumnScope.GamertagSheet() {
         problem?.let { Small(it, color = Ink.emberSoft) }
         Press(if (busy) "Looking" else "Find me", modifier = Modifier.padding(top = 16.dp).fillMaxWidth(), enabled = !busy && text.isNotBlank()) { look() }
         Small("No password and no sign-in: Wisp only looks the name up on Xbox.")
+        if (!Wisp.own.exists) AgreeLine("friends")
         return
     }
     val name = found["name"].text

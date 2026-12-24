@@ -223,7 +223,7 @@ struct Waiters: View {
         let friends = wisp.friends
         VStack(spacing: 14) {
             ForEach(friends.incoming.all, id: \.["code"]) { ask in
-                Card(who: ask.profile, title: "\(ask.profile.name.text) wants to be friends", sub: ask.note.some ?? ago(ask.at.date), yes: "Accept", no: "Decline") { yes in
+                Card(who: ask.profile, title: "\(ask.profile.name.text) wants to be friends", sub: ask.note.some ?? ago(ask.at.date), yes: "Accept", no: "Decline", report: Reported(name: ask.profile.name.text, key: ask.code.text, message: ask.note.text, at: ask.at.double)) { yes in
                     try await act(yes ? "accept_friend" : "decline_friend", ["code": ask.code])
                 }
             }
@@ -261,6 +261,8 @@ struct Waiters: View {
         let sub: String
         let yes: String?
         let no: String?
+        /// Asked by someone you may not know: they can be reported from here.
+        var report: Reported?
         let answer: (Bool) async throws -> Void
         @State private var busy = false
         var body: some View {
@@ -280,6 +282,7 @@ struct Waiters: View {
                     }
                     .disabled(busy)
                 }
+                if let report { Button("Report or block") { Wisp.shared.reporting = report }.font(.fig(14.5, .semibold)).foregroundStyle(Color.soft).buttonStyle(.plain).frame(minHeight: 30).contentShape(.rect) }
             }
             .padding(EdgeInsets(top: 17, leading: 18, bottom: 16, trailing: 18))
             .background { Cloth() }

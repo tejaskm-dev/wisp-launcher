@@ -20,6 +20,7 @@ enum Route: Hashable {
     case chat(String)
     case friend(String)
     case app
+    case legal(String)
 
     /// Screens you write on have the bottom edge to themselves.
     var hidesDock: Bool {
@@ -85,6 +86,8 @@ final class Wisp {
     var toast: Toast?
     var question: Question?
     var linking = false
+    /// Telling Wisp's developers about someone.
+    var reporting: Reported?
     /// Typing the gamertag this phone's own account goes by.
     var naming = false
     /// A friend's server you're about to join.

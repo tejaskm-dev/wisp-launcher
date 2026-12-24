@@ -1,0 +1,78 @@
+/* The privacy policy, the terms and their five notes (LegalReader), a different kind of note in every look. */
+
+.legal-point::before {
+  content: "";
+  position: absolute;
+  left: 3px;
+  top: 0.62em;
+  width: 6px;
+  height: 6px;
+  background: var(--color-ember-soft);
+}
+.legal-note button {
+  overflow-wrap: anywhere;
+  color: inherit;
+}
+
+/* ── Classic: quiet cards ── */
+
+.legal-notes-classic .legal-note {
+  border-radius: 18px;
+  background: rgb(244 238 228 / 0.05);
+}
+.legal-notes-classic .legal-note-text {
+  color: var(--color-mute);
+}
+:root[data-look="classic"] .legal-point::before,
+:root:not([data-look="modern"]) .legal-point::before {
+  border-radius: 50%;
+}
+
+/* ── Wisp: parchment, each held by a brass pin ── */
+
+.legal-notes-modern .legal-note {
+  border: 0 solid transparent;
+  border-image: url("../../assets/modern/kit/paper.webp") 17 18 fill / 11px 11.5px stretch;
+  background: var(--paint-border-image);
+  color: #2e1a0e;
+  filter: drop-shadow(0 2px 1px rgb(0 0 0 / 0.4)) drop-shadow(0 8px 10px rgb(0 0 0 / 0.35));
+}
+.legal-notes-modern .legal-note::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: -7px;
+  width: 15px;
+  height: 15px;
+  margin-left: -7.5px;
+  background: url("../../assets/modern/kit/pin.webp") center / 100% 100%;
+}
+.legal-notes-modern .legal-note-text {
+  color: #5b3a24;
+}
+
+/* ── Azure: torn washi in moonlight ── */
+
+.legal-notes-azure .legal-note {
+  border: 0 solid transparent;
+  border-image: url("../../assets/azure/kit/paper.webp") 30 40 fill / 14px 19px stretch;
+  background: var(--paint-border-image);
+  color: #1b1d52;
+  filter: drop-shadow(0 8px 14px rgb(2 4 20 / 0.5));
+}
+.legal-notes-azure .legal-note-text {
+  color: #3a3f7d;
+}
+
+/* ── Native: frames of the button style you picked ── */
+
+.legal-notes-native .legal-note {
+  border: 0 solid transparent;
+  border-image: var(--n-panel) var(--n-panel-cut) fill / 16px 19px stretch;
+  background: var(--paint-border-image);
+  padding-inline: 16px;
+  padding-bottom: 22px;
+}
+.legal-notes-native .legal-note-text {
+  color: var(--color-cream-300);
+}

@@ -1,9 +1,10 @@
-import { Ban, Bell, BellOff, Crown, LogIn, LogOut, PartyPopper, Pencil, Server, Star, UserRoundX } from "lucide-react";
+import { Ban, Bell, BellOff, Crown, Flag, LogIn, LogOut, PartyPopper, Pencil, Server, Star, UserRoundX } from "lucide-react";
 import { useEffect, useState } from "react";
 import { blockFriend, inviteToParty, leaveParty, removeFriend, setFriendFavorite, setFriendMuted, setFriendNickname } from "../../data/api";
 import type { Friend, PartyView, ServerCard, SocialView } from "../../data/types";
 import { cn } from "../../lib/cn";
 import { presenceOf, serverLine, shortKey } from "../../lib/friends";
+import { report } from "../../state/legal";
 import { FriendAvatar } from "./FriendAvatar";
 import type { Act } from "./useSocial";
 
@@ -136,6 +137,9 @@ export function ProfilePane({ friend, social, busy, act, now, joining, onJoin, o
             </PaneButton>
             <PaneButton danger icon={<Ban size={15} aria-hidden="true" />} onClick={() => setConfirm("block")}>
               Block
+            </PaneButton>
+            <PaneButton danger icon={<Flag size={15} aria-hidden="true" />} onClick={() => report({ name: friend.name, key: friend.code, friendCode: friend.friendCode, canBlock: true })}>
+              Report
             </PaneButton>
           </>
         )}

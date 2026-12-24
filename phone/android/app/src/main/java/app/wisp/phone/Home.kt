@@ -216,7 +216,7 @@ fun Waiters() {
     Column {
         friends["incoming"].all.forEach { ask ->
             key(ask["code"].text) {
-                WaitCard(ask["profile"]["name"].text, ask["profile"]["face"].some, "${ask["profile"]["name"].text} wants to be friends", ask["note"].some ?: ago(ask["at"].date), "Accept", "Decline") { yes ->
+                WaitCard(ask["profile"]["name"].text, ask["profile"]["face"].some, "${ask["profile"]["name"].text} wants to be friends", ask["note"].some ?: ago(ask["at"].date), "Accept", "Decline", Reported(ask["profile"]["name"].text, ask["code"].text, message = ask["note"].text, at = ask["at"])) { yes ->
                     Wisp.friend(if (yes) "accept_friend" else "decline_friend", json("code" to ask["code"]))
                 }
             }
@@ -245,7 +245,7 @@ fun Waiters() {
 }
 
 @Composable
-private fun WaitCard(name: String, face: String?, title: String, sub: String, yes: String? = null, no: String? = null, answer: suspend (Boolean) -> Unit = {}) {
+private fun WaitCard(name: String, face: String?, title: String, sub: String, yes: String? = null, no: String? = null, report: Reported? = null, answer: suspend (Boolean) -> Unit = {}) {
     var busy by remember { mutableStateOf(false) }
     val reply = { good: Boolean -> busy = true; Wisp.scope.launch { answer(good); busy = false }; Unit }
     Column(Modifier.fillMaxWidth().padding(top = 16.dp).cloth().padding(18.dp, 17.dp, 18.dp, 16.dp), Arrangement.spacedBy(12.dp)) {
@@ -260,6 +260,8 @@ private fun WaitCard(name: String, face: String?, title: String, sub: String, ye
             if (yes != null) Press(yes, modifier = Modifier.weight(1f), small = true, enabled = !busy) { reply(true) }
             if (no != null) Press(no, Kind.Wood, Modifier.weight(1f), small = true, enabled = !busy) { reply(false) }
         }
+        // Asked by someone you may not know.
+        if (report != null) Text("Report or block", Modifier.align(Alignment.CenterHorizontally).clickable { Feel.play(Cue.Tap); Wisp.reporting = report }.padding(12.dp, 6.dp), style = fig(14.5, Semi, Ink.soft))
     }
 }
 

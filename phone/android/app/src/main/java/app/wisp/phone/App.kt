@@ -158,6 +158,8 @@ fun Root() {
             ClothSheet(Wisp.choosing, { Wisp.choosing = false }) { ChooseAccount() }
             ClothSheet(Wisp.naming, { Wisp.naming = false }) { GamertagSheet() }
             ClothSheet(Wisp.door, { Wisp.door = null }) { JoinFriend(it) }
+            ClothSheet(Wisp.reporting, { Wisp.reporting = null }) { ReportSheet(it) }
+            ClothSheet(Wisp.policy, { Wisp.policy = null }) { LegalSheet(it) }
         }
     }
     LaunchedEffect(Wisp.tab) {
@@ -312,6 +314,7 @@ private fun Screen(route: Route) = when (route) {
     is Route.Chat -> Chat(route.conversation)
     is Route.Friend -> FriendPage(route.code)
     Route.App -> AppSettings()
+    is Route.Legal -> LegalPage(route.id)
 }
 
 /** Pulled down, a lantern comes along on its cord, and lights while everything is looked at again. */

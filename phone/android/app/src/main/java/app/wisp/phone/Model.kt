@@ -54,6 +54,7 @@ sealed interface Route {
     data class Chat(val conversation: String) : Route
     data class Friend(val code: String) : Route
     data object App : Route
+    data class Legal(val id: String) : Route
 
     /** Screens you write on have the bottom edge to themselves. */
     val hidesDock get() = this is Chat || this is Console || this is Spectate || this is AddMods || this is NewServer
@@ -177,6 +178,12 @@ object Wisp {
     var toast by mutableStateOf<Toast?>(null)
     var question by mutableStateOf<Question?>(null)
     var linking by mutableStateOf(false)
+
+    /** Telling Wisp's developers about someone. */
+    var reporting by mutableStateOf<Reported?>(null)
+
+    /** The policy or the terms, open over whatever asks to agree to them. */
+    var policy by mutableStateOf<String?>(null)
     var joining by mutableStateOf<ServerID?>(null)
 
     private val reading = HashMap<String, Job>()

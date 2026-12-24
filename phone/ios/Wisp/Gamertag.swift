@@ -71,6 +71,7 @@ struct GamertagSheet: View {
         if let problem { Small(problem, color: .emberSoft) }
         Button(busy ? "Looking" : "Find me", action: look).buttonStyle(.shrine(.paper, wide: true)).disabled(busy || text.trimmingCharacters(in: .whitespaces).isEmpty).padding(.top, 16)
         Small("No password and no sign-in: Wisp only looks the name up on Xbox.")
+        if !wisp.own.exists { AgreeLine(to: "friends").padding(.top, 12) }
     }
 
     @ViewBuilder private var you: some View {

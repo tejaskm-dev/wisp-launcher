@@ -81,6 +81,7 @@ struct Root: View {
         .clothSheet(item: $wisp.joining) { JoinSheet(id: $0) }
         .clothSheet(isPresented: $wisp.choosing) { ChooseAccount() }
         .clothSheet(isPresented: $wisp.naming) { GamertagSheet() }
+        .clothSheet(item: $wisp.reporting) { ReportSheet(who: $0) }
         .clothSheet(item: $wisp.door) { JoinFriend(door: $0) }
         .fullScreenCover(isPresented: $wisp.linking) { LinkComputer().environment(\.calm, calm) }
         .environment(\.calm, calm)
@@ -195,6 +196,7 @@ struct Screen: View {
         case .chat(let conversation): Chat(conversation: conversation)
         case .friend(let code): FriendPage(code: code)
         case .app: AppSettings()
+        case .legal(let id): LegalPage(id: id)
         }
     }
 }

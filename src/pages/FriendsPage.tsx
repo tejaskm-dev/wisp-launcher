@@ -18,6 +18,7 @@ import { EmptyState } from "../components/ui/EmptyState";
 import { Loading, Skeleton } from "../components/ui/Skeleton";
 import { forgetServerChat, getJoinLog, isDesktop, joinFriendServer, joinParty, onJoinProgress, setServerChatMuted, setServerChatShared, setServerChatSilenced, setSocialEnabled } from "../data/api";
 import type { JoinProgress, ServerCard, SocialView } from "../data/types";
+import { AgreeLine } from "../components/legal/LegalText";
 import { cn } from "../lib/cn";
 import { formatBytes } from "../lib/format";
 import { playerOf, presenceOf, shortKey } from "../lib/friends";
@@ -25,6 +26,7 @@ import { easeOutExpo, fadeUp } from "../lib/motion";
 import { latestJoinProblem, showJoinProblem } from "../state/joinProblems";
 import { useApp } from "../state/AppContext";
 import { onFriendsView } from "../state/friendsNav";
+import { report } from "../state/legal";
 
 /**
  * Friends, laid out like a chat app: everyone on the left, the open conversation (or what's waiting
@@ -207,6 +209,7 @@ export function FriendsPage() {
             </Button>
           ) : undefined
         }
+        onReport={(message) => report({ name: playerName(message.from), server: server.name, message })}
         onSilence={server.kind === "own" && server.serverId ? (from) => void silence(server.serverId!, playerOf(from), true) : undefined}
         onJoinServer={() => {}}
         onJoinParty={() => {}}
@@ -301,6 +304,7 @@ export function FriendsPage() {
               placeholder={`Message ${friend.name}`}
               now={now}
               onJoinServer={(code, server) => void join(code, server)}
+              onReport={(message) => report({ name: friend.name, key: friend.code, friendCode: friend.friendCode, message, canBlock: true })}
               onJoinParty={(partyId) => void act(`join-${partyId}`, () => joinParty(partyId), "Couldn't join it").then((ok) => ok && setSelected({ kind: "party" }))}
               onFailed={(title, message) => notify({ tone: "info", title, body: message })}
               header={<ChatHeader friendName={friend.name} face={friend.profile.face} line={presenceOf(friend, now)} showProfile={paneOpen} onToggleProfile={togglePane} />}
@@ -314,6 +318,7 @@ export function FriendsPage() {
               faceOf={faceOf}
               group
               placeholder={`Message ${party.name}`}
+              onReport={(message) => report({ name: nameOf(message.from), key: message.from, friendCode: social.friends.find((friend) => friend.code === message.from)?.friendCode, message, canBlock: true })}
               now={now}
               onJoinServer={(code, server) => void join(code, server)}
               onJoinParty={() => {}}
@@ -540,6 +545,7 @@ function Intro({ relays, busy, bare = false, onEnable }: { relays: string[]; bus
             </Button>
             <span className="text-xs text-mute">You can turn it off any time in Settings.</span>
           </div>
+          <AgreeLine to="friends" className="max-w-[480px]" />
         </div>
         <div className="ui-well w-full max-w-[320px] rounded-2xl bg-ink-900/60 p-5 text-xs leading-relaxed text-mute">
           <p className="mb-2 flex items-center gap-1.5 font-bold text-cream-300">

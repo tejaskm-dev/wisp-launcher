@@ -1,9 +1,11 @@
-import { ArrowUpCircle, Check, Copy, Info, KeyRound, LoaderCircle, RefreshCw, RotateCcw, ShieldCheck } from "lucide-react";
+import { ArrowUpCircle, Check, Copy, Info, KeyRound, LoaderCircle, RefreshCw, RotateCcw, ScrollText, ShieldCheck } from "lucide-react";
 import { useId, useState } from "react";
 import { getPlayit, getTesterCode, isDesktop, joinTesterBuilds, looksLikeTesterCode, openExternal, testerBuild, testerBuildNumber, versionLabel } from "../../data/api";
 import { DEFAULT_SETTINGS } from "../../data/defaults";
+import { CONTACTED } from "../../data/legal";
 import { useResource } from "../../lib/useResource";
 import { useApp } from "../../state/AppContext";
+import { readLegal } from "../../state/legal";
 import { checkForUpdate, installUpdate, useUpdate } from "../../state/updates";
 import { Ghost } from "../brand/Ghost";
 import { Button } from "../ui/Button";
@@ -11,15 +13,10 @@ import { Dialog } from "../ui/Dialog";
 import { Panel } from "../ui/Page";
 import { ProgressBar } from "../ui/ProgressBar";
 import { Toggle } from "../ui/Toggle";
-import { Note, Row, type SectionProps } from "./parts";
+import { ContactedList, LinkedText } from "../legal/LegalText";
+import { Divider, Note, Row, type SectionProps } from "./parts";
 
 const failure = (error: unknown) => (error instanceof Error ? error.message : String(error));
-
-const CONNECTIONS = [
-  { who: "Mojang", why: "Minecraft, its Java runtimes and the news on Home." },
-  { who: "Modrinth", why: "Discover, mods and modpacks." },
-  { who: "Fabric, Quilt, Forge and NeoForge", why: "Their mod loaders, when an instance uses one." },
-];
 
 export function PrivacySection({ settings, update }: SectionProps) {
   return (
@@ -35,14 +32,20 @@ export function PrivacySection({ settings, update }: SectionProps) {
           onChange={(externalImages) => update({ externalImages })}
         />
       </div>
-      <Row label="Who Wisp talks to" stacked>
-        <ul className="flex flex-col gap-2">
-          {CONNECTIONS.map((connection) => (
-            <li key={connection.who} className="ui-well rounded-xl bg-ink-900/50 px-3.5 py-2.5 text-[13px]">
-              <span className="font-bold">{connection.who}</span> <span className="text-mute">· {connection.why}</span>
-            </li>
-          ))}
-        </ul>
+      <Divider />
+      <Row label="Privacy policy and terms" description="What Wisp knows about you, and what it asks of you. Five short notes, then every part in full.">
+        <div className="flex flex-wrap gap-2.5">
+          <Button variant="secondary" icon={ShieldCheck} onClick={() => readLegal("privacy")}>
+            Privacy policy
+          </Button>
+          <Button variant="secondary" icon={ScrollText} onClick={() => readLegal("terms")}>
+            Terms
+          </Button>
+        </div>
+      </Row>
+      <Divider />
+      <Row label="Who Wisp talks to" description="Each of them can see your internet address, as with any website you open." stacked>
+        <ContactedList who={CONTACTED} />
       </Row>
     </Panel>
   );
@@ -96,6 +99,9 @@ export function AboutSection({ settings, update }: SectionProps) {
               <button type="button" onClick={() => void openExternal("mailto:wisplaunchercontact@gmail.com")} className="font-semibold text-cream-300 underline decoration-cream/25 underline-offset-2 hover:text-cream">
                 wisplaunchercontact@gmail.com
               </button>
+            </p>
+            <p className="mt-1 text-mute-2">
+              <LinkedText documents>{"Read the privacy policy or the terms of service."}</LinkedText>
             </p>
             <ThirdPartyNotices />
           </div>

@@ -399,6 +399,7 @@ fun FriendPage(code: String) {
             Press("Remove", Kind.Danger, Modifier.weight(1f)) { ask("Remove", "remove_friend", "You won't see each other any more. You can add them again.") }
             Press("Block", Kind.Danger, Modifier.weight(1f)) { ask("Block", "block_friend", "They can't ask or write to you again. Unblock them ${if (Wisp.isOwn) "on the You page" else "in Wisp on your computer"}.") }
         }
+        Press("Report $name", Kind.Wood, Modifier.padding(top = 10.dp).fillMaxWidth()) { Wisp.reporting = Reported(name, code, friend["friendCode"].text) }
     }
     ClothSheet(naming, { naming = false }) {
         SheetTitle("Nickname")
@@ -505,6 +506,12 @@ fun Chat(conversation: String) {
                             if (message["delivery"].text == "failed" || message["problem"].some != null) Item("Try again") { close(); go { if (Wisp.friend("retry_chat", json("conversation" to conversation, "id" to message["id"]))) read() } }
                             if (!isServer) Item("Reply") { close(); replying = message }
                             Item("Copy") { close(); copy(message["text"].text) }
+                            if (!mine(message)) Item("Report") {
+                                close()
+                                val from = message["from"].text
+                                val inFriends = !from.startsWith("mc:")
+                                Wisp.reporting = Reported(who(from).name, if (inFriends) from else "", friends["friends"].all.firstOrNull { it["code"].text == from }?.get("friendCode")?.text.orEmpty(), if (isServer) title else "", message["text"].text, message["at"])
+                            }
                             Item("Delete for you", danger = true) { close(); go { if (Wisp.friend("delete_chat_message", json("conversation" to conversation, "id" to message["id"]))) messages = messages?.filter { it["id"] != message["id"] } } }
                         }
                     }

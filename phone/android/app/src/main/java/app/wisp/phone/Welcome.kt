@@ -164,6 +164,7 @@ private fun Top() {
         Here.goAlone()
         Wisp.open(Route.NewServer(Here.ID), Tab.Servers)
     }
+    AgreeLine("start")
     UpdateCard()
 }
 
