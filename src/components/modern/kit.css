@@ -564,6 +564,13 @@
     filter 0.25s ease,
     transform 0.3s var(--ease-out-expo);
 }
+/* In a list, a row is only a line in Classic; framed, what's in it needs room inside the frame. */
+:root[data-look="modern"] li.ui-row {
+  padding-inline: 14px;
+}
+:root[data-look="modern"] li.ui-row + li.ui-row {
+  margin-top: 6px;
+}
 :root[data-look="modern"] .ui-row:enabled:hover,
 :root[data-look="modern"] a.ui-row:hover {
   filter: brightness(1.25) drop-shadow(0 0 6px rgb(240 160 75 / 0.18));
