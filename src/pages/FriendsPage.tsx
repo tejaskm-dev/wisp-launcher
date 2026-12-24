@@ -193,7 +193,7 @@ export function FriendsPage() {
         closedAction={
           server.kind === "own" ? (
             server.player === null ? (
-              <Button variant="secondary" className="h-9 shrink-0 px-4 text-xs [--tail:20px]" onClick={addAccount}>
+              <Button variant="secondary" className="h-9 shrink-0 px-4 text-xs [--tail:20px]" onClick={() => addAccount()}>
                 Add an account
               </Button>
             ) : server.state === "stopped" ? (

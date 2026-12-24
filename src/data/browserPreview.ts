@@ -4,6 +4,8 @@
 
 import { DEFAULT_SETTINGS } from "./defaults";
 import type {
+  SignInProgress,
+  SignInStopped,
   AlbumPictures,
   Spot,
   Tally,
@@ -259,6 +261,44 @@ export async function addOfflineAccount(name: string): Promise<Account> {
   const account: Account = { id: `preview-${trimmed.toLowerCase()}`, name: trimmed, uuid: "", kind: "offline" };
   writeStorage("wisp.preview.account", account);
   return account;
+}
+
+/** `?signin`: Microsoft sign-in works here; `?signin=not-approved` (or another reason) stops there. */
+const signInAsked = new URLSearchParams(window.location.search).get("signin");
+let stopSignIn: (() => void) | null = null;
+
+export async function canSignIn(): Promise<boolean> {
+  return signInAsked !== null;
+}
+
+export async function signInWithMicrosoft(onProgress: (progress: SignInProgress) => void): Promise<Account> {
+  const page = "https://login.microsoftonline.com/consumers/oauth2/v2.0/authorize";
+  const stopped = new Promise<never>((_, reject) => (stopSignIn = () => reject({ kind: "cancelled", message: "The sign-in was cancelled." } satisfies SignInStopped)));
+  const pause = (ms: number) => Promise.race([new Promise((done) => setTimeout(done, ms)), stopped]);
+  onProgress({ stage: "browser", page });
+  // "waiting" stays in the browser, to look at it.
+  await pause(signInAsked === "waiting" ? 600_000 : 2500);
+  onProgress({ stage: "xbox", page });
+  await pause(900);
+  const why = SIGN_IN_STOPS[signInAsked ?? ""];
+  if (why && signInAsked !== "not-approved" && signInAsked !== "no-game" && signInAsked !== "no-name") throw { kind: signInAsked, message: why };
+  onProgress({ stage: "minecraft", page });
+  await pause(900);
+  if (why) throw { kind: signInAsked, message: why };
+  const account: Account = { id: "069a79f444e94726a5befca90e38aaf5", name: "Notch", uuid: "069a79f444e94726a5befca90e38aaf5", kind: "microsoft" };
+  writeStorage("wisp.preview.account", account);
+  return account;
+}
+
+const SIGN_IN_STOPS: Record<string, string> = {
+  "not-approved": "Your account is fine. Microsoft signed you in, but Mojang hasn't approved Wisp yet, and only Mojang can open that last door.",
+  "no-game": "This Microsoft account doesn't own Minecraft: Java Edition. If you bought it with another one, sign in with that.",
+  "no-name": "This account owns Minecraft but has no player name yet. Pick one at minecraft.net, then sign in again.",
+  "no-xbox": "This Microsoft account has no Xbox profile yet. Sign in once at minecraft.net to make one, then try again.",
+};
+
+export async function cancelSignIn(): Promise<void> {
+  stopSignIn?.();
 }
 
 export async function removeAccount(_id: string): Promise<void> {

@@ -49,7 +49,7 @@ const MOTION_NOTES: Record<MotionPreference, string> = {
 };
 
 export function GeneralSection({ settings, update }: SectionProps) {
-  const { home, comingSoon } = useApp();
+  const { home, addAccount } = useApp();
   return (
     <>
       <Panel title="Starting up" icon={<Power size={19} aria-hidden="true" />}>
@@ -76,7 +76,7 @@ export function GeneralSection({ settings, update }: SectionProps) {
           }
         >
           {!home?.account && (
-            <Button icon={LogIn} onClick={() => comingSoon("Microsoft sign-in")}>
+            <Button icon={LogIn} onClick={() => addAccount("microsoft")}>
               Sign in
             </Button>
           )}

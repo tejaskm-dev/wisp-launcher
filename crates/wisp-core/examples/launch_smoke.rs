@@ -88,6 +88,7 @@ async fn main() {
             uuid: offline_uuid("WispTester"),
             kind: AccountKind::Offline,
         },
+        token: None,
         memory_mb: 3072,
         concurrency: 16,
         launcher_version: "smoke".into(),

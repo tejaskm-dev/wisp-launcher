@@ -219,6 +219,8 @@ pub struct LaunchOptions {
     /// The instance's own game folder: worlds, options, mods, logs.
     pub game_dir: PathBuf,
     pub account: Account,
+    /// What a signed-in account plays with (see `microsoft::Session`); offline ones have none.
+    pub token: Option<String>,
     pub memory_mb: u32,
     pub concurrency: usize,
     pub launcher_version: String,
@@ -554,9 +556,7 @@ pub async fn prepare(
     let separator = if cfg!(windows) { ";" } else { ":" };
     let path = |path: &Path| path.to_string_lossy().into_owned();
     let account = &options.account;
-    let token = match account.kind {
-        AccountKind::Offline => "0".to_string(),
-    };
+    let token = options.token.clone().unwrap_or_else(|| "0".to_string());
     let values: HashMap<&str, String> = HashMap::from([
         ("auth_player_name", account.name.clone()),
         ("version_name", version.id.clone()),
@@ -572,7 +572,13 @@ pub async fn prepare(
         ("auth_session", format!("token:{token}:{}", account.uuid)),
         ("clientid", "0".into()),
         ("auth_xuid", "0".into()),
-        ("user_type", "legacy".into()),
+        (
+            "user_type",
+            match account.kind {
+                AccountKind::Offline => "legacy".into(),
+                AccountKind::Microsoft => "msa".into(),
+            },
+        ),
         ("user_properties", "{}".into()),
         (
             "version_type",

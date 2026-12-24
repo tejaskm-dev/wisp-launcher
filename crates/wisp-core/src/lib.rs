@@ -27,6 +27,7 @@ pub mod launch;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub mod launchers;
 pub mod loaders;
+pub mod microsoft;
 pub mod modpack;
 pub mod modrinth;
 pub mod nbt;

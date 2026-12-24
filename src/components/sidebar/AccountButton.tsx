@@ -147,7 +147,7 @@ export function AccountButton({ collapsed, pill = false }: { collapsed: boolean;
 }
 
 function AccountMenu({ account, skin, onClose }: { account: Account | null; skin: string | HTMLCanvasElement | null; onClose: () => void }) {
-  const { navigate, comingSoon, addAccount, refreshHome, notify } = useApp();
+  const { navigate, canSignIn, addAccount, refreshHome, notify } = useApp();
   const run = (action: () => void) => () => {
     onClose();
     action();
@@ -169,18 +169,18 @@ function AccountMenu({ account, skin, onClose }: { account: Account | null; skin
         </div>
       </div>
       <div role="menu" aria-label="Account" className="flex flex-col border-t border-cream/8 pt-1.5">
-        <MenuItem icon={<LogIn size={16} aria-hidden="true" />} label="Sign in with Microsoft" hint="Coming soon" onSelect={run(() => comingSoon("Microsoft sign-in"))} />
+        <MenuItem icon={<LogIn size={16} aria-hidden="true" />} label={account?.kind === "microsoft" ? "Use a different Microsoft account" : "Sign in with Microsoft"} hint={canSignIn ? undefined : "Coming soon"} onSelect={run(() => addAccount("microsoft"))} />
         <MenuItem
           icon={<UserRoundPlus size={16} aria-hidden="true" />}
-          label={account ? "Use a different offline name" : "Add offline account"}
+          label={account?.kind === "offline" ? "Use a different offline name" : "Add offline account"}
           hint={testerBuild ? "Tester build: if you own Minecraft" : canAddOfflineAccounts ? "Developer build: for testing" : "Needs a Microsoft account that owns Minecraft"}
           disabled={!canAddOfflineAccounts}
-          onSelect={run(addAccount)}
+          onSelect={run(() => addAccount("offline"))}
         />
         {account && (
           <MenuItem
             icon={<Trash2 size={16} aria-hidden="true" />}
-            label={`Remove ${account.name}`}
+            label={account.kind === "microsoft" ? `Sign out ${account.name}` : `Remove ${account.name}`}
             onSelect={run(() =>
               removeAccount(account.id).then(refreshHome, (failure: unknown) =>
                 notify({ tone: "info", title: "Couldn't remove the account", body: failure instanceof Error ? failure.message : String(failure) }),

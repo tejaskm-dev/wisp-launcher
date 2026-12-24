@@ -1,6 +1,6 @@
 import { createContext, useContext } from "react";
 import type { InstallTarget } from "../components/install/InstallDialog";
-import type { Collection, HomeSnapshot, InstallEvent, LaunchUpdate, NewInstance, PageId, Settings } from "../data/types";
+import type { Account, Collection, HomeSnapshot, InstallEvent, LaunchUpdate, NewInstance, PageId, Settings } from "../data/types";
 
 /** The tabs of an instance's page. */
 export type InstanceTab = "content" | "worlds" | "screenshots" | "journal" | "servers" | "logs" | "settings";
@@ -37,8 +37,10 @@ export interface AppContextValue {
   stop: (instanceId: string) => void;
   /** Clears a failed or crashed launch from view. */
   dismissLaunch: (instanceId: string) => void;
-  /** Opens the add-account dialog (developer builds) or explains sign-in (release builds). */
-  addAccount: () => void;
+  /** Whether this copy of Wisp can sign in with Microsoft. */
+  canSignIn: boolean;
+  /** Asks for an account: Microsoft sign-in where it's on, else an offline name where those are allowed. */
+  addAccount: (kind?: Account["kind"]) => void;
   /** Opens a Modrinth project's page. */
   openProject: (projectId: string) => void;
   /** Opens a world's page ("<instance id>/<folder>"). */

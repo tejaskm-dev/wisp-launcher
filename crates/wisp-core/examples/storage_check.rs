@@ -21,6 +21,7 @@ async fn ready(dir: &Path) -> BTreeMap<String, String> {
             instance,
             game_dir,
             account: Account { id: "a".into(), name: "Tester".into(), uuid: "0".repeat(32), kind: AccountKind::Offline },
+            token: None,
             memory_mb: 2048,
             concurrency: 1,
             launcher_version: "check".into(),

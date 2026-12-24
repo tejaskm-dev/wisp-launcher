@@ -17,6 +17,7 @@ import type {
   SyncOverview,
   SyncPlan,
   SyncResolution,
+  SignInProgress,
   SyncSignIn,
   SyncVersion,
   Category,
@@ -193,6 +194,16 @@ export const restInstance = (id: string) => call<Rested>("rest_instance", { id }
 export const wakeInstance = (id: string) => call<void>("wake_instance", { id }, (p) => p.wakeInstance(id));
 /** Installs Apple's Rosetta (macOS asks for a password). False when the prompt was cancelled. */
 export const installRosetta = () => call<boolean>("install_rosetta", undefined, () => Promise.resolve(false));
+/** Whether this copy of Wisp can sign in with Microsoft (it's registered there; tester builds aren't). */
+export const canSignIn = () => call<boolean>("can_sign_in", undefined, (p) => p.canSignIn());
+/** Signs in with Microsoft in the browser. Rejects with a `SignInStopped`. */
+export function signInWithMicrosoft(onProgress: (progress: SignInProgress) => void): Promise<Account> {
+  if (!isDesktop) return browserPreview().then((p) => p.signInWithMicrosoft(onProgress));
+  const channel = new Channel<SignInProgress>();
+  channel.onmessage = onProgress;
+  return invoke<Account>("sign_in_with_microsoft", { onProgress: channel });
+}
+export const cancelSignIn = () => call<void>("cancel_microsoft_sign_in", undefined, (p) => p.cancelSignIn());
 export const addOfflineAccount = (name: string) => call<Account>("add_offline_account", { name }, (p) => p.addOfflineAccount(name));
 export const removeAccount = (id: string) => call<void>("remove_account", { id }, (p) => p.removeAccount(id));
 

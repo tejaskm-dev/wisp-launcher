@@ -24,7 +24,36 @@ export interface Account {
   name: string;
   uuid: string;
   /** Offline accounts play singleplayer and offline-mode servers only. */
-  kind: "offline";
+  kind: "offline" | "microsoft";
+}
+
+/** How far a Microsoft sign-in is: in the browser, then Xbox's and Minecraft's own checks. */
+export interface SignInProgress {
+  stage: "browser" | "xbox" | "minecraft";
+  /** The page that opened, in case the browser didn't. */
+  page: string;
+}
+
+/** Why a sign-in stopped. `kind` is null when it's this computer's doing. */
+export interface SignInStopped {
+  kind:
+    | "cancelled"
+    | "timed-out"
+    | "not-approved"
+    | "not-registered"
+    | "no-xbox"
+    | "xbox-terms"
+    | "country"
+    | "age"
+    | "child"
+    | "blocked"
+    | "no-game"
+    | "no-name"
+    | "expired"
+    | "offline"
+    | "busy"
+    | null;
+  message: string;
 }
 
 export interface DeviceInfo {

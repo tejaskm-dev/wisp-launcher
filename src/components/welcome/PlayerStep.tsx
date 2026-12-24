@@ -1,4 +1,5 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { LogIn } from "lucide-react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { addOfflineAccount, addSkin, canAddOfflineAccounts, fetchPlayerSkin, getSkins, setActiveSkin, testerBuild } from "../../data/api";
 import { useApp } from "../../state/AppContext";
 import { SkinStage } from "../skins/SkinStage";
@@ -30,7 +31,7 @@ async function wearSkinOf(name: string): Promise<boolean> {
 
 /** Who's playing: type a name, and it goes up over the player, who then puts that name's skin on. */
 export function PlayerStep({ next }: StepProps) {
-  const { home, refreshHome } = useApp();
+  const { home, refreshHome, canSignIn, addAccount } = useApp();
   const account = home?.account ?? null;
   const worn = useWorn();
   const [name, setName] = useState(account?.name ?? "");
@@ -48,6 +49,24 @@ export function PlayerStep({ next }: StepProps) {
     return () => window.clearTimeout(timer);
   }, [hello]);
 
+  const dressAs = useCallback(async (who: string) => {
+    const found = await wearSkinOf(who);
+    setNote(found ? null : "Wisp couldn't find a skin for that name, so you're in its own for now. Change it any time under Skins.");
+    setSettled(true);
+    setHello((current) => current + 1);
+  }, []);
+
+  // Signed in with Microsoft from here: Wisp knows the name, so nothing has to be typed.
+  const signedIn = account?.kind === "microsoft" ? account.name : null;
+  const before = useRef(signedIn);
+  useEffect(() => {
+    if (!signedIn || signedIn === before.current) return;
+    before.current = signedIn;
+    setName(signedIn);
+    setProblem(null);
+    void dressAs(signedIn);
+  }, [signedIn, dressAs]);
+
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (!valid || busy) return;
@@ -59,10 +78,7 @@ export function PlayerStep({ next }: StepProps) {
         await addOfflineAccount(trimmed);
         await refreshHome();
       }
-      const found = await wearSkinOf(trimmed);
-      setNote(found ? null : "Wisp couldn't find a skin for that name, so you're in its own for now. Change it any time under Skins.");
-      setSettled(true);
-      setHello((current) => current + 1);
+      await dressAs(trimmed);
     } catch (failure) {
       setProblem(failure instanceof Error ? failure.message : String(failure));
     } finally {
@@ -71,12 +87,17 @@ export function PlayerStep({ next }: StepProps) {
   };
 
   return (
-    <Part title="Who's playing?" note="Type your Minecraft name and Wisp finds the skin that goes with it." done={settled} next={next}>
+    <Part title="Who's playing?" note={canSignIn ? "Sign in and Wisp knows your name and skin. Or just type your name for now." : "Type your Minecraft name and Wisp finds the skin that goes with it."} done={settled} next={next}>
       <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)] items-center gap-6">
         <div className="ui-stage relative h-[300px] overflow-hidden rounded-[22px] border border-cream/8 bg-[radial-gradient(ellipse_at_50%_85%,rgb(244_238_228/0.13),transparent_65%)]">
           {worn && <SkinStage skin={worn.source} model={worn.model} emote={hello > 0 ? "crouch" : null} replay={hello} nameTag={trimmed || null} zoom={0.74} className="absolute inset-0" />}
         </div>
         <form onSubmit={(event) => void submit(event)} className="flex flex-col gap-4">
+          {canSignIn && !signedIn && (
+            <Button icon={LogIn} onClick={() => addAccount("microsoft")} className="self-start">
+              Sign in with Microsoft
+            </Button>
+          )}
           <label className="flex flex-col gap-2">
             <span className="text-[13px] font-semibold text-cream-300">Minecraft name</span>
             <input
@@ -93,7 +114,7 @@ export function PlayerStep({ next }: StepProps) {
             />
           </label>
           {!settled && (
-            <Button type="submit" disabled={!valid || busy} className="self-start">
+            <Button type="submit" variant={canSignIn ? "secondary" : "primary"} disabled={!valid || busy} className="self-start">
               {busy ? "Getting dressed…" : "That's me"}
             </Button>
           )}
@@ -108,7 +129,11 @@ export function PlayerStep({ next }: StepProps) {
                 : (note ??
                   (canAddOfflineAccounts
                     ? `${testerBuild ? "This is a tester build" : "This is a developer build"}, so this makes an offline account. Use it only if you own Minecraft: Java Edition.`
-                    : "Microsoft sign-in is coming soon. You'll play with the account that owns Minecraft."))}
+                    : signedIn
+                      ? "Signed in with Microsoft."
+                      : canSignIn
+                        ? "To play, sign in with the Microsoft account that owns Minecraft: Java Edition."
+                        : "Microsoft sign-in is coming soon. You'll play with the account that owns Minecraft."))}
             </p>
           )}
         </form>

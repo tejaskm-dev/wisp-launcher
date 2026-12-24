@@ -26,6 +26,7 @@ import { JoinProblemDialog } from "./components/hosting/JoinProblemDialog";
 import { followJoinProblems } from "./state/joinProblems";
 import {
   canAddOfflineAccounts,
+  canSignIn as askCanSignIn,
   checkLaunch,
   getHome,
   getInstalls,
@@ -53,7 +54,7 @@ import {
   undoFix,
 } from "./data/api";
 import { DEFAULT_SETTINGS, EMPTY_HOME } from "./data/defaults";
-import type { HomeSnapshot, InstallEvent, LaunchUpdate, PageId, Settings, StartPage, SyncItem, SyncResolution } from "./data/types";
+import type { Account, HomeSnapshot, InstallEvent, LaunchUpdate, PageId, Settings, StartPage, SyncItem, SyncResolution } from "./data/types";
 import { useIdleWhenUnfocused, useLatest, useNow } from "./lib/hooks";
 import { logUiAction } from "./lib/appLog";
 import { loadSkinsPage, sidebarPageCode } from "./lib/preload";
@@ -102,6 +103,7 @@ const NewServerDialog = lazy(() => import("./components/hosting/NewServerDialog"
 const NewInstanceDialog = lazy(() =>
   import("./components/instances/NewInstanceDialog").then((module) => ({ default: module.NewInstanceDialog })),
 );
+const SignInDialog = lazy(() => import("./components/accounts/SignInDialog").then((module) => ({ default: module.SignInDialog })));
 const AddAccountDialog = lazy(() =>
   import("./components/accounts/AddAccountDialog").then((module) => ({ default: module.AddAccountDialog })),
 );
@@ -559,7 +561,11 @@ export default function App() {
   }, [refreshHome, notify, homeNow, settingsNow]);
 
   // The add-account dialog, and an instance waiting to play once an account exists.
-  const [accountDialog, setAccountDialog] = useState({ open: false, session: 0 });
+  const [accountDialog, setAccountDialog] = useState<{ open: boolean; session: number; kind: Account["kind"] }>({ open: false, session: 0, kind: "offline" });
+  const [canSignIn, setCanSignIn] = useState(false);
+  useEffect(() => {
+    askCanSignIn().then(setCanSignIn, () => undefined);
+  }, []);
   const playAfterAccount = useRef<{ instanceId: string; world: string | null; server: string | null } | null>(null);
 
   // With cloud sync on, Play first brings the newest copy here. Files still on their way are
@@ -695,10 +701,13 @@ export default function App() {
     [notify, homeNow, refreshHome],
   );
 
-  const addAccount = useCallback(() => {
-    if (canAddOfflineAccounts) setAccountDialog((current) => (current.open ? current : { open: true, session: current.session + 1 }));
-    else notify({ tone: "resting", title: "Microsoft sign-in is coming soon", body: "You'll sign in with the Microsoft account that owns Minecraft." });
-  }, [notify]);
+  const addAccount = useCallback(
+    (kind: Account["kind"] = canSignIn ? "microsoft" : "offline") => {
+      if (kind === "microsoft" ? canSignIn : canAddOfflineAccounts) setAccountDialog((current) => (current.open ? current : { open: true, session: current.session + 1, kind }));
+      else notify({ tone: "resting", title: "Microsoft sign-in is coming soon", body: "You'll sign in with the Microsoft account that owns Minecraft." });
+    },
+    [canSignIn, notify],
+  );
 
   const play = useCallback(
     (instanceId: string, world: string | null = null, server: string | null = null) => {
@@ -979,6 +988,7 @@ export default function App() {
       play,
       stop,
       dismissLaunch,
+      canSignIn,
       addAccount,
       openProject,
       openWorld,
@@ -1019,6 +1029,7 @@ export default function App() {
       play,
       stop,
       dismissLaunch,
+      canSignIn,
       addAccount,
       openProject,
       openWorld,
@@ -1139,7 +1150,11 @@ export default function App() {
           )}
           {accountDialog.session > 0 && (
             <Suspense fallback={null}>
-              <AddAccountDialog key={accountDialog.session} open={accountDialog.open} onClose={closeAccountDialog} onAdded={onAccountAdded} />
+              {accountDialog.kind === "microsoft" ? (
+                <SignInDialog key={accountDialog.session} open={accountDialog.open} onClose={closeAccountDialog} onSignedIn={onAccountAdded} />
+              ) : (
+                <AddAccountDialog key={accountDialog.session} open={accountDialog.open} onClose={closeAccountDialog} onAdded={onAccountAdded} />
+              )}
             </Suspense>
           )}
           {launchersDialog.session > 0 && (

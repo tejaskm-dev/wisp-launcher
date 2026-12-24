@@ -187,6 +187,9 @@ jobs:
           # Tester builds only (an empty value leaves both off).
           WISP_TESTER: ${{ inputs.tester && '1' || '' }}
           VITE_WISP_TESTER: ${{ inputs.tester && '1' || '' }}
+          # What Wisp is registered as with Microsoft (not a secret). Public builds only: tester
+          # builds have offline accounts, so they never sign in as Wisp. Without it, sign-in is off.
+          WISP_MICROSOFT_CLIENT_ID: ${{ !inputs.tester && vars.WISP_MICROSOFT_CLIENT_ID || '' }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:

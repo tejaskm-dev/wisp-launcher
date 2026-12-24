@@ -25,6 +25,7 @@ mod self_update;
 mod server_chat;
 mod setups;
 mod shared_options;
+mod sign_in;
 mod skins;
 mod social;
 mod spectate;
@@ -593,6 +594,7 @@ async fn start_instance(
     if let Some(address) = &server {
         wisp_core::servers::ServerAddress::parse(address).map_err(|error| error.to_string())?;
     }
+    let (account, token) = sign_in::ready_to_play(&app, account).await?;
 
     let (stop, stop_requested) = oneshot::channel();
     {
@@ -643,6 +645,7 @@ async fn start_instance(
         instance,
         game_dir,
         account,
+        token,
         memory_mb,
         concurrency: settings.concurrent_downloads as usize,
         launcher_version: env!("CARGO_PKG_VERSION").to_string(),
@@ -2188,6 +2191,7 @@ fn main() {
             );
             app.manage(SettingsState(SyncMutex::new(loaded_settings)));
             app.manage(social::Social::new(data.join("social")));
+            app.manage(sign_in::SignInState::default());
             app.manage(notifications::Notifications::new(data.clone()));
             app.manage(setups::SetupsState::new(&data));
             app.manage(server_chat::ServerChatState::new(data.join("social")));
@@ -2233,6 +2237,9 @@ fn main() {
             get_launches,
             updates_on,
             add_offline_account,
+            sign_in::can_sign_in,
+            sign_in::sign_in_with_microsoft,
+            sign_in::cancel_microsoft_sign_in,
             remove_account,
             get_loader_game_versions,
             get_loader_versions,

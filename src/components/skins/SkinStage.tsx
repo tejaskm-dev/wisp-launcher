@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Vector3 } from "three";
-import { FunctionAnimation, SkinViewer, type PlayerObject } from "skinview3d";
+import { FunctionAnimation, NameTagObject, SkinViewer, type PlayerObject } from "skinview3d";
 import type { SkinModel } from "../../data/types";
 import { cn } from "../../lib/cn";
 import { applyPose, blendPose, emoteById, idlePose, smooth, type Emote, type Pose } from "./emotes";
@@ -342,7 +342,8 @@ export function SkinStage({ skin, model, emote, autoRotate = false, nameTag = nu
 
   useEffect(() => {
     const viewer = viewerRef.current;
-    if (viewer) viewer.nameTag = nameTag || null;
+    // The game's own font isn't Wisp's to ship; without one named here it falls back to a book font.
+    if (viewer) viewer.nameTag = nameTag ? new NameTagObject(nameTag, { font: '48px "Pixelify Sans Variable"' }) : null;
   }, [nameTag]);
 
   // The emote: its prop arrives (the last one leaves), and the pose eases over from wherever it was.
