@@ -3817,6 +3817,7 @@ fn code_card(app: &AppHandle, server: &HostedServer, says: CodeSays) -> wisp_cor
         max_players: properties.get("max-players").and_then(|value| value.trim().parse().ok()).unwrap_or(20),
         mods: core_hosting::mod_count(&dir) as u32,
         skin_key: skin_key_of(app, &server.id),
+        phones: phones::address(app, server),
         at: now_ms(),
     }
 }

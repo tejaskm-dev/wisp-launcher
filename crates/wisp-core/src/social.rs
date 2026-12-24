@@ -162,11 +162,14 @@ impl ServerCard {
         self.loader_version = self.loader_version.map(|version| version.chars().filter(|c| !c.is_control()).take(48).collect());
         self.skin_key = self.skin_key.filter(|key| key.len() < 4096 && key.chars().all(|c| c.is_ascii_alphanumeric() || "+/=".contains(c)));
         // It ends up in a link that opens the game: a name or an address, and a port.
-        self.phones = self.phones.filter(|address| {
-            address.len() < 120 && address.rsplit_once(':').is_some_and(|(host, port)| !host.is_empty() && host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-')) && port.parse::<u16>().is_ok_and(|port| port > 0))
-        });
+        self.phones = self.phones.filter(|address| opens_in_game(address));
         self
     }
+}
+
+/// Whether an address someone sent is just a name or an address, and a port.
+pub fn opens_in_game(address: &str) -> bool {
+    address.len() < 120 && address.rsplit_once(':').is_some_and(|(host, port)| !host.is_empty() && host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-')) && port.parse::<u16>().is_ok_and(|port| port > 0))
 }
 
 /// Who's asking to join, as Minecraft knows them (so the host can let them in by name).

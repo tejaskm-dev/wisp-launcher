@@ -100,7 +100,7 @@ fun ServerPage(id: ServerID) {
         KeptName(server["name"].text, scroll, 190.dp)
         Box(Modifier.statusBarsPadding().padding(start = 8.dp, top = 3.dp)) { BackButton() }
     }
-    ClothSheet(inviting, { inviting = false }) { Invite(id) }
+    ClothSheet(inviting, { inviting = false }) { ServerInvites(id) }
     ClothSheet(player, { player = null }) { PlayerSheet(id, it) { player = null } }
 }
 
@@ -149,31 +149,6 @@ private fun askPower(id: ServerID, server: JSON, doing: Doing, restart: Boolean)
     val who = if (there == 0) "" else "${if (there == 1) "1 person is" else "$there people are"} playing and will be sent out. "
     Wisp.question = Question("${if (restart) "Restart" else "Stop"} ${server["name"].text}?", "${who}The world is saved first.", if (restart) "Restart it" else "Stop it", "Keep it on", !restart) {
         go { Wisp.act(id, if (restart) "restart_hosted_server" else "stop_hosted_server") }
-    }
-}
-
-/** Asking friends over, or giving anyone the address. */
-@Composable
-private fun ColumnScope.Invite(id: ServerID) {
-    var asked by remember { mutableStateOf(setOf<String>()) }
-    val server = Wisp.server(id)
-    val friends by produceState(listOf<JSON>(), id) { value = Wisp.friendsFor(id) }
-    SheetTitle("Invite to ${server["name"].text}")
-    server["address"].some?.let { Copy("Address, for anyone", it) }
-    server["code"].some?.let { Copy("Wisp code, for people with Wisp", it) }
-    if (id.computer == Here.ID) {
-        server["lanAddress"].some?.let { Copy("On your Wi-Fi", it) }
-        return Small(if (server["address"].some == null) "Only people on your Wi-Fi can join until it has an address. Ways in has what's needed." else "Send it to anyone with Minecraft on a computer. Put them on the list first, under Players.")
-    }
-    val who = Wisp.accounts.firstOrNull { it["computer"].text == id.computer }
-    if (friends.isEmpty()) Small("Friends you add show here, to ask over with one press.")
-    else if (Wisp.several && who != null) Small("Asked by ${Wisp.accountName(who)}, who you are on ${Wisp.computer(id.computer)?.name ?: "that computer"}.")
-    friends.forEach { friend ->
-        val code = friend["code"].text
-        Offer(friend["name"].text, null, if (code in asked) "Asked" else "Invite", enabled = code !in asked, lead = { Face(friend["name"].text, friend["profile"]["face"].some) }) {
-            asked = asked + code
-            go { if (!Wisp.act(id, "invite_to_server", json("code" to code))) asked = asked - code }
-        }
     }
 }
 

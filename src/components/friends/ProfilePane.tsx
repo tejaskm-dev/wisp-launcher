@@ -1,6 +1,6 @@
-import { Ban, Bell, BellOff, Crown, Flag, LogIn, LogOut, PartyPopper, Pencil, Server, Star, UserRoundX } from "lucide-react";
+import { Ban, Bell, BellOff, Crown, Flag, LogIn, LogOut, PartyPopper, Pencil, Server, Star, UserPlus, UserRoundX } from "lucide-react";
 import { useEffect, useState } from "react";
-import { blockFriend, inviteToParty, leaveParty, removeFriend, setFriendFavorite, setFriendMuted, setFriendNickname } from "../../data/api";
+import { blockFriend, leaveParty, removeFriend, setFriendFavorite, setFriendMuted, setFriendNickname } from "../../data/api";
 import type { Friend, PartyView, ServerCard, SocialView } from "../../data/types";
 import { cn } from "../../lib/cn";
 import { presenceOf, serverLine, shortKey } from "../../lib/friends";
@@ -11,7 +11,7 @@ import type { Act } from "./useSocial";
 const since = (at: number) => new Date(at).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" });
 
 /** The right of the Friends page with a friend open: who they are, their servers, and what you can do. */
-export function ProfilePane({ friend, social, busy, act, now, joining, onJoin, onGone }: { friend: Friend; social: SocialView; busy: string | null; act: Act; now: number; joining: boolean; onJoin: (code: string, server: ServerCard) => void; onGone: () => void }) {
+export function ProfilePane({ friend, social, act, now, joining, onInvite, onJoin, onGone }: { friend: Friend; social: SocialView; act: Act; now: number; joining: boolean; onInvite: () => void; onJoin: (code: string, server: ServerCard) => void; onGone: () => void }) {
   const presence = presenceOf(friend, now);
   const [confirm, setConfirm] = useState<"remove" | "block" | null>(null);
   const [editing, setEditing] = useState(false);
@@ -85,17 +85,15 @@ export function ProfilePane({ friend, social, busy, act, now, joining, onJoin, o
       )}
 
       <section className="mt-6 flex flex-col gap-1">
-        {social.party?.leading &&
-          (inParty ? (
-            <p className="flex items-center gap-2 rounded-xl px-3 py-2 text-[13px] font-semibold text-cream-400">
-              <PartyPopper size={15} aria-hidden="true" />
-              In your party
-            </p>
-          ) : (
-            <PaneButton icon={<PartyPopper size={15} aria-hidden="true" />} disabled={busy === `invite-${friend.code}`} onClick={() => void act(`invite-${friend.code}`, () => inviteToParty(friend.code), "Couldn't send the invite")}>
-              Invite to {social.party.name}
-            </PaneButton>
-          ))}
+        {inParty && (
+          <p className="flex items-center gap-2 rounded-xl px-3 py-2 text-[13px] font-semibold text-cream-400">
+            <PartyPopper size={15} aria-hidden="true" />
+            In your party
+          </p>
+        )}
+        <PaneButton icon={<UserPlus size={15} aria-hidden="true" />} onClick={onInvite}>
+          Invite to a party or server
+        </PaneButton>
         <PaneButton icon={<Star size={15} className={friend.favorite ? "fill-amber text-amber" : undefined} aria-hidden="true" />} onClick={() => void act("favorite", () => setFriendFavorite(friend.code, !friend.favorite), "Couldn't change that")}>
           {friend.favorite ? "Favourite" : "Add to favourites"}
         </PaneButton>
@@ -149,7 +147,7 @@ export function ProfilePane({ friend, social, busy, act, now, joining, onJoin, o
 }
 
 /** The right of the Friends page with the party open: who's in it. */
-export function PartyPane({ party, busy, act, faceOf, onLeft }: { party: PartyView; busy: string | null; act: Act; faceOf: (code: string) => string | null; onLeft: () => void }) {
+export function PartyPane({ party, busy, act, faceOf, onInvite, onLeft }: { party: PartyView; busy: string | null; act: Act; faceOf: (code: string) => string | null; onInvite: () => void; onLeft: () => void }) {
   return (
     <aside aria-label={party.name} className="flex h-full min-h-0 w-[300px] shrink-0 flex-col overflow-y-auto border-l border-cream/7 p-5">
       <h3 className="mb-3 text-[11px] font-bold uppercase tracking-[0.13em] text-mute-2">In the party · {party.membersShown.length}</h3>
@@ -173,7 +171,13 @@ export function PartyPane({ party, busy, act, faceOf, onLeft }: { party: PartyVi
           );
         })}
       </ul>
-      {party.leading && <p className="mt-4 text-xs leading-relaxed text-mute">Invite friends from their profile.</p>}
+      {party.leading && (
+        <div className="mt-3 flex flex-col">
+          <PaneButton icon={<UserPlus size={15} aria-hidden="true" />} onClick={onInvite}>
+            Invite friends
+          </PaneButton>
+        </div>
+      )}
       <button
         type="button"
         onClick={() => void act("leave", leaveParty, "Couldn't leave the party").then((ok) => ok && onLeft())}

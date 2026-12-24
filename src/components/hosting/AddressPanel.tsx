@@ -1,9 +1,11 @@
-import { Check, Copy, Download, Globe2, LoaderCircle, Pencil, Radar, Router, X } from "lucide-react";
+import { Check, Copy, Download, Globe2, Link2, LoaderCircle, Pencil, Radar, Router, X } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { checkServerAddress, getPlayit, linkPlayit, onConnectionEntry, onPlayit, openExternal, setUpServerAddress, updateHostedServer } from "../../data/api";
 import type { AddressCheck, HostedView, PlayitView } from "../../data/types";
 import { cn } from "../../lib/cn";
+import { inviteLink } from "../../lib/links";
 import { useApp } from "../../state/AppContext";
+import { CopyButton } from "../friends/CopyButton";
 import { Button } from "../ui/Button";
 import { PLAYIT_AGENTS } from "./describe";
 import { MakeRoom, PlayitControls, RetryLine } from "./PlayitControls";
@@ -12,7 +14,7 @@ const message = (failure: unknown) => (failure instanceof Error ? failure.messag
 const PLAYIT_DOWNLOAD = "https://playit.gg/download";
 
 /** A value to copy, with what it is. */
-export function CopyLine({ label, value, hint }: { label: string; value: string; hint?: ReactNode }) {
+export function CopyLine({ label, value, hint, link }: { label: string; value: string; hint?: ReactNode; /** A link that does the same, to send instead. */ link?: string }) {
   const [copied, setCopied] = useState(false);
   return (
     <div className="ui-well flex items-center gap-3 rounded-xl bg-ink-900/60 py-2 pl-3.5 pr-2">
@@ -21,6 +23,7 @@ export function CopyLine({ label, value, hint }: { label: string; value: string;
         <code className="block truncate font-mono text-sm text-cream-200">{value}</code>
         {hint && <div className="mt-0.5 text-xs text-mute">{hint}</div>}
       </div>
+      {link && <CopyButton value={link} label="Copy link" icon={Link2} className="h-8 rounded-lg px-3" />}
       <button
         type="button"
         onClick={() =>
@@ -218,6 +221,7 @@ export function AddressPanel({ server, onChange }: { server: HostedView; onChang
         <CopyLine
           label="Wisp code"
           value={server.code}
+          link={inviteLink(server.code)}
           hint={server.address || server.publicAddress ? "Anyone with Wisp joins with it, from Servers, Join with a code." : "Anyone with Wisp joins with it (from anywhere once it has an address below; on your network now)."}
         />
       )}

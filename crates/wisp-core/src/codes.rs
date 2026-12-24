@@ -65,6 +65,9 @@ pub struct CodeCard {
     /// own list trusts everyone's skins.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skin_key: Option<String>,
+    /// Where phones and tablets come in ("host:port"), while they can.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phones: Option<String>,
     /// Unix milliseconds, when the server said it.
     pub at: i64,
 }
@@ -153,7 +156,10 @@ pub fn read_card(code: &str, event: &Event) -> Option<CodeCard> {
         return None;
     }
     let text = nip44::decrypt(reader(code).secret_key(), &event.pubkey, &event.content).ok()?;
-    serde_json::from_str(&text).ok()
+    let mut card: CodeCard = serde_json::from_str(&text).ok()?;
+    // It ends up in a link that opens the game.
+    card.phones = card.phones.filter(|address| crate::social::opens_in_game(address));
+    Some(card)
 }
 
 /// A server's code identity: the key it keeps in a file in its folder.
@@ -336,6 +342,7 @@ mod tests {
             max_players: 10,
             mods: 40,
             skin_key: None,
+            phones: None,
             at: 5,
         }
     }

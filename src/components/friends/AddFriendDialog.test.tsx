@@ -70,9 +70,11 @@ describe("adding a friend", () => {
   it("copies your own code to share", async () => {
     const { user } = await setup();
     const writeText = vi.spyOn(navigator.clipboard, "writeText");
-    await user.click(screen.getByRole("button", { name: "Copy" }));
+    await user.click(screen.getByRole("button", { name: "Copy code" }));
     expect(writeText).toHaveBeenCalledWith("K7M2-9QXA-4F2P");
     expect(await screen.findByText("Copied")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Copy link" }));
+    expect(writeText).toHaveBeenCalledWith("https://wisp-site-ashen.vercel.app/invite/#K7M2-9QXA-4F2P");
   });
 });
 

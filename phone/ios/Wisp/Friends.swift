@@ -142,7 +142,7 @@ struct Friends: View {
         .clothSheet(isPresented: $wisp.adding) { AddFriend() }
         .clothSheet(isPresented: $writing) { WriteTo() }
         .clothSheet(isPresented: $naming) {
-            SheetTitle(title: "Start a group", sub: "A chat for a few of you. Then ask friends in from their page.")
+            SheetTitle(title: "Start a group", sub: "A chat for a few of you. Then ask friends in, right from the chat.")
             Field(placeholder: "Name of the group", text: $group)
             Button("Start it") { naming = false; Task { await wisp.friend("create_party", ["name": .string(group)]) } }.buttonStyle(.shrine(.paper, wide: true)).disabled(group.isEmpty).padding(.top, 14)
         }
@@ -327,20 +327,31 @@ extension Wisp {
     }
 }
 
-private struct AddFriend: View {
+struct AddFriend: View {
+    /// Theirs, from an invite link: looked up at once.
+    var link: String?
     @State private var wisp = Wisp.shared
     @State private var text = ""
     @State private var found: [JSON] = []
     @State private var looking = false
+    /// Why nobody was found, said here: a sign would be behind this window.
+    @State private var problem: String?
     @State private var asked: Set<String> = []
     var body: some View {
-        SheetTitle(title: "Add a friend")
-        if let code = wisp.friends.friendCode.some { Copy(label: "Your friend code", value: code).padding(.bottom, 8) }
-        HStack(spacing: 8) {
+        SheetTitle(title: link == nil ? "Add a friend" : "Someone wants to be friends", sub: link == nil || problem != nil ? nil : "This link is from the player below. Once they accept, you can chat and join each other's servers.")
+        if link == nil, let code = wisp.friends.friendCode.some {
+            Copy(label: "Your friend code", value: code)
+            Copy(label: "Your link, to send to a friend", value: Links.to(code)).padding(.bottom, 8)
+        }
+        if link == nil { HStack(spacing: 8) {
             Field(placeholder: "Their code, name or gamertag", text: $text).textInputAutocapitalization(.never).autocorrectionDisabled().onSubmit(look)
             Button("Find", action: look).buttonStyle(.shrine(.paper, small: true)).disabled(text.isEmpty || looking)
+        } }
+        Group { if looking { Waiting() } }.task { if let link { text = link; look() } }
+        if let problem {
+            Small(problem, color: .emberSoft)
+            if link != nil { Button("Try again", action: look).buttonStyle(.shrine(.paper, wide: true)).padding(.top, 12) }
         }
-        if looking { Waiting() }
         ForEach(found, id: \.["key"]) { one in
             HStack {
                 Line(title: one.name.some ?? one.minecraft.some ?? "A player", sub: one.friendCode.text) { Face(name: one.name.text, face: one.face.some) } end: { EmptyView() }
@@ -354,18 +365,25 @@ private struct AddFriend: View {
     }
 
     private func look() {
-        let said = text.trimmingCharacters(in: .whitespaces)
+        var said = text.trimmingCharacters(in: .whitespaces)
         guard !said.isEmpty else { return }
+        // A pasted invite link is as good as its code.
+        if let code = Links.code(in: said) {
+            if code.hasPrefix("WISP-") { wisp.adding = false; wisp.invited = Named(name: code); return }
+            said = code
+        }
+        let looked = said
         looking = true
+        problem = nil
         found = []
         Task {
             // Codes have dashes or are long; names are at most 20 letters.
-            let code = said.contains("-") || said.count > 20
-            await wisp.attempt {
-                let answer = try await Engine.call("friend", ["method": code ? "look_up_friend" : "find_friends_by_name", "params": code ? ["code": .string(said)] : ["name": .string(said)]])
+            let code = looked.contains("-") || looked.count > 20
+            do {
+                let answer = try await Engine.call("friend", ["method": code ? "look_up_friend" : "find_friends_by_name", "params": code ? ["code": .string(looked)] : ["name": .string(looked)]])
                 found = code ? [answer] : answer.all
-                if found.isEmpty { wisp.say("Nobody by that name on Wisp. Ask for their friend code", bad: true) }
-            }
+                if found.isEmpty { problem = "Nobody by that name on Wisp. Ask for their friend code." }
+            } catch { problem = error.localizedDescription }
             looking = false
         }
     }
@@ -378,7 +396,7 @@ struct FriendPage: View {
     @State private var nickname = ""
 
     var body: some View {
-        let friend = wisp.friends.friends.all.first { $0.code.text == code } ?? .null, party = wisp.friends.party
+        let friend = wisp.friends.friends.all.first { $0.code.text == code } ?? .null
         Page(title: friend.name.text, sub: friend.nickname.some == nil ? nil : friend.profile.name.text) {
             HStack(spacing: 16) {
                 Face(name: friend.name.text, face: friend.profile.face.some, size: 78)
@@ -393,14 +411,8 @@ struct FriendPage: View {
                 Heading("Hosting")
                 Frame { ForEach(friend.hosting.all, id: \.["id"]) { server in FriendServerRow(host: friend.name.text, server: server, says: false) } }
             }
-            // Another computer's servers are asked to by who you are there.
-            let mine = wisp.everyServer.filter { wisp.computer($0.id.computer)?.reachable == true && (!wisp.several || $0.id.computer == wisp.account.computer.text) }
             Heading("Ask over")
-            Frame {
-                if party.exists, !party.members.texts.contains(code) { action("To \(party.name.some ?? "your group")", "i-friends") { await wisp.friend("invite_to_party", ["code": .string(code)], done: "Asked \(friend.name.text)") } }
-                ForEach(mine, id: \.id) { one in action("To \(one.server.name.text)", "i-server") { await wisp.act(one.id, "invite_to_server", ["code": .string(code)], done: "Asked \(friend.name.text)") } }
-                if mine.isEmpty, !party.exists { Line("Nothing to ask them to yet", sub: "Start a group or a server first.") }
-            }
+            AskOver(code: code)
             Heading("Between you")
             Frame {
                 Switch(title: "Favourite", sub: "Always at the top.", on: friend.favorite.on) { on in Task { await wisp.friend("set_friend_favorite", ["code": .string(code), "favorite": .flag(on)]) } }
@@ -419,10 +431,6 @@ struct FriendPage: View {
             Field(placeholder: friend.profile.name.text, text: $nickname)
             Button("Save") { naming = false; Task { await wisp.friend("set_friend_nickname", ["code": .string(code), "nickname": nickname.isEmpty ? .null : .string(nickname)]) } }.buttonStyle(.shrine(.paper, wide: true)).padding(.top, 14)
         }
-    }
-
-    private func action(_ title: String, _ icon: String, _ work: @escaping () async -> Bool) -> some View {
-        Button { Task { _ = await work() } } label: { Line(title: title) { Pic(icon).frame(width: 32, height: 32) } end: { Text("Ask").font(.fig(15, .bold)).foregroundStyle(Color.amber) } }.buttonStyle(RowButton())
     }
 
     private func ask(_ word: String, _ method: String, _ name: String, _ text: String) {
@@ -463,6 +471,13 @@ struct Chat: View {
         return []
     }
 
+    /// Who can be asked over from here: this friend, or friends into the group or a server of yours.
+    private var asks: Inviting? {
+        if isGroup { return .group }
+        if isServer { return server.kind.text == "own" ? wisp.everyServer.first { $0.id.id == server.serverId.text }.map { .server($0.id) } : nil }
+        return friend.exists ? .friend(friend.code.text) : nil
+    }
+
     private var here: String {
         if isServer {
             let inside = max(people.count, server.online.int)
@@ -494,6 +509,7 @@ struct Chat: View {
         .overlay {
             if messages?.isEmpty == true { VStack { Pic("g-map").frame(width: 120); Text(!isServer || server.canSend.on ? "Say something first" : "Nothing to read here yet").font(.fig(16)).foregroundStyle(Color.soft) } } else if messages == nil { Waiting() }
         }
+        .environment(\.openURL, OpenURLAction { Links.open($0, stranger: isServer) })
         .overlay(alignment: .top) { header }
         .safeAreaInset(edge: .bottom, spacing: 0) { write }
         .task(id: wisp.said[conversation, default: 0]) { await read() }
@@ -525,11 +541,12 @@ struct Chat: View {
             VStack(spacing: 3) {
                 HStack(spacing: 8) {
                     BackButton()
-                    VStack(spacing: 0) {
+                    VStack(alignment: .leading, spacing: 0) {
                         Text(title).font(.pix(21, relativeTo: .title3)).foregroundStyle(Color.cream).lineLimit(1)
                         Text(here).font(.fig(13.5)).foregroundStyle(Color(red: 0.86, green: 0.775, blue: 0.65)).lineLimit(1)
                     }
-                    .frame(maxWidth: .infinity)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    if let asks { Button("Invite") { wisp.inviting = asks }.buttonStyle(.shrine(.wood, small: true)) }
                     Menu { menu } label: { Pic("i-more").frame(width: 20).frame(width: 44, height: 44).background(Color.ink.opacity(0.6), in: .circle) }.accessibilityLabel("More")
                 }
                 .padding(.horizontal, 10)
@@ -605,7 +622,7 @@ struct Chat: View {
         } else if message.action.on { note("\(mine(message) ? "You" : who.name) \(message["text"].text)") } else if mine(message) {
             VStack(alignment: .trailing, spacing: 2) {
                 quote(message)
-                Text(message["text"].text).font(.fig(16, .medium)).foregroundStyle(Color.paperInk).padding(.horizontal, 17).padding(.vertical, 10).background { Parchment(edge: 9) }
+                Text(Links.marked(message["text"].text)).font(.fig(16, .medium)).foregroundStyle(Color.paperInk).tint(.paperInk).padding(.horizontal, 17).padding(.vertical, 10).background { Parchment(edge: 9) }
                     .contentShape(.contextMenuPreview, .rect(cornerRadius: 6)).contextMenu { choices(message) }
                 let failed = message.delivery.text == "failed" || message.problem.some != nil
                 if failed || message.delivery.text == "sending" { Text(failed ? message.problem.some ?? "Didn't go. Hold it to try again" : "Sending").font(.fig(12.5)).foregroundStyle(failed ? Color.emberSoft : .soft) }
@@ -625,7 +642,7 @@ struct Chat: View {
                         .font(.fig(13)).foregroundStyle(Color.soft)
                     }
                     quote(message)
-                    Text(message["text"].text).font(.fig(16)).foregroundStyle(Color.cream).padding(.horizontal, 15).padding(.vertical, 9).background { Slice(name: "slot", cut: CGSize(width: 12, height: 12), edge: 8) }
+                    Text(Links.marked(message["text"].text)).font(.fig(16)).foregroundStyle(Color.cream).tint(.cream).padding(.horizontal, 15).padding(.vertical, 9).background { Slice(name: "slot", cut: CGSize(width: 12, height: 12), edge: 8) }
                         .contentShape(.contextMenuPreview, .rect(cornerRadius: 6)).contextMenu { choices(message) }
                 }
             }
@@ -799,6 +816,7 @@ struct You: View {
                                 Pick(title: "You're", options: [("online", "Here"), ("away", "Away"), ("busy", "Busy"), ("invisible", "Hidden")], now: friends.availability.text) { new in Task { await wisp.friend("set_availability", ["availability": .string(new)]) } }
                                 Fill(title: "A line about you", now: friends.statusText.text) { new in Task { await wisp.friend("set_status_text", ["text": new.isEmpty ? .null : .string(new)]) } }
                                 if let code = friends.friendCode.some { Copy(label: "Your friend code", value: code) }
+                                if let code = friends.friendCode.some { Copy(label: "Your link, to send to a friend", value: Links.to(code)) }
                             }
                         }
                         if wisp.isOwn { mine(friends) }

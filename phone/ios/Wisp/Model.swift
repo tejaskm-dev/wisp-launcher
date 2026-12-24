@@ -92,6 +92,10 @@ final class Wisp {
     var naming = false
     /// A friend's server you're about to join.
     var door: FriendDoor?
+    /// Asking friends over, from a chat.
+    var inviting: Inviting?
+    /// An invite link that was opened: its code.
+    var invited: Named?
     /// Picking who to be.
     var choosing = false
     /// Adding a friend.
@@ -225,6 +229,11 @@ final class Wisp {
         let parts = url.pathComponents.filter { $0 != "/" }
         switch url.host() {
         case "link": if parts.isEmpty { linking = true } else { Task { _ = await link(url.absoluteString) } }
+        case "invite":
+            guard let code = Links.code(in: url.absoluteString) else { return }
+            linking = false
+            question = nil
+            invited = Named(name: code)
         case "friends":
             linking = false
             paths[.friends] = []

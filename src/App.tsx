@@ -66,6 +66,7 @@ import { AppContext, type AppContextValue, type InstanceTab, type SettingsPatch 
 import { useToasts } from "./state/useToasts";
 
 const LegalWindows = lazy(() => import("./components/legal/LegalWindows"));
+const InviteWindows = lazy(() => import("./components/friends/InviteWindows"));
 const Welcome = lazy(() => import("./components/welcome/Welcome").then((module) => ({ default: module.Welcome })));
 // Home ships in the main bundle; every other page loads from disk the first time it's opened.
 const InstancesPage = lazy(() => sidebarPageCode.instances().then((module) => ({ default: module.InstancesPage })));
@@ -1219,6 +1220,8 @@ export default function App() {
           </Toasts>
           <Suspense fallback={null}>
             <LegalWindows />
+            {/* An invite Wisp was opened with waits for the welcome to be over. */}
+            {!welcoming && settings !== null && intro.phase === "done" && <InviteWindows />}
           </Suspense>
           {/* A new Wisp is announced in its own window, above everything. */}
           <JoinProblemDialog />

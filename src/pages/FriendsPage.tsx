@@ -7,6 +7,7 @@ import { ChatView } from "../components/friends/ChatView";
 import { FriendAvatar } from "../components/friends/FriendAvatar";
 import { FriendRail } from "../components/friends/FriendRail";
 import { FriendsHome } from "../components/friends/FriendsHome";
+import { InviteButton, InviteDialog, type Inviting } from "../components/friends/InviteDialog";
 import { PartyPane, ProfilePane } from "../components/friends/ProfilePane";
 import { selectionKey, selectionOf, type Selection } from "../components/friends/selection";
 import { ServersRail, type ServerDoes } from "../components/friends/ServerList";
@@ -40,6 +41,7 @@ export function FriendsPage() {
   const { social, failed, busy, act, reload, setSocial } = useSocial();
   const [selected, setSelected] = useState<Selection>({ kind: "home" });
   const [adding, setAdding] = useState(false);
+  const [inviting, setInviting] = useState<Inviting | null>(null);
   // The details pane sits beside the chat when there's room for both, and slides over it when
   // there isn't (the chat keeps a readable width either way).
   const [frame, setFrame] = useState<HTMLDivElement | null>(null);
@@ -214,7 +216,7 @@ export function FriendsPage() {
         onJoinServer={() => {}}
         onJoinParty={() => {}}
         onFailed={(title, message) => notify({ tone: "info", title, body: message })}
-        header={<ServerHeader server={server} does={serverDoes} paneOpen={paneOpen} onTogglePane={togglePane} />}
+        header={<ServerHeader server={server} does={serverDoes} paneOpen={paneOpen} onTogglePane={togglePane} onInvite={server.kind === "own" && server.serverId ? () => setInviting({ kind: "server", id: server.serverId! }) : undefined} />}
       />
     ) : (
       <Loading label="Loading the chat" className="flex h-full flex-col gap-4 p-6">
@@ -222,6 +224,8 @@ export function FriendsPage() {
       </Loading>
     );
   const serverPane = server && <ServerPane server={server} does={serverDoes} friendsOn={friendsOn} faceOf={playerFace} onShared={(shared) => server.serverId && void actOnServers(() => setServerChatShared(server.serverId!, shared), "Couldn't change that")} onSilenced={(name, silenced) => server.serverId && void silence(server.serverId, name, silenced)} />;
+
+  const inviteDialog = <InviteDialog inviting={inviting} onClose={() => setInviting(null)} social={social} act={act} now={now} />;
 
   // Without Friends (off, or it couldn't start), servers' chat works all the same: they're listed
   // beside what the page has to say about Friends.
@@ -235,6 +239,7 @@ export function FriendsPage() {
         <SidePane roomy={roomy} open={paneOpen && serverPane !== null} onClose={() => setDrawer(false)}>
           {serverPane}
         </SidePane>
+        {inviteDialog}
       </Shell>
     );
   }
@@ -272,9 +277,9 @@ export function FriendsPage() {
   const party = social.party;
   const pane =
     selected.kind === "friend" && friend ? (
-      <ProfilePane friend={friend} social={social} busy={busy} act={act} now={now} joining={joining !== null} onJoin={(code, server) => void join(code, server)} onGone={() => setSelected({ kind: "home" })} />
+      <ProfilePane friend={friend} social={social} act={act} now={now} joining={joining !== null} onInvite={() => setInviting({ kind: "friend", code: friend.code })} onJoin={(code, server) => void join(code, server)} onGone={() => setSelected({ kind: "home" })} />
     ) : selected.kind === "party" && party ? (
-      <PartyPane party={party} busy={busy} act={act} faceOf={faceOf} onLeft={() => setSelected({ kind: "home" })} />
+      <PartyPane party={party} busy={busy} act={act} faceOf={faceOf} onInvite={() => setInviting({ kind: "party" })} onLeft={() => setSelected({ kind: "home" })} />
     ) : (
       serverPane
     );
@@ -307,7 +312,7 @@ export function FriendsPage() {
               onReport={(message) => report({ name: friend.name, key: friend.code, friendCode: friend.friendCode, message, canBlock: true })}
               onJoinParty={(partyId) => void act(`join-${partyId}`, () => joinParty(partyId), "Couldn't join it").then((ok) => ok && setSelected({ kind: "party" }))}
               onFailed={(title, message) => notify({ tone: "info", title, body: message })}
-              header={<ChatHeader friendName={friend.name} face={friend.profile.face} line={presenceOf(friend, now)} showProfile={paneOpen} onToggleProfile={togglePane} />}
+              header={<ChatHeader friendName={friend.name} face={friend.profile.face} line={presenceOf(friend, now)} showProfile={paneOpen} onToggleProfile={togglePane} onInvite={() => setInviting({ kind: "friend", code: friend.code })} />}
             />
           ) : selected.kind === "party" && party ? (
             <ChatView
@@ -325,8 +330,11 @@ export function FriendsPage() {
               onFailed={(title, message) => notify({ tone: "info", title, body: message })}
               header={
                 <header className="flex h-16 shrink-0 items-center gap-3 border-b border-cream/7 px-6">
-                  <span className="font-display text-lg font-bold">{party.name}</span>
-                  <span className="text-xs text-mute">Party · {party.members.length} in it</span>
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate font-display text-base font-bold leading-tight">{party.name}</p>
+                    <p className="truncate text-xs text-mute">Party, {party.members.length} in it</p>
+                  </div>
+                  <InviteButton onClick={() => setInviting({ kind: "party" })} />
                   <PaneToggle open={paneOpen} onToggle={togglePane} />
                 </header>
               }
@@ -353,6 +361,7 @@ export function FriendsPage() {
         {pane}
       </SidePane>
 
+      {inviteDialog}
       <AddFriendDialog
         open={adding}
         onClose={() => setAdding(false)}
@@ -429,7 +438,7 @@ function SidePane({ roomy, open, onClose, children }: { roomy: boolean; open: bo
   );
 }
 
-function ChatHeader({ friendName, face, line, showProfile, onToggleProfile }: { friendName: string; face: string | null; line: ReturnType<typeof presenceOf>; showProfile: boolean; onToggleProfile: () => void }) {
+function ChatHeader({ friendName, face, line, showProfile, onToggleProfile, onInvite }: { friendName: string; face: string | null; line: ReturnType<typeof presenceOf>; showProfile: boolean; onToggleProfile: () => void; onInvite: () => void }) {
   return (
     <header className="flex h-16 shrink-0 items-center gap-3 border-b border-cream/7 px-6">
       <FriendAvatar face={face} name={friendName} tone={line.tone} size="sm" ring="border-ink-800" />
@@ -437,10 +446,11 @@ function ChatHeader({ friendName, face, line, showProfile, onToggleProfile }: { 
         <p className="truncate font-display text-base font-bold leading-tight">{friendName}</p>
         <p className={cn("truncate text-xs", line.tone === "hosting" ? "text-ember-soft" : line.tone === "playing" ? "text-moss-soft" : "text-mute")}>{line.line}</p>
       </div>
-      <span className="hidden items-center gap-1 text-[11px] font-semibold text-mute-2 md:flex" title="Only you and them can read these messages">
+      <span className="hidden items-center gap-1 text-[11px] font-semibold text-mute-2 lg:flex" title="Only you and them can read these messages">
         <Lock size={11} aria-hidden="true" />
         End-to-end encrypted
       </span>
+      <InviteButton onClick={onInvite} />
       <PaneToggle open={showProfile} onToggle={onToggleProfile} />
     </header>
   );

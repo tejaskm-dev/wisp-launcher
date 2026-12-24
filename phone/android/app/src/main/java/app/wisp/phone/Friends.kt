@@ -15,7 +15,7 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -69,9 +69,14 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -192,7 +197,7 @@ fun Friends() {
     ClothSheet(Wisp.adding, { Wisp.adding = false }) { AddFriend() }
     ClothSheet(writing, { writing = false }) { WriteTo { writing = false } }
     ClothSheet(naming, { naming = false }) {
-        SheetTitle("Start a group", "A chat for a few of you. Then ask friends in from their page.")
+        SheetTitle("Start a group", "A chat for a few of you. Then ask friends in, right from the chat.")
         Field("Name of the group", group, { group = it }, names = false)
         Press("Start it", modifier = Modifier.padding(top = 14.dp).fillMaxWidth(), enabled = group.isNotBlank()) { naming = false; go { Wisp.friend("create_party", json("name" to group.trim())) } }
     }
@@ -315,35 +320,54 @@ private fun ColumnScope.WriteTo(done: () -> Unit) {
     }
 }
 
+/** `link`: theirs, from an invite link, looked up at once. */
 @Composable
-private fun ColumnScope.AddFriend() {
+fun ColumnScope.AddFriend(link: String? = null) {
     var text by remember { mutableStateOf("") }
     var found by remember { mutableStateOf(listOf<JSON>()) }
     var looking by remember { mutableStateOf(false) }
+    // Why nobody was found, said here: a sign would be behind this window.
+    var problem by remember { mutableStateOf<String?>(null) }
     var asked by remember { mutableStateOf(setOf<String>()) }
     fun look() {
-        val said = text.trim()
+        var said = text.trim()
         if (said.isEmpty()) return
+        // A pasted invite link is as good as its code.
+        Links.code(said)?.let {
+            if (it.startsWith("WISP-")) { Wisp.adding = false; Wisp.invited = it; return }
+            said = it
+        }
+        val looked = said
         looking = true
+        problem = null
         found = emptyList()
         go {
             // Codes have dashes or are long; names are at most 20 letters.
-            val code = "-" in said || said.length > 20
-            Wisp.attempt {
-                val answer = Engine.call("friend", json("method" to if (code) "look_up_friend" else "find_friends_by_name", "params" to json((if (code) "code" else "name") to said)))
+            val code = "-" in looked || looked.length > 20
+            try {
+                val answer = Engine.call("friend", json("method" to if (code) "look_up_friend" else "find_friends_by_name", "params" to json((if (code) "code" else "name") to looked)))
                 found = if (code) listOf(answer) else answer.all
-                if (found.isEmpty()) throw Said("Nobody by that name on Wisp. Ask for their friend code")
-            }
+                if (found.isEmpty()) problem = "Nobody by that name on Wisp. Ask for their friend code."
+            } catch (said: Said) { problem = said.message }
             looking = false
         }
     }
-    SheetTitle("Add a friend")
-    Wisp.friends["friendCode"].some?.let { Copy("Your friend code", it, Modifier.padding(bottom = 8.dp)) }
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+    LaunchedEffect(link) { if (link != null) { text = link; look() } }
+    if (link != null) SheetTitle("Someone wants to be friends", if (problem == null) "This link is from the player below. Once they accept, you can chat and join each other's servers." else null)
+    else SheetTitle("Add a friend")
+    if (link == null) Wisp.friends["friendCode"].some?.let {
+        Copy("Your friend code", it)
+        Copy("Your link, to send to a friend", Links.to(it), Modifier.padding(bottom = 8.dp))
+    }
+    if (link == null) Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         Field("Code, name or gamertag", text, { text = it }, Modifier.weight(1f), done = ::look)
         Press("Find", small = true, enabled = text.isNotBlank() && !looking) { look() }
     }
     if (looking) Waiting()
+    problem?.let {
+        Small(it, color = Ink.emberSoft)
+        if (link != null) Press("Try again", modifier = Modifier.padding(top = 12.dp).fillMaxWidth()) { look() }
+    }
     found.forEach { one ->
         val id = one["key"].text
         val state = one["already"].text
@@ -358,13 +382,11 @@ fun FriendPage(code: String) {
     var naming by remember { mutableStateOf(false) }
     var nickname by remember { mutableStateOf("") }
     val friend = Wisp.friends["friends"].all.firstOrNull { it["code"].text == code } ?: JSON.Null
-    val party = Wisp.friends["party"]
     val name = friend["name"].text
     val chat = Route.Chat("friend:$code")
     fun ask(word: String, method: String, text: String) {
         Wisp.question = Question("$word $name?", text, word, "Keep them") { go { if (Wisp.friend(method, json("code" to code))) Wisp.back() } }
     }
-    @Composable fun over(title: String, icon: String, work: suspend () -> Unit) = Line(title, null, Modifier.row { go(work) }, lead = { Pic(icon, Modifier.size(32.dp)) }) { Text("Ask", style = fig(15, Bold, Ink.amber)) }
     Page(name, if (friend["nickname"].some == null) null else friend["profile"]["name"].text) {
         Row(Modifier.padding(top = 14.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
             Face(name, friend["profile"]["face"].some, 78.dp)
@@ -382,13 +404,7 @@ fun FriendPage(code: String) {
             Frame { friend["hosting"].all.forEach { FriendServerRow(FriendDoor(name, it), says = false) } }
         }
         Heading("Ask over")
-        // Another computer's servers are asked to by who you are there.
-        val mine = Wisp.everyServer.filter { Wisp.here(it.first) && (!Wisp.several || it.first.computer == Wisp.account["computer"].text) }
-        Frame {
-            if (party.exists && code !in party["members"].texts) over("To ${party["name"].some ?: "your group"}", "i-friends") { Wisp.friend("invite_to_party", json("code" to code), "Asked $name") }
-            mine.forEach { (id, server) -> over("To ${server["name"].text}", "i-server") { Wisp.act(id, "invite_to_server", json("code" to code), "Asked $name") } }
-            if (mine.isEmpty() && !party.exists) Line("Nothing to ask them to yet", "Start a group or a server first.")
-        }
+        AskOver(code)
         Heading("Between you")
         Frame {
             Switch("Favourite", "Always at the top.", friend["favorite"].on) { on -> go { Wisp.friend("set_friend_favorite", json("code" to code, "favorite" to on)) } }
@@ -502,7 +518,7 @@ fun Chat(conversation: String) {
                     val before = list.getOrNull(at - 1) ?: JSON.Null
                     Column(Modifier.animateItem(tween(200), if (LocalCalm.current) snap() else spring(0.8f, 480f))) {
                         if (newDay(before, message)) Note(message["at"].date?.let { if (sameDay(it, Date())) "Today" else written(it, "EEEE d MMMM") }.orEmpty())
-                        Bubble(message, before, isServer || isGroup, message["replyTo"].some?.let { to -> list.firstOrNull { it["id"].text == to } }) { close ->
+                        Bubble(message, before, isServer || isGroup, isServer, message["replyTo"].some?.let { to -> list.firstOrNull { it["id"].text == to } }) { close ->
                             if (message["delivery"].text == "failed" || message["problem"].some != null) Item("Try again") { close(); go { if (Wisp.friend("retry_chat", json("conversation" to conversation, "id" to message["id"]))) read() } }
                             if (!isServer) Item("Reply") { close(); replying = message }
                             Item("Copy") { close(); copy(message["text"].text) }
@@ -521,7 +537,13 @@ fun Chat(conversation: String) {
                 Pic("g-map", 120.dp)
                 Text(if (!isServer || server["canSend"].on) "Say something first" else "Nothing to read here yet", style = fig(16, color = Ink.soft))
             }
-            ChatTop(title, here, !isServer || running, people, { about = it }) { close -> ChatMenu(conversation, title, server, friend, close) }
+            // Who can be asked over from here: this friend, or friends into the group or a server of yours.
+            val asks = when {
+                isGroup -> Inviting.Group
+                isServer -> if (server["kind"].text == "own") Wisp.everyServer.firstOrNull { it.first.id == server["serverId"].text }?.let { Inviting.Server(it.first) } else null
+                else -> if (friend.exists) Inviting.Friend(friend["code"].text) else null
+            }
+            ChatTop(title, here, !isServer || running, people, asks, { about = it }) { close -> ChatMenu(conversation, title, server, friend, close) }
             // The ghost looks over the edge, and ducks while you write.
             if (!isServer || server["canSend"].on) {
                 val duck by animateDpAsState(if (text.isEmpty()) 0.dp else 30.dp, if (LocalCalm.current) snap() else bouncy(300f, 0.75f), label = "duck")
@@ -579,7 +601,7 @@ private fun ColumnScope.ChatMenu(conversation: String, title: String, server: JS
 private val fades = Brush.verticalGradient(0.68f to Color.Black, 1f to Color.Transparent)
 
 @Composable
-private fun ChatTop(title: String, here: String, lit: Boolean, people: List<Person>, press: (String) -> Unit, menu: @Composable ColumnScope.(() -> Unit) -> Unit) {
+private fun ChatTop(title: String, here: String, lit: Boolean, people: List<Person>, asks: Inviting?, press: (String) -> Unit, menu: @Composable ColumnScope.(() -> Unit) -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box(Modifier.fillMaxWidth()) {
         Scene(lit, Modifier.matchParentSize().graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
@@ -594,6 +616,7 @@ private fun ChatTop(title: String, here: String, lit: Boolean, people: List<Pers
                     Text(title, style = pix(21), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(here, style = fig(13.5, color = Color(0xFFDBC6A6)), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
+                if (asks != null) Press("Invite", Kind.Wood, small = true) { Wisp.inviting = asks }
                 Box {
                     IconPress("i-more", "More", 20.dp) { open = true }
                     Menu(open, { open = false }) { menu { open = false } }
@@ -652,7 +675,7 @@ private fun Hanging(person: Person, after: Long, width: Dp, press: () -> Unit) {
 private fun Note(text: String) = Text(text, Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 2.dp), style = fig(13.5, color = Ink.soft), textAlign = TextAlign.Center)
 
 @Composable
-private fun Bubble(message: JSON, before: JSON, several: Boolean, answers: JSON?, choices: @Composable ColumnScope.(() -> Unit) -> Unit) {
+private fun Bubble(message: JSON, before: JSON, several: Boolean, strangers: Boolean, answers: JSON?, choices: @Composable ColumnScope.(() -> Unit) -> Unit) {
     val mine = mine(message)
     val who = who(message["from"].text)
     val again = before["from"] == message["from"] && !newDay(before, message) && message["at"].double - before["at"].double < 300_000
@@ -675,7 +698,7 @@ private fun Bubble(message: JSON, before: JSON, several: Boolean, answers: JSON?
     if (message["action"].on) return Note("${if (mine) "You" else who.name} $text")
     if (mine) Column(Modifier.fillMaxWidth().padding(start = 56.dp, top = if (again) 3.dp else 10.dp), Arrangement.spacedBy(2.dp), Alignment.End) {
         Quote(answers)
-        Paper(text, true, choices)
+        Paper(text, true, false, choices)
         val failed = message["delivery"].text == "failed" || message["problem"].some != null
         if (failed || message["delivery"].text == "sending") Text(if (failed) message["problem"].some ?: "Didn't go. Hold it to try again" else "Sending", style = fig(12.5, color = if (failed) Ink.emberSoft else Ink.soft))
     } else Row(Modifier.fillMaxWidth().padding(end = 46.dp, top = if (again) 3.dp else 12.dp), Arrangement.spacedBy(9.dp), Alignment.Bottom) {
@@ -686,19 +709,35 @@ private fun Bubble(message: JSON, before: JSON, several: Boolean, answers: JSON?
                 if (who.game) { Pic("i-globe", Modifier.size(15.dp)); Text("in the game", style = fig(13, color = Ink.soft)) }
             }
             Quote(answers)
-            Paper(text, false, choices)
+            Paper(text, false, strangers, choices)
         }
     }
 }
 
-/** What was said, on paper when it's yours. Hold it for what can be done with it. */
+/** What was said, on paper when it's yours. Press a link to open it, hold the message for what can
+ *  be done with it. */
 @Composable
-private fun Paper(text: String, mine: Boolean, choices: @Composable ColumnScope.(() -> Unit) -> Unit) {
+private fun Paper(text: String, mine: Boolean, stranger: Boolean, choices: @Composable ColumnScope.(() -> Unit) -> Unit) {
     var open by remember { mutableStateOf(false) }
+    val said = remember(text) { Links.marked(text) }
+    val links = remember(said) { Links.of(said) }
+    var laid by remember { mutableStateOf<TextLayoutResult?>(null) }
+    fun hold() { Feel.play(Cue.Press); open = true }
     Box {
         Text(
-            text, Modifier.combinedClickable(remember { MutableInteractionSource() }, null, onLongClick = { Feel.play(Cue.Press); open = true }) {}.then(if (mine) Modifier.parchment(9.dp) else Modifier.slice("slot", 12, 12, 8.dp)).padding(horizontal = 16.dp, vertical = 10.dp),
+            said,
+            Modifier.then(if (mine) Modifier.parchment(9.dp) else Modifier.slice("slot", 12, 12, 8.dp)).semantics {
+                onLongClick("What to do with it") { hold(); true }
+                customActions = links.map { link -> CustomAccessibilityAction("Open ${said.substring(link.start, link.end)}") { Links.open(link.item, stranger); true } }
+            }.padding(horizontal = 16.dp, vertical = 10.dp).pointerInput(said, stranger) {
+                detectTapGestures(onLongPress = { hold() }) { at ->
+                    val lay = laid ?: return@detectTapGestures
+                    val spot = lay.getOffsetForPosition(at)
+                    links.firstOrNull { spot in it.start..it.end && lay.getPathForRange(it.start, it.end).getBounds().inflate(12f).contains(at) }?.let { Links.open(it.item, stranger) }
+                }
+            },
             style = fig(16, if (mine) androidx.compose.ui.text.font.FontWeight.Medium else androidx.compose.ui.text.font.FontWeight.Normal, if (mine) Ink.paperInk else Ink.cream),
+            onTextLayout = { laid = it },
         )
         Menu(open, { open = false }) { choices { open = false } }
     }
@@ -747,6 +786,7 @@ fun You() {
                     Pick("You're", listOf("online" to "Here", "away" to "Away", "busy" to "Busy", "invisible" to "Hidden"), friends["availability"].text) { go { Wisp.friend("set_availability", json("availability" to it)) } }
                     Fill("A line about you", friends["statusText"].text) { go { Wisp.friend("set_status_text", json("text" to it.ifEmpty { null })) } }
                     friends["friendCode"].some?.let { Copy("Your friend code", it) }
+                    friends["friendCode"].some?.let { Copy("Your link, to send to a friend", Links.to(it)) }
                 }
             }
             if (Wisp.isOwn) Mine(friends)

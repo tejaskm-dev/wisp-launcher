@@ -8,6 +8,7 @@ import { CHAT_LIMIT, SERVER_CHAT_LIMIT, TICK_LABELS, cameBack, clockTime, firstU
 import { useLatest } from "../../lib/hooks";
 import { Ghost } from "../brand/Ghost";
 import { coalesce } from "./coalesce";
+import { ChatText } from "./ChatText";
 import { FriendAvatar } from "./FriendAvatar";
 import { failureText } from "./useSocial";
 
@@ -597,7 +598,13 @@ function Bubble({
           </span>
         )}
         {/* On a server it's strangers' text: its direction stays its own. */}
-        {server ? <bdi>{message.text}</bdi> : message.text}
+        {server ? (
+          <bdi>
+            <ChatText text={message.text} stranger={!mine} />
+          </bdi>
+        ) : (
+          <ChatText text={message.text} />
+        )}
       </div>
       {failed && server ? null : failed ? (
         <span className="flex shrink-0 items-center gap-1 text-[11px] font-bold text-coral">

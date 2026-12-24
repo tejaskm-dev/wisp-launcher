@@ -4,6 +4,7 @@ import { dismissVoiceChat, getPlayit, getReceivedReports, getServerProperties, g
 import type { HostedView, PlayitView, ReceivedReport, SocialView } from "../../data/types";
 import { cn } from "../../lib/cn";
 import { timeAgo } from "../../lib/format";
+import { inviteLink } from "../../lib/links";
 import { useApp } from "../../state/AppContext";
 import { Button } from "../ui/Button";
 import { Chips } from "../ui/Chips";
@@ -89,7 +90,7 @@ export function JoinStrip({ server, onChange, onOpen }: { server: HostedView; on
   const anywhere = server.address ?? server.publicAddress;
   return (
     <div className="grid gap-3 [grid-template-columns:repeat(auto-fit,minmax(230px,1fr))]">
-      {server.code && <CopyLine label="Wisp code" value={server.code} />}
+      {server.code && <CopyLine label="Wisp code" value={server.code} link={inviteLink(server.code)} />}
       {server.lanAddress && <CopyLine label="Same network" value={server.lanAddress} />}
       {anywhere ? (
         <CopyLine

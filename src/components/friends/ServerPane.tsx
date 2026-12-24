@@ -5,6 +5,7 @@ import { cn } from "../../lib/cn";
 import { serverHeadline } from "../../lib/friends";
 import { Toggle } from "../ui/Toggle";
 import { FriendAvatar } from "./FriendAvatar";
+import { InviteButton } from "./InviteDialog";
 import { PaneButton } from "./ProfilePane";
 import { FORGET_WORDS, type ServerDoes } from "./ServerList";
 import { ServerTile } from "./ServerTile";
@@ -157,7 +158,7 @@ export function PaneToggle({ open, onToggle }: { open: boolean; onToggle: () => 
 }
 
 /** Above a server's chat: which one, who's on, and its alerts and page a click away. */
-export function ServerHeader({ server, does, paneOpen, onTogglePane }: { server: ServerChatSummary; does: ServerDoes; paneOpen: boolean; onTogglePane: () => void }) {
+export function ServerHeader({ server, does, paneOpen, onTogglePane, onInvite }: { server: ServerChatSummary; does: ServerDoes; paneOpen: boolean; onTogglePane: () => void; /** For a server of yours. */ onInvite?: () => void }) {
   const mute = server.muted ? "Unmute alerts" : "Mute alerts";
   return (
     <header className="flex h-16 shrink-0 items-center gap-3 border-b border-cream/7 px-6">
@@ -167,6 +168,7 @@ export function ServerHeader({ server, does, paneOpen, onTogglePane }: { server:
         <p className={cn("truncate text-xs", server.playing ? "text-moss-soft" : "text-mute")}>{serverHeadline(server)}</p>
       </div>
       <div className="flex shrink-0 items-center gap-0.5">
+        {onInvite && <InviteButton onClick={onInvite} className="mr-1.5" />}
         {server.kind === "own" && (
           <button type="button" onClick={() => does.openPage(server)} aria-label="Open its page" title="Open its page" className={HEADER_BUTTON}>
             <Settings2 size={17} aria-hidden="true" />

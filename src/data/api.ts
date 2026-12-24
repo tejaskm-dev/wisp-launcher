@@ -412,6 +412,23 @@ export const unblockFriend = (code: string) => social<SocialView>("unblock_frien
 export const setFriendNickname = (code: string, nickname: string) => social<SocialView>("set_friend_nickname", { code, nickname }, (p) => p.edit(code, { nickname: nickname.trim() || undefined }));
 export const setFriendFavorite = (code: string, favorite: boolean) => social<SocialView>("set_friend_favorite", { code, favorite }, (p) => p.edit(code, { favorite }));
 export const setFriendMuted = (code: string, muted: boolean) => social<SocialView>("set_friend_muted", { code, muted }, (p) => p.edit(code, { muted }));
+/** The invite link Wisp was opened with, and each one opened while it runs. */
+export function onInvite(handler: (code: string) => void): () => void {
+  if (!isDesktop) {
+    // "?invite=<code>" tries one in the browser preview.
+    const code = new URLSearchParams(window.location.search).get("invite");
+    if (code) handler(code);
+    return () => {};
+  }
+  let stopped = false;
+  const take = () => void invoke<string | null>("take_invite").then((code) => code && !stopped && handler(code), () => {});
+  const stop = listen("invite", take);
+  void stop.then(take);
+  return () => {
+    stopped = true;
+    void stop.then((unlisten) => unlisten());
+  };
+}
 export const createParty = (name: string) => social<SocialView>("create_party", { name }, (p) => p.createParty(name));
 export const inviteToParty = (code: string) => social<SocialView>("invite_to_party", { code }, (p) => p.view());
 export const joinParty = (partyId: string) => social<SocialView>("join_party", { partyId }, (p) => p.view());

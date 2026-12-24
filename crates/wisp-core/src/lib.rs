@@ -21,6 +21,7 @@ pub mod hosting;
 pub mod imports;
 pub mod instances;
 pub mod inventory;
+pub mod invites;
 pub mod journal;
 pub mod launch;
 /// There are no other launchers on a phone.

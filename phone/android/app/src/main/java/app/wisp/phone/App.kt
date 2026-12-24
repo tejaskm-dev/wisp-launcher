@@ -158,6 +158,9 @@ fun Root() {
             ClothSheet(Wisp.choosing, { Wisp.choosing = false }) { ChooseAccount() }
             ClothSheet(Wisp.naming, { Wisp.naming = false }) { GamertagSheet() }
             ClothSheet(Wisp.door, { Wisp.door = null }) { JoinFriend(it) }
+            ClothSheet(Wisp.inviting, { Wisp.inviting = null }) { InviteSheet(it) }
+            // One opened before Wisp is set up waits for the welcome to be over.
+            ClothSheet(if (Wisp.ready && !Wisp.isNew) Wisp.invited else null, { Wisp.invited = null }) { Invited(it) }
             ClothSheet(Wisp.reporting, { Wisp.reporting = null }) { ReportSheet(it) }
             ClothSheet(Wisp.policy, { Wisp.policy = null }) { LegalSheet(it) }
         }

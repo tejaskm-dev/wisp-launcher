@@ -1,12 +1,15 @@
-import { AtSign, Check, Copy, KeyRound, LoaderCircle, Send, UserPlus } from "lucide-react";
+import { AtSign, Copy, KeyRound, Link2, LoaderCircle, Send, UserPlus } from "lucide-react";
 import { useEffect, useState } from "react";
 import { addFriend, findFriendsByName, lookUpFriend } from "../../data/api";
 import type { FriendLookup, SocialView } from "../../data/types";
 import { formatFriendCode, readMinecraftName, readTypedCode } from "../../lib/friends";
+import { inviteIn, inviteLink, invitesTo } from "../../lib/links";
+import { openInvite } from "../../state/invites";
 import { timeAgo } from "../../lib/format";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import { Segmented } from "../ui/Segmented";
+import { CopyButton } from "./CopyButton";
 import { FriendAvatar } from "./FriendAvatar";
 import { failureText } from "./useSocial";
 
@@ -26,23 +29,22 @@ const ALREADY: Record<NonNullable<FriendLookup["already"]>, string> = {
  */
 type Mode = "name" | "code";
 
-export function AddFriendDialog({ open, onClose, social, onAdded }: { open: boolean; onClose: () => void; social: SocialView; onAdded: (next: SocialView, name: string) => void }) {
-  const [mode, setMode] = useState<Mode>("name");
-  const [typed, setTyped] = useState("");
+export function AddFriendDialog({ open, onClose, social, onAdded, code }: { open: boolean; onClose: () => void; social: SocialView; onAdded: (next: SocialView, name: string) => void; /** Theirs, from an invite link. */ code?: string }) {
+  const [mode, setMode] = useState<Mode>(code ? "code" : "name");
+  const [typed, setTyped] = useState(code ?? "");
   const [note, setNote] = useState("");
   const [found, setFound] = useState<Found>({ state: "idle" });
   const [sending, setSending] = useState(false);
-  const [copied, setCopied] = useState(false);
   const kind = readTypedCode(typed);
 
   useEffect(() => {
-    if (!open) {
+    if (!open && !code) {
       setMode("name");
       setTyped("");
       setNote("");
       setFound({ state: "idle" });
     }
-  }, [open]);
+  }, [open, code]);
 
   // A whole code: who is it?
   useEffect(() => {
@@ -83,12 +85,6 @@ export function AddFriendDialog({ open, onClose, social, onAdded }: { open: bool
     }
   };
 
-  const copy = async () => {
-    await navigator.clipboard?.writeText(social.friendCode);
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1600);
-  };
-
   const yours = (
     <div className="ui-well flex items-center gap-3 rounded-2xl bg-ink-900/50 p-3.5">
       <div className="min-w-0 flex-1">
@@ -96,12 +92,24 @@ export function AddFriendDialog({ open, onClose, social, onAdded }: { open: bool
         <p className="font-mono text-lg font-bold tracking-[0.1em]">{social.friendCode}</p>
         <p className="mt-0.5 text-xs text-mute">{social.findableByName && social.minecraftName ? <>Friends can also find you as <span className="font-semibold text-cream-300">{social.minecraftName}</span>.</> : "Finding you by Minecraft name is off (Settings, Notifications)."}</p>
       </div>
-      <button type="button" onClick={() => void copy()} className="ui-btn-secondary flex h-9 items-center gap-1.5 rounded-full bg-cream/10 px-3.5 text-xs font-bold transition-colors hover:bg-cream hover:text-ink-900">
-        {copied ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
-        {copied ? "Copied" : "Copy"}
-      </button>
+      <div className="flex shrink-0 flex-col gap-1.5">
+        <CopyButton value={inviteLink(social.friendCode)} label="Copy link" icon={Link2} />
+        <CopyButton value={social.friendCode} label="Copy code" icon={Copy} />
+      </div>
     </div>
   );
+
+  /** A pasted invite link: a friend's fills in their code, a server's opens its own window. */
+  const pasted = (text: string): boolean => {
+    const invite = inviteIn(text);
+    if (!invite) return false;
+    if (invitesTo(invite) === "friend") switchTo("code", invite);
+    else {
+      onClose();
+      openInvite(invite);
+    }
+    return true;
+  };
 
   // Typing a code into the name box: the code box takes it.
   const switchTo = (next: Mode, text = "") => {
@@ -115,7 +123,7 @@ export function AddFriendDialog({ open, onClose, social, onAdded }: { open: bool
       open={open}
       onClose={onClose}
       title="Add a friend"
-      description={mode === "name" ? "Search for their Minecraft name, or use their friend code." : "Type their friend code. You'll see who it is before anything is sent."}
+      description={code ? "This link is from the player below. Send a request, and once they accept you can chat and join each other's servers." : mode === "name" ? "Search for their Minecraft name, or use their friend code." : "Type their friend code. You'll see who it is before anything is sent."}
       footer={
         mode === "code" ? (
           <>
@@ -133,7 +141,7 @@ export function AddFriendDialog({ open, onClose, social, onAdded }: { open: bool
         )
       }
     >
-      <Segmented<Mode>
+      {!code && <Segmented<Mode>
         label="Find them by"
         value={mode}
         options={[
@@ -142,11 +150,12 @@ export function AddFriendDialog({ open, onClose, social, onAdded }: { open: bool
         ]}
         onChange={(next) => switchTo(next)}
         className="mb-4"
-      />
+      />}
       {mode === "name" ? (
         <NameSearch
           note={note}
           onNote={setNote}
+          onPasted={pasted}
           onCode={(text) => switchTo("code", text)}
           onAdded={(next, name) => {
             onAdded(next, name);
@@ -168,7 +177,7 @@ export function AddFriendDialog({ open, onClose, social, onAdded }: { open: bool
             aria-label="Their friend code"
             autoFocus
             value={typed}
-            onChange={(event) => setTyped(formatFriendCode(event.target.value))}
+            onChange={(event) => pasted(event.target.value) || setTyped(formatFriendCode(event.target.value))}
             placeholder="K7M2-9QXA-4F2P"
             spellCheck={false}
             autoCapitalize="characters"
@@ -204,7 +213,7 @@ export function AddFriendDialog({ open, onClose, social, onAdded }: { open: bool
           </label>
         )}
 
-        {yours}
+        {!code && yours}
       </form>
       )}
     </Dialog>
@@ -217,7 +226,7 @@ type Search = { state: "idle" } | { state: "looking"; name: string } | { state: 
  * Finding someone by the name they play as. A name isn't proof (offline accounts choose any), so
  * every match shows its friend code, and two players under one name are called out.
  */
-function NameSearch({ note, onNote, onCode, onAdded, footer }: { note: string; onNote: (note: string) => void; onCode: (text: string) => void; onAdded: (next: SocialView, name: string) => void; footer: React.ReactNode }) {
+function NameSearch({ note, onNote, onPasted, onCode, onAdded, footer }: { note: string; onNote: (note: string) => void; onPasted: (text: string) => boolean; onCode: (text: string) => void; onAdded: (next: SocialView, name: string) => void; footer: React.ReactNode }) {
   const [typed, setTyped] = useState("");
   const [search, setSearch] = useState<Search>({ state: "idle" });
   const [sending, setSending] = useState<string | null>(null);
@@ -265,6 +274,7 @@ function NameSearch({ note, onNote, onCode, onAdded, footer }: { note: string; o
           value={typed}
           onChange={(event) => {
             const text = event.target.value;
+            if (onPasted(text)) return;
             const kind = readTypedCode(text);
             if (kind === "short" || kind === "key" || /^[0-9A-Za-z]{4}-/.test(text.trim())) onCode(text);
             else setTyped(text.replace(/\s/g, ""));
@@ -272,7 +282,7 @@ function NameSearch({ note, onNote, onCode, onAdded, footer }: { note: string; o
           placeholder="Their Minecraft name"
           spellCheck={false}
           autoComplete="off"
-          maxLength={40}
+          maxLength={120}
           className="min-w-0 flex-1 bg-transparent text-xl font-bold text-cream outline-none placeholder:font-semibold placeholder:text-mute-2/60"
         />
         {search.state === "looking" && <LoaderCircle size={18} className="shrink-0 animate-spin text-mute" aria-label="Searching" />}

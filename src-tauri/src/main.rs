@@ -14,6 +14,7 @@ mod imports;
 mod instance_page;
 mod album;
 mod launchers;
+mod links;
 mod library;
 mod logs;
 mod multiplayer;
@@ -2124,16 +2125,9 @@ fn main() {
         // server isn't running). Opening Wisp again brings up the one already running instead.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             logs::detail(wisp_core::applog::Category::Startup, "single_instance", "Second launch brought existing window forward");
-            match app.get_webview_window(away::MAIN) {
-                Some(window) => {
-                    let _ = window.unminimize();
-                    let _ = window.show();
-                    let _ = window.set_focus();
-                }
-                // Closed for a game or a server: open it again, as the tray does.
-                None => away::come_back(app),
-            }
+            away::bring_up(app);
         }))
+        .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_process::init())
@@ -2154,6 +2148,7 @@ fn main() {
         .manage(spectate::Spectate::default())
         .manage(album::Studio::default())
         .manage(launchers::Launchers::default())
+        .manage(links::Invited::default())
         .setup(move |app| {
             let setup_start = Instant::now();
             let data = app.path().app_data_dir()?;
@@ -2207,6 +2202,7 @@ fn main() {
             wisp_core::sync::finish_cut_off_servers(&app.state::<Paths>().data.join("servers"));
             hosting::start_with_wisp(app.handle());
             social::start_if_enabled(app.handle());
+            links::start(app.handle());
             server_chat::start(app.handle());
             companion::start(app.handle());
             sync::start(app.handle());
@@ -2261,6 +2257,7 @@ fn main() {
             next_version::get_next_version,
             setups::get_setups,
             setups::share_setup,
+            links::take_invite,
             setups::take_setup,
             setups::leave_setup,
             setups::bring_setup,

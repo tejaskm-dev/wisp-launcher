@@ -1,4 +1,4 @@
-import { Ban, Boxes, Flag, LogIn, MessageCircle, PartyPopper, Plus, Server, UserPlus } from "lucide-react";
+import { Ban, Boxes, Flag, Link2, LogIn, MessageCircle, PartyPopper, Plus, Server, UserPlus } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
 import { useState } from "react";
 import { acceptFriend, blockFriend, createParty, declineFriend, declineParty, declineServerInvite, joinParty, leaveSetup, removeFriend } from "../../data/api";
@@ -6,11 +6,13 @@ import type { ServerCard, SocialView } from "../../data/types";
 import { presenceOf, serverLine, shortKey } from "../../lib/friends";
 import { timeAgo } from "../../lib/format";
 import { cn } from "../../lib/cn";
+import { inviteLink } from "../../lib/links";
 import { rowMotion } from "../../lib/motion";
 import { useApp } from "../../state/AppContext";
 import { report } from "../../state/legal";
 import { Ghost } from "../brand/Ghost";
 import { Button } from "../ui/Button";
+import { CopyButton } from "./CopyButton";
 import { FriendAvatar } from "./FriendAvatar";
 import { useSetups } from "../instance/Setups";
 import { failureText, type Act } from "./useSocial";
@@ -42,11 +44,14 @@ export function FriendsHome({ social, busy, act, now, joining, onChat, onJoin, o
       <div className="flex h-full flex-col items-center justify-center gap-4 px-8 text-center">
         <Ghost size={72} floating />
         <h2 className="font-display text-[26px] font-extrabold tracking-[-0.02em]">Bring your people</h2>
-        <p className="max-w-[380px] text-sm leading-relaxed text-mute">Share your friend code, or add someone with theirs. Once they accept, you'll see when they're on, chat, and join their servers in one click.</p>
+        <p className="max-w-[380px] text-sm leading-relaxed text-mute">Send someone your link or your friend code, or add them with theirs. Once they accept, you'll see when they're on, chat, and join their servers in one click.</p>
         <p className="ui-well rounded-2xl bg-ink-850 px-5 py-3 font-mono text-2xl font-bold tracking-[0.12em]">{social.friendCode}</p>
-        <Button icon={UserPlus} onClick={onAddFriend}>
-          Add a friend
-        </Button>
+        <div className="flex items-center gap-3">
+          <Button icon={UserPlus} onClick={onAddFriend}>
+            Add a friend
+          </Button>
+          <CopyButton value={inviteLink(social.friendCode)} label="Copy your link" icon={Link2} className="h-11 px-5 text-sm" />
+        </div>
       </div>
     );
   }

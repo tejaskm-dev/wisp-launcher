@@ -85,6 +85,18 @@ fn close_to_tray(app: &AppHandle, tooltip: &'static str) {
     let _ = window.destroy();
 }
 
+/// Puts the window in front of the player, opening it again if it closed for a game or a server.
+pub fn bring_up(app: &AppHandle) {
+    match app.get_webview_window(MAIN) {
+        Some(window) => {
+            let _ = window.unminimize();
+            let _ = window.show();
+            let _ = window.set_focus();
+        }
+        None => come_back(app),
+    }
+}
+
 /// Opens the window again, as it was, if it closed for a game.
 pub fn come_back(app: &AppHandle) {
     let away = app.state::<Away>();

@@ -83,6 +83,9 @@ struct Root: View {
         .clothSheet(isPresented: $wisp.naming) { GamertagSheet() }
         .clothSheet(item: $wisp.reporting) { ReportSheet(who: $0) }
         .clothSheet(item: $wisp.door) { JoinFriend(door: $0) }
+        .clothSheet(item: $wisp.inviting) { InviteSheet(to: $0) }
+        // One opened before Wisp is set up waits for the welcome to be over.
+        .clothSheet(item: Binding { wisp.ready && !wisp.isNew ? wisp.invited : nil } set: { wisp.invited = $0 }) { Invited(code: $0.name) }
         .fullScreenCover(isPresented: $wisp.linking) { LinkComputer().environment(\.calm, calm) }
         .environment(\.calm, calm)
         .onAppear { Feel.warm() }

@@ -1,8 +1,9 @@
 import { KeyRound, LoaderCircle, Search, Users } from "lucide-react";
-import { useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { joinServerCode, lookUpServerCode, onJoinProgress } from "../../data/api";
 import type { CodeLookup, JoinProgress } from "../../data/types";
 import { loaderName } from "../../lib/format";
+import { inviteIn } from "../../lib/links";
 import { useApp } from "../../state/AppContext";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
@@ -15,9 +16,9 @@ const runsName = (loader: string, software: string | null | undefined) => (softw
  * Joins a server hosted with Wisp by its code (WISP-XXXX-XXXX-XXXX): Wisp finds where the server
  * is now and joins it the way it joins a friend's, its mods and your skin along.
  */
-export function JoinCodeDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+export function JoinCodeDialog({ open, onClose, code }: { open: boolean; onClose: () => void; /** From an invite link: looked up at once. */ code?: string }) {
   const { notify } = useApp();
-  const [typed, setTyped] = useState("");
+  const [typed, setTyped] = useState(code ?? "");
   const [found, setFound] = useState<CodeLookup | null>(null);
   const [looking, setLooking] = useState(false);
   const [joining, setJoining] = useState<JoinProgress | null>(null);
@@ -29,14 +30,13 @@ export function JoinCodeDialog({ open, onClose }: { open: boolean; onClose: () =
     return onJoinProgress((progress) => progress.code === found.code && setJoining(progress.step === "done" || progress.step === "failed" ? null : progress));
   }, [found]);
 
-  const lookUp = async (event: FormEvent) => {
-    event.preventDefault();
+  const lookUp = useCallback(async (code: string) => {
     setLooking(true);
     setError(null);
     setFound(null);
     setConsent(null);
     try {
-      const result = await lookUpServerCode(typed);
+      const result = await lookUpServerCode(code);
       if (result.server) setFound(result);
       else setError(`No server has ${result.code}. Check it, or ask whoever runs it to start the server.`);
     } catch (failure: unknown) {
@@ -44,6 +44,13 @@ export function JoinCodeDialog({ open, onClose }: { open: boolean; onClose: () =
     } finally {
       setLooking(false);
     }
+  }, []);
+  useEffect(() => {
+    if (code) void lookUp(code);
+  }, [code, lookUp]);
+  const onSubmit = (event: FormEvent) => {
+    event.preventDefault();
+    void lookUp(typed);
   };
 
   const join = async (allowHostFiles: boolean) => {
@@ -81,8 +88,8 @@ export function JoinCodeDialog({ open, onClose }: { open: boolean; onClose: () =
     <Dialog
       open={open}
       onClose={onClose}
-      title="Join with a code"
-      description="Servers hosted with Wisp have a code. Type it in and Wisp finds the server wherever it is, and brings its mods and your skin along."
+      title={code ? "You're invited to a server" : "Join with a code"}
+      description={code ? "Wisp brings its mods and your skin along. Join only if you know who sent you the link." : "Servers hosted with Wisp have a code. Type it in and Wisp finds the server wherever it is, and brings its mods and your skin along."}
       footer={
         <>
           <Button variant="secondary" onClick={onClose}>
@@ -96,13 +103,13 @@ export function JoinCodeDialog({ open, onClose }: { open: boolean; onClose: () =
         </>
       }
     >
-      <form onSubmit={(event) => void lookUp(event)} className="flex flex-col gap-4">
+      <form onSubmit={onSubmit} className="flex flex-col gap-4">
         <div className="flex gap-2">
           <label className="flex h-11 min-w-0 flex-1 items-center gap-2 ui-field rounded-xl border border-cream/12 bg-ink-900/60 px-3 focus-within:border-cream/35">
             <KeyRound size={16} className="shrink-0 text-mute" aria-hidden="true" />
             <input
               value={typed}
-              onChange={(event) => setTyped(event.target.value.toUpperCase())}
+              onChange={(event) => setTyped(inviteIn(event.target.value) ?? event.target.value.toUpperCase())}
               placeholder="WISP-7K2M-9QXA-4F2P"
               spellCheck={false}
               autoFocus

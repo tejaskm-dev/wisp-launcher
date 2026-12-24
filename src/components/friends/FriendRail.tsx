@@ -1,9 +1,10 @@
-import { Ban, Check, ChevronDown, Copy, Flag, LogIn, MessageCircle, PartyPopper, Search, Star, UserMinus, UserPlus, Volume2, VolumeX, X } from "lucide-react";
+import { Ban, Check, ChevronDown, Copy, Flag, Link2, LogIn, MessageCircle, PartyPopper, Search, Star, UserMinus, UserPlus, Volume2, VolumeX, X } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { blockFriend, removeFriend, setAvailability, setFriendFavorite, setFriendMuted, setStatusText, unblockFriend } from "../../data/api";
 import type { Availability, Friend, ServerCard, ServerChatSummary, SocialView } from "../../data/types";
 import { cn } from "../../lib/cn";
 import { AVAILABILITY, filterFriends, firstServers, joinableServer, listServers, presenceOf, sectionFriends, type FriendTab, type PresenceTone } from "../../lib/friends";
+import { inviteLink } from "../../lib/links";
 import { timeAgo } from "../../lib/format";
 import { useLatest } from "../../lib/hooks";
 import { report } from "../../state/legal";
@@ -371,12 +372,12 @@ function BlockedList({ social, act, busy, now }: { social: SocialView; act: Act;
 function You({ social, act, busy, onHome, homeSelected }: { social: SocialView; act: Act; busy: string | null; onHome: () => void; homeSelected: boolean }) {
   const anchor = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<"code" | "link" | null>(null);
   const tone = TONE_OF[social.availability];
-  const copy = async () => {
-    await navigator.clipboard?.writeText(social.friendCode);
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1600);
+  const copy = async (what: "code" | "link") => {
+    await navigator.clipboard?.writeText(what === "code" ? social.friendCode : inviteLink(social.friendCode));
+    setCopied(what);
+    window.setTimeout(() => setCopied(null), 1600);
   };
   return (
     <div className="p-4">
@@ -394,21 +395,17 @@ function You({ social, act, busy, onHome, homeSelected }: { social: SocialView; 
             </button>
           </div>
         </div>
-        <button
-          type="button"
-          onClick={() => void copy()}
-          title="Copy your friend code"
-          className="ui-row mt-3 flex w-full items-center gap-2 rounded-xl bg-ink-900/70 px-3 py-2 text-left transition-colors hover:bg-ink-900"
-        >
-          <span className="min-w-0 flex-1">
-            <span className="block text-[10px] font-bold uppercase tracking-[0.14em] text-mute-2">Your friend code</span>
-            <span className="block whitespace-nowrap font-mono text-[15px] font-bold tracking-[0.06em] text-cream">{social.friendCode}</span>
-          </span>
-          <span className="grid size-8 place-items-center rounded-lg bg-cream/8 text-cream-300">{copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}</span>
-          <span className="sr-only" aria-live="polite">
-            {copied ? "Copied" : ""}
-          </span>
-        </button>
+        <div className="ui-row mt-3 flex items-center gap-1.5 rounded-xl bg-ink-900/70 py-2 pl-3 pr-2">
+          <button type="button" onClick={() => void copy("code")} title="Copy your friend code" className="group/code min-w-0 flex-1 text-left">
+            <span className="block text-[10px] font-bold uppercase tracking-[0.14em] text-mute-2" aria-live="polite">
+              {copied === "code" ? "Code copied" : copied === "link" ? "Link copied" : "Your friend code"}
+            </span>
+            <span className="block whitespace-nowrap font-mono text-[15px] font-bold tracking-[0.04em] text-cream transition-colors group-hover/code:text-cream-200">{social.friendCode}</span>
+          </button>
+          <button type="button" onClick={() => void copy("link")} aria-label="Copy your invite link" title="Copy your invite link: whoever opens it can add you" className="grid size-8 shrink-0 place-items-center rounded-lg bg-cream/8 text-cream-300 transition-colors hover:bg-cream hover:text-ink-900">
+            {copied === "link" ? <Check size={14} aria-hidden="true" /> : <Link2 size={14} aria-hidden="true" />}
+          </button>
+        </div>
       </div>
       <Popover open={open} anchorRef={anchor} placement="bottom-start" onClose={() => setOpen(false)} label="Your status" className="w-[280px]">
         <PresencePicker social={social} act={act} busy={busy} onDone={() => setOpen(false)} />

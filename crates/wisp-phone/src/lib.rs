@@ -242,6 +242,12 @@ impl Engine {
                 }
                 Ok(Value::Null)
             }
+            // The server an invite link is for, as it last said.
+            "server_invite" => {
+                let code = wisp_core::codes::normalize(&value::<String>(&params, "code")?).ok_or("That isn't a server's code.")?;
+                let server = wisp_core::codes::resolve(&code, &wisp_core::social::settled_relays(&[])).await.map_err(|error| format!("Couldn't look it up: {error}"))?;
+                Ok(json!({ "code": code, "server": server }))
+            }
             "friend" => self.friends()?.act(&value::<String>(&params, "method")?, params.get("params").cloned().unwrap_or(json!({}))).await,
             // The privacy policy and the terms, and telling Wisp's developers about someone.
             "legal" => Ok(legal::text()),

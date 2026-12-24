@@ -136,6 +136,10 @@ object Wisp {
 
     /** A friend's server you're about to join. */
     var door by mutableStateOf<FriendDoor?>(null)
+    /** Asking friends over, from a chat. */
+    var inviting by mutableStateOf<Inviting?>(null)
+    /** An invite link that was opened: its code. */
+    var invited by mutableStateOf<String?>(null)
 
     /** Adding a friend. */
     var adding by mutableStateOf(false)
@@ -303,6 +307,12 @@ object Wisp {
         val parts = link.pathSegments
         when (link.host) {
             "link" -> if (parts.isEmpty()) linking = true else scope.launch { link(link.toString()) }
+            "invite" -> {
+                val code = Links.code(link.toString()) ?: return
+                linking = false
+                question = null
+                invited = code
+            }
             "friends" -> {
                 linking = false
                 paths = paths + (Tab.Friends to emptyList())

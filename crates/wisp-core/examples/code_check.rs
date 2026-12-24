@@ -23,6 +23,7 @@ async fn main() {
         max_players: 10,
         mods: 0,
         skin_key: None,
+        phones: None,
         at: 1,
     };
     let started = std::time::Instant::now();
