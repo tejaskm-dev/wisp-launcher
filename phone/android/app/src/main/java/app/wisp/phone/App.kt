@@ -155,6 +155,7 @@ fun Root() {
             }
             Asking()
             ClothSheet(Wisp.joining, { Wisp.joining = null }) { JoinSheet(it) }
+            ClothSheet(Wisp.choosing, { Wisp.choosing = false }) { ChooseAccount() }
         }
     }
     LaunchedEffect(Wisp.tab) {

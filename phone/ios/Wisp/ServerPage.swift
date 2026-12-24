@@ -128,12 +128,16 @@ private struct Invite: View {
     let id: ServerID
     @State private var wisp = Wisp.shared
     @State private var asked: Set<String> = []
+    @State private var friends: [JSON] = []
     var body: some View {
-        let server = wisp.server(id), friends = wisp.friends.friends.all
+        let server = wisp.server(id)
         SheetTitle(title: "Invite to \(server.name.text)")
         if let address = server.address.some { Copy(label: "Address, for anyone", value: address) }
         if let code = server.code.some { Copy(label: "Wisp code, for people with Wisp", value: code) }
-        if friends.isEmpty { Small("Friends you add show here, to ask over with one press.") }
+        Group {
+            if friends.isEmpty { Small("Friends you add show here, to ask over with one press.") } else if wisp.several, let who = wisp.accounts.first(where: { $0.computer.text == id.computer }) { Small("Asked by \(wisp.accountName(who)), who you are on \(wisp.computer(id.computer)?.name ?? "that computer").") }
+        }
+        .task { friends = await wisp.friends(for: id) }
         ForEach(friends, id: \.["code"]) { friend in
             let code = friend.code.text
             HStack {

@@ -84,10 +84,16 @@ struct Friends: View {
         ScrollViewReader { reader in
             ScrollView {
                 VStack(spacing: 0) {
-                    Top(title: "Friends", lit: true) { if friends.enabled.on { Button("Add friend") { adding = true }.buttonStyle(.shrine(.wood, small: true)) } }.id("top")
+                    Top(title: "Friends", lit: true) {
+                        HStack(spacing: 8) {
+                            if friends.enabled.on { Button("Add friend") { adding = true }.buttonStyle(.shrine(.wood, small: true)) }
+                            WhoButton()
+                        }
+                    }
+                    .id("top")
                     VStack(alignment: .leading, spacing: 0) {
                         if !friends.exists { Waiting() } else if !friends.enabled.on {
-                            Empty(ghost: "g-pair", title: "Friends is off", sub: "Turn it on in Wisp on your computer, under Friends. It shows here by itself.")
+                            Empty(ghost: "g-pair", title: "Friends is off", sub: "Turn it on in Wisp on \(wisp.several ? wisp.computer(wisp.account.computer.text)?.name ?? "your computer" : "your computer"), under Friends. It shows here by itself.")
                         } else {
                             Waiters()
                             if !talks.isEmpty {
@@ -209,7 +215,8 @@ struct FriendPage: View {
                 Heading("Hosting")
                 Frame { ForEach(friend.hosting.all, id: \.["id"]) { server in Line(title: server.name.text, sub: "\(server.players.int) of \(server.maxPlayers.int) playing. Join it from Wisp on your computer.") { Lantern(lit: server.online.on).padding(.horizontal, 3) } end: { EmptyView() } } }
             }
-            let mine = wisp.everyServer.filter { wisp.computer($0.id.computer)?.reachable == true }
+            // Another computer's servers are asked to by who you are there.
+            let mine = wisp.everyServer.filter { wisp.computer($0.id.computer)?.reachable == true && (!wisp.several || $0.id.computer == wisp.account.computer.text) }
             Heading("Ask over")
             Frame {
                 if party.exists, !party.members.texts.contains(code) { action("To \(party.name.some ?? "your group")", "i-friends") { await wisp.friend("invite_to_party", ["code": .string(code)], done: "Asked \(friend.name.text)") } }
@@ -584,7 +591,15 @@ struct You: View {
                         if friends.enabled.on {
                             HStack(spacing: 16) {
                                 Face(name: friends.profile.name.text, face: friends.profile.face.some, size: 66)
-                                Text(friends.profile.name.text).font(.pix(24, relativeTo: .title2)).foregroundStyle(Color.cream)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(friends.profile.name.text).font(.pix(24, relativeTo: .title2)).foregroundStyle(Color.cream)
+                                    if wisp.several, let on = wisp.computer(wisp.account.computer.text) { Text("On \(on.name)").font(.fig(14.5)).foregroundStyle(Color.soft) }
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                if wisp.several {
+                                    Button("Switch") { wisp.choosing = true }.buttonStyle(.shrine(.wood, small: true))
+                                        .overlay(alignment: .topTrailing) { Seal(count: wisp.elsewhere).offset(x: 6, y: -8) }
+                                }
                             }
                             .padding(.top, 10)
                             Heading("How friends see you")
@@ -599,7 +614,7 @@ struct You: View {
                             ForEach(wisp.computers) { computer in
                                 Menu {
                                     Button("Unlink \(computer.name)", role: .destructive) {
-                                        wisp.question = Question(title: "Unlink \(computer.name)?", text: "This iPhone can't control it any more. Link it again with a new code.", yes: "Unlink it", no: "Keep it") { Task { await wisp.attempt { wisp.take(computers: try await Engine.call("unlink", ["id": .string(computer.id)])) } } }
+                                        wisp.question = Question(title: "Unlink \(computer.name)?", text: "This iPhone can't control it any more\(wisp.several ? ", and who you are there leaves it, friends and chats too. They stay on the computer." : ".") Link it again with a new code.", yes: "Unlink it", no: "Keep it") { Task { await wisp.attempt { wisp.take(computers: try await Engine.call("unlink", ["id": .string(computer.id)])) } } }
                                     }
                                 } label: {
                                     Line(title: computer.name, sub: way(computer)) { Pic("i-server").frame(width: 38) } end: { Lantern(lit: computer.reachable, width: 18) }

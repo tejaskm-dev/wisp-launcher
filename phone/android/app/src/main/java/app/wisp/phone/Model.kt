@@ -89,9 +89,27 @@ object Wisp {
     var servers by mutableStateOf(mapOf<String, List<JSON>>())
         private set
     val helping = mutableStateMapOf<String, List<JSON>>()
-    var news by mutableStateOf(listOf<JSON>())
+
+    /** What happened, by the computer that told it. */
+    private val newsBy = mutableStateMapOf<String, List<JSON>>()
     var friends by mutableStateOf(JSON.Null)
         private set
+
+    /** Who you can be in Friends: one for every computer. */
+    var accounts by mutableStateOf(listOf<JSON>())
+        private set
+
+    /** Who you are now. */
+    val account get() = accounts.firstOrNull { it["now"].on } ?: JSON.Null
+
+    /** Whether there's anyone else to be. */
+    val several get() = accounts.size > 1
+
+    /** Waiting for you where you aren't now. */
+    val elsewhere get() = accounts.filter { !it["now"].on }.sumOf { it["waiting"].int }
+
+    /** Picking who to be. */
+    var choosing by mutableStateOf(false)
     val progress = mutableStateMapOf<String, JSON>()
     val console = mutableStateMapOf<String, List<JSON>>()
 
@@ -181,6 +199,7 @@ object Wisp {
     suspend fun wake() {
         resting = false
         quiet { take(Engine.call("wake")) }
+        readAccounts()
         readFriends()
         computers.filter { it.reachable }.forEach { readServers(it.id) }
     }
@@ -285,7 +304,7 @@ object Wisp {
         val payload = event["payload"]
         when (event["name"].text) {
             "way", "unlinked" -> {
-                soon("computers") { quiet { take(Engine.call("computers")) } }
+                soon("computers") { quiet { take(Engine.call("computers")) }; readAccounts() }
                 if (payload.text == "direct" || payload.text == "relayed") {
                     readServers(computer)
                     readFriends()
@@ -313,6 +332,7 @@ object Wisp {
                 readFriends()
                 connections++
             }
+            "accounts" -> readAccounts()
             "friends" -> readFriends()
             "chats", "social", "server-chats" -> {
                 readFriends()
@@ -367,6 +387,7 @@ object Wisp {
     fun take(found: JSON) {
         computers = found.all.map { Computer(it["id"].text, it["name"].text, it["way"].text) }
         if (servers.keys.any { known -> computers.none { it.id == known } }) servers = servers.filterKeys { known -> computers.any { it.id == known } }
+        newsBy.keys.filter { known -> computers.none { it.id == known } }.forEach { newsBy.remove(it) }
         noted()
     }
 
@@ -393,7 +414,34 @@ object Wisp {
         readNews(computer)
     }
 
-    private fun readNews(computer: String) = if (computer == Here.ID) Unit else soon("news", 400) { quiet { news = ask(computer, "get_notifications")["items"].all } }
+    private fun readNews(computer: String) = if (computer == Here.ID) Unit else soon("news $computer", 400) { quiet { newsBy[computer] = ask(computer, "get_notifications")["items"].all } }
+
+    fun readAccounts() = soon("accounts") { quiet { takeAccounts(Engine.call("accounts")) } }
+
+    private fun takeAccounts(found: JSON) {
+        val was = account["computer"].some
+        accounts = found.all
+        if (was == null || was == account["computer"].text) return
+        // Chats and people that are open belong to who you were.
+        paths = paths.mapValues { (_, path) -> path.takeWhile { it !is Route.Chat && it !is Route.Friend } }
+        typing.clear()
+        readFriends()
+    }
+
+    fun accountName(account: JSON) = account["name"].some ?: computer(account["computer"].text)?.name ?: "You"
+
+    /** Becomes the player another computer has. */
+    suspend fun become(one: JSON) = attempt {
+        val now = Engine.call("account", json("computer" to one["computer"]))
+        takeAccounts(now["accounts"])
+        friends = now["friends"]
+        noted()
+        say("You're ${accountName(account)} now", cue = Cue.Bell)
+    }
+
+    /** The friends of the account a server's computer has: only they can be asked over from there. */
+    suspend fun friendsFor(server: ServerID): List<JSON> =
+        if (!several || account["computer"].text == server.computer) friends["friends"].all else quiet { Engine.call("friends", json("computer" to server.computer))["friends"].all }.orEmpty()
 
     fun readFriends() = soon("friends") {
         quiet { friends = Engine.call("friends") }
@@ -499,7 +547,7 @@ object Wisp {
     private val seen = Seen()
 
     /** What happened that wasn't on screen yet. Messages show as chats. */
-    val lately get() = news.filter { !it["read"].on && it["category"].text != "messages" && it["at"].long > seen.news }
+    val lately get() = newsBy.values.flatten().filter { !it["read"].on && it["category"].text != "messages" && it["at"].long > seen.news }.sortedByDescending { it["at"].long }
     val serverInvites get() = friends["serverInvites"].all.filter { mark(it) !in seen.away }
 
     private fun mark(invite: JSON) = "${invite["from"].text} ${invite["server"]["id"].text} ${invite["at"].long}"
@@ -559,6 +607,7 @@ object Wisp {
         val made = Engine.call("link", json("code" to code.trim()))
         take(Engine.call("computers"))
         readServers(made["id"].text)
+        readAccounts()
         readFriends()
         return computer(made["id"].text) ?: Computer(made["id"].text, made["name"].text, "direct")
     }

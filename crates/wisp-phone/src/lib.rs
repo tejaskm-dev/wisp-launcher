@@ -3,6 +3,7 @@
 //! `wisp_call` asks for something and answers later, and `told` (given to `wisp_start`) hears what
 //! happens. Kotlin calls the same two through `android.rs`.
 
+mod accounts;
 #[cfg(target_os = "android")]
 mod android;
 mod friends;
@@ -17,6 +18,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use wisp_core::companion::{Happened, Phone, Way};
 
+use accounts::Accounts;
 use friends::Friends;
 use host::{Host, PHONE};
 
@@ -34,7 +36,7 @@ static APP: OnceLock<App> = OnceLock::new();
 #[derive(Clone)]
 pub struct Engine {
     phone: Phone,
-    friends: Friends,
+    accounts: Accounts,
     updates: update::Updates,
     /// The servers on this phone, where it can run any.
     host: Option<Host>,
@@ -134,17 +136,18 @@ fn value<T: DeserializeOwned>(params: &Value, name: &str) -> Result<T, String> {
 
 impl Engine {
     pub fn new(dir: &str, name: &str, model: &str, place: Option<host::Place>, tell: Tell) -> Result<Self, String> {
-        let friends = Friends::new(dir, tell.clone());
-        let hearing = friends.clone();
+        let accounts = Accounts::new(dir, tell.clone());
+        let hearing = accounts.clone();
         let telling = tell.clone();
         let phone = Phone::new(dir, name, model, move |computer, happened: Happened| {
-            hearing.heard(computer, &happened);
-            telling(json!({ "computer": computer, "name": happened.name, "payload": happened.payload }));
+            if hearing.heard(computer, &happened) {
+                telling(json!({ "computer": computer, "name": happened.name, "payload": happened.payload }));
+            }
         })
         .map_err(|error| error.to_string())?;
-        friends.know(phone.clone());
+        accounts.know(phone.clone());
         let host = place.map(|place| Host::new(dir, place, tell.clone())).transpose()?;
-        Ok(Self { phone, friends, updates: update::Updates::new(dir), host, tell })
+        Ok(Self { phone, accounts, updates: update::Updates::new(dir), host, tell })
     }
 
     /// The player's computers, and last the phone itself once it has a server.
@@ -156,17 +159,21 @@ impl Engine {
         all.into()
     }
 
+    fn friends(&self) -> Result<Friends, String> {
+        self.accounts.current().ok_or_else(|| "Link your computer first.".into())
+    }
+
     pub async fn call(self, method: String, params: Value) -> Result<Value, String> {
         match method.as_str() {
             "computers" => Ok(self.computers()),
             // The app is on screen, or left it.
             "wake" => {
                 self.phone.wake();
-                self.friends.wake().await;
+                self.accounts.wake().await;
                 Ok(self.computers())
             }
             "sleep" => {
-                self.friends.sleep().await;
+                self.accounts.sleep().await;
                 self.phone.sleep().await;
                 Ok(Value::Null)
             }
@@ -178,9 +185,6 @@ impl Engine {
             "unlink" => {
                 let id: String = value(&params, "id")?;
                 self.phone.unlink(&id).await;
-                if self.phone.computers().is_empty() {
-                    self.friends.forget().await;
-                }
                 Ok(self.computers())
             }
             // Anything the computer does, by its own names.
@@ -199,18 +203,34 @@ impl Engine {
                 }
                 Ok(Value::Null)
             }
-            "friends" => self.friends.view().await,
-            "chat" => self.friends.chat(&value::<String>(&params, "conversation")?).await,
-            "say" => self.friends.say(&value::<String>(&params, "conversation")?, &value::<String>(&params, "text")?, value(&params, "replyTo")?).await,
+            // Who you can be in Friends, and becoming one of them.
+            "accounts" => Ok(self.accounts.list()),
+            "account" => {
+                let now = self.accounts.pick(&value::<String>(&params, "computer")?).await?;
+                // What's known here shows at once; the computer's own view follows.
+                Ok(json!({ "accounts": self.accounts.list(), "friends": now.own_view() }))
+            }
+            // The Friends of who you are, or of one computer's account.
+            "friends" => match value::<Option<String>>(&params, "computer")? {
+                Some(computer) => self.accounts.of(&computer).ok_or("That computer isn't linked any more.")?.view().await,
+                None => match self.accounts.current() {
+                    Some(friends) => friends.view().await,
+                    None => Ok(friends::off(false)),
+                },
+            },
+            "chat" => self.friends()?.chat(&value::<String>(&params, "conversation")?).await,
+            "say" => self.friends()?.say(&value::<String>(&params, "conversation")?, &value::<String>(&params, "text")?, value(&params, "replyTo")?).await,
             "typing" => {
-                self.friends.typing(&value::<String>(&params, "conversation")?).await;
+                self.friends()?.typing(&value::<String>(&params, "conversation")?).await;
                 Ok(Value::Null)
             }
             "looking" => {
-                self.friends.looking(value(&params, "conversation")?);
+                if let Some(friends) = self.accounts.current() {
+                    friends.looking(value(&params, "conversation")?);
+                }
                 Ok(Value::Null)
             }
-            "friend" => self.friends.act(&value::<String>(&params, "method")?, params.get("params").cloned().unwrap_or(json!({}))).await,
+            "friend" => self.friends()?.act(&value::<String>(&params, "method")?, params.get("params").cloned().unwrap_or(json!({}))).await,
             // A newer app (Android only).
             "update" => self.updates.look(value(&params, "have")?).await,
             "update_fetch" => self.updates.fetch(&self.tell).await,

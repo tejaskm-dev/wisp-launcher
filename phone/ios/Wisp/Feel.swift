@@ -17,6 +17,9 @@ final class Taste {
     /// The tab the app opens on, or "last".
     var start: String { didSet { store.set(start, forKey: "start") } }
 
+    /// The computer whose servers are shown, or empty for all.
+    var place: String { didSet { store.set(place, forKey: "place") } }
+
     @ObservationIgnored private let store = UserDefaults.standard
 
     private init() {
@@ -28,6 +31,7 @@ final class Taste {
         petals = store.bool(forKey: "petals")
         signs = store.bool(forKey: "signs")
         start = store.string(forKey: "start") ?? "home"
+        place = store.string(forKey: "place") ?? ""
     }
 
     static let tabs: [(id: String, tab: Tab)] = [("home", .home), ("servers", .servers), ("friends", .friends), ("you", .you)]

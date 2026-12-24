@@ -79,6 +79,7 @@ struct Root: View {
         .overlay(alignment: .top) { Notice() }
         .clothSheet(item: $wisp.question) { Asking(question: $0) }
         .clothSheet(item: $wisp.joining) { JoinSheet(id: $0) }
+        .clothSheet(isPresented: $wisp.choosing) { ChooseAccount() }
         .fullScreenCover(isPresented: $wisp.linking) { LinkComputer().environment(\.calm, calm) }
         .environment(\.calm, calm)
         .onAppear { Feel.warm() }

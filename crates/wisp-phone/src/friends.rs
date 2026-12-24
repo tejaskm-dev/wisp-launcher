@@ -1,5 +1,5 @@
-//! Friends on the phone. The phone is the same player as the computer it's linked to: it has the
-//! same friends key, so it gets what friends send and can write to them while the computer is off.
+//! Friends on the phone, for one linked computer (`accounts.rs` has them all). The phone is the same
+//! player as that computer: it has the same friends key, so it gets what friends send and can write to them while the computer is off.
 //! While the computer is on, the computer's word counts: who's a friend, who's in the party, and
 //! what was said there is taken over from it, and what's said here is told to it.
 
@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use tokio::sync::Mutex;
 use wisp_core::companion::{Happened, Phone};
 use wisp_core::friend_codes;
-use wisp_core::social::{self, Applied, Availability, ChatLog, ChatMessage, ChatStore, ClientNotification, Delivery, Message, Net, ServerCard, SocialData, SocialStore, Status, StreamExt as _};
+use wisp_core::social::{self, Applied, Availability, ChatKind, ChatLog, ChatMessage, ChatStore, ClientNotification, Delivery, Message, Net, ServerCard, SocialData, SocialStore, Status, StreamExt as _};
 
 use crate::{Tell, reachable};
 
@@ -34,7 +34,10 @@ struct Seen {
 struct Inner {
     dir: std::path::PathBuf,
     tell: Tell,
-    phone: std::sync::OnceLock<Phone>,
+    /// The phone, and the computer this account is on.
+    phone: std::sync::OnceLock<(Phone, String)>,
+    /// Where an account from before there were several may still be, for whoever has its key.
+    old: Option<std::path::PathBuf>,
     store: SocialStore,
     data: SyncMutex<SocialData>,
     chat_store: ChatStore,
@@ -58,6 +61,11 @@ fn lock<T>(mutex: &SyncMutex<T>) -> MutexGuard<'_, T> {
 
 fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_millis() as i64)
+}
+
+/// The Friends page where it's off. `known`: it was on once.
+pub fn off(known: bool) -> Value {
+    json!({ "enabled": false, "known": known, "friends": [], "incoming": [], "invites": [], "serverChats": [], "conversations": [], "throughComputer": false })
 }
 
 /// How a conversation stands here.
@@ -94,6 +102,12 @@ fn catch_up(view: &mut Value, log: &ChatLog, me: &str, now: i64) -> Vec<String> 
     read
 }
 
+/// Whether a chat was read here while the computer couldn't be told: it still has `me`'s messages
+/// unread past `read`, and all of them were read here.
+fn read_only_here(log: &ChatLog, conversation: &str, me: &str, read: i64) -> bool {
+    log.unread(conversation, me) == 0 && log.messages(conversation).iter().any(|message| message.from != me && message.kind != ChatKind::Notice && message.at > read)
+}
+
 /// One of `me`'s messages that no relay took (or that was still going when the app closed).
 fn unsent(message: &ChatMessage, me: &str) -> bool {
     message.from == me && matches!(message.delivery, Some(Delivery::Failed | Delivery::Sending))
@@ -103,15 +117,20 @@ fn is_server(conversation: &str) -> bool {
     wisp_core::server_chat::Place::parse(conversation).is_some()
 }
 
+fn owed_in(dir: &std::path::Path) -> Vec<(String, ChatMessage)> {
+    std::fs::read(dir.join("owed.json")).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+}
+
 impl Friends {
-    pub fn new(dir: &str, tell: Tell) -> Self {
-        let dir = std::path::PathBuf::from(dir);
+    pub fn new(dir: &std::path::Path, old: Option<std::path::PathBuf>, tell: Tell) -> Self {
+        let dir = dir.to_path_buf();
         let store = SocialStore::new(dir.join("social"));
         let chat_store = ChatStore::new(dir.join("social"));
-        let owed = std::fs::read(dir.join("owed.json")).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+        let owed = owed_in(&dir);
         Self(Arc::new(Inner {
             tell,
             phone: std::sync::OnceLock::new(),
+            old,
             data: SyncMutex::new(store.load()),
             store,
             chat: SyncMutex::new(chat_store.load()),
@@ -127,15 +146,35 @@ impl Friends {
         }))
     }
 
-    pub fn know(&self, phone: Phone) {
-        let _ = self.0.phone.set(phone);
+    pub fn know(&self, phone: Phone, computer: &str) {
+        let _ = self.0.phone.set((phone, computer.to_string()));
     }
 
-    /// The computer to ask, when one can be reached.
+    /// The computer to ask, while it can be reached.
     fn computer(&self) -> Option<(Phone, String)> {
-        let phone = self.0.phone.get()?.clone();
-        let id = phone.computers().into_iter().map(|computer| computer.id).find(|id| reachable(&phone, id))?;
-        Some((phone, id))
+        self.0.phone.get().filter(|(phone, id)| reachable(phone, id)).cloned()
+    }
+
+    /// Whether its computer has Friends on, as far as is known.
+    pub fn on(&self) -> bool {
+        lock(&self.0.data).enabled
+    }
+
+    pub fn is_awake(&self) -> bool {
+        self.0.awake.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// The account in a few words, for picking one: who it is, and how much waits there.
+    pub fn card(&self) -> Value {
+        let me = self.me();
+        let data = lock(&self.0.data);
+        let waiting = me.as_deref().map_or(0, |me| {
+            let log = lock(&self.0.chat);
+            let quiet = |conversation: &str| conversation.strip_prefix("friend:").and_then(|code| data.friend(code)).is_some_and(|friend| friend.muted);
+            let unread: usize = log.conversations.keys().filter(|conversation| !quiet(conversation)).map(|conversation| log.unread(conversation, me)).sum();
+            unread + data.incoming.len() + data.invites.len()
+        });
+        json!({ "enabled": me.is_some(), "known": data.secret.is_some(), "name": data.profile.name, "face": data.profile.face, "waiting": waiting })
     }
 
     fn changed(&self) {
@@ -175,8 +214,8 @@ impl Friends {
 
     // ── With the computer ──
 
-    /// Something happened on a computer (or how it's reached changed).
-    pub fn heard(&self, _computer: &str, happened: &Happened) {
+    /// Something happened on its computer (or how it's reached changed).
+    pub fn heard(&self, happened: &Happened) {
         let matters = match happened.name.as_str() {
             "way" => matches!(happened.payload.as_str(), Some("direct" | "relayed")),
             "social" | "chat" | "missed" => true,
@@ -211,19 +250,11 @@ impl Friends {
         });
     }
 
-    /// Takes over what the computer knows, after telling it what was said here.
+    /// Takes over what the computer knows, and tells it what was said here.
     async fn pull(&self) {
         let Some((phone, computer)) = self.computer() else {
             return;
         };
-        let owed = lock(&self.0.owed).clone();
-        for (conversation, message) in owed {
-            let told = phone.call(&computer, "companion_said", json!({ "conversation": conversation, "message": message })).await;
-            // It said no: they aren't friends any more, say. Asking again wouldn't change that.
-            if told.is_ok() || told.is_err_and(|error| matches!(error, wisp_core::companion::CompanionError::Told(_))) {
-                self.owe(|owed| owed.retain(|(_, known)| known.id != message.id));
-            }
-        }
         let latest = lock(&self.0.chat).conversations.values().flatten().map(|message| message.at).max().unwrap_or(0);
         // A little before the last one here: what others said meanwhile may be older than it.
         let since = (latest - 3 * 24 * 60 * 60 * 1000).max(0);
@@ -238,10 +269,15 @@ impl Friends {
         let Ok(theirs) = serde_json::from_value::<SocialData>(found["data"].clone()) else {
             return;
         };
+        self.take_over(&theirs);
         let new_key = {
             let known = lock(&self.0.data).secret.clone();
             known.is_some() && known != theirs.secret
         };
+        if new_key {
+            // It was said as someone else.
+            self.owe(Vec::clear);
+        }
         self.change(|data| {
             // What arrived here stays handled here.
             let seen = std::mem::take(&mut data.seen);
@@ -254,7 +290,9 @@ impl Friends {
                 net.shutdown().await;
             }
         }
-        self.change_chat(|log| {
+        let me = self.me().unwrap_or_default();
+        let read_here = self.change_chat(|log| {
+            let mut read_here = Vec::new();
             if new_key {
                 *log = ChatLog::default();
             }
@@ -284,11 +322,40 @@ impl Friends {
                 let read = chat["read"].as_i64().unwrap_or(0);
                 let ours = log.read.entry(conversation.to_string()).or_insert(0);
                 *ours = (*ours).max(read);
+                if read_only_here(log, conversation, &me, read) {
+                    read_here.push(conversation.to_string());
+                }
             }
+            read_here
         });
+        for conversation in read_here {
+            let _ = phone.call(&computer, "companion_read", json!({ "conversation": conversation })).await;
+        }
+        let owed = lock(&self.0.owed).clone();
+        for (conversation, message) in owed {
+            let told = phone.call(&computer, "companion_said", json!({ "conversation": conversation, "message": message })).await;
+            // It said no: they aren't friends any more, say. Asking again wouldn't change that.
+            if told.is_ok() || told.is_err_and(|error| matches!(error, wisp_core::companion::CompanionError::Told(_))) {
+                self.owe(|owed| owed.retain(|(_, known)| known.id != message.id));
+            }
+        }
         self.connect().await;
         self.changed();
         (self.0.tell)(json!({ "name": "chats", "payload": null }));
+    }
+
+    /// The account from before there were several, when it turns out to be this one.
+    pub fn take_over(&self, theirs: &SocialData) {
+        let Some(old) = self.0.old.as_ref().filter(|old| theirs.secret.is_some() && lock(&self.0.data).secret.is_none() && old.join("social").exists()) else {
+            return;
+        };
+        if SocialStore::new(old.join("social")).load().secret != theirs.secret {
+            return;
+        }
+        crate::accounts::take_over(old, &self.0.dir);
+        *lock(&self.0.data) = self.0.store.load();
+        *lock(&self.0.chat) = self.0.chat_store.load();
+        *lock(&self.0.owed) = owed_in(&self.0.dir);
     }
 
     // ── By itself ──
@@ -307,7 +374,25 @@ impl Friends {
         }
     }
 
-    /// No computer is linked any more: this phone isn't the player in Friends any more either.
+    /// Someone else is on screen: this one leaves once what it was sending has gone.
+    pub async fn rest(&self) {
+        self.0.awake.store(false, std::sync::atomic::Ordering::SeqCst);
+        let until = Instant::now() + Duration::from_secs(8);
+        while Instant::now() < until && self.me().is_some_and(|me| self.is_sending(&me)) {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        // Picked again meanwhile.
+        if !self.0.awake.load(std::sync::atomic::Ordering::SeqCst) {
+            self.sleep().await;
+        }
+    }
+
+    fn is_sending(&self, me: &str) -> bool {
+        let now = now_ms();
+        lock(&self.0.chat).undelivered(me).iter().any(|(_, message)| message.delivery == Some(Delivery::Sending) && now - message.at < 15_000)
+    }
+
+    /// Its computer isn't linked any more: this phone isn't that player any more either.
     pub async fn forget(&self) {
         self.sleep().await;
         self.change(|data| *data = SocialData::default());
@@ -496,9 +581,10 @@ impl Friends {
         Ok(self.own_view())
     }
 
-    fn own_view(&self) -> Value {
+    /// What's known here, without asking the computer.
+    pub fn own_view(&self) -> Value {
         let Some(me) = self.me() else {
-            return json!({ "enabled": false, "known": lock(&self.0.data).secret.is_some(), "friends": [], "incoming": [], "invites": [], "serverChats": [], "conversations": [], "throughComputer": false });
+            return off(lock(&self.0.data).secret.is_some());
         };
         let data = lock(&self.0.data).clone();
         let seen = lock(&self.0.seen);
@@ -774,7 +860,7 @@ mod tests {
     #[tokio::test]
     async fn a_message_that_never_left_is_handled_here() {
         let dir = std::env::temp_dir().join(format!("wisp-phone-unsent-{}", now_ms()));
-        let friends = Friends::new(&dir.to_string_lossy(), Arc::new(|_| {}));
+        let friends = Friends::new(&dir, None, Arc::new(|_| {}));
         let me = friends.change(|data| {
             data.enabled = true;
             social::code_of(&data.keys().public_key())
@@ -795,6 +881,20 @@ mod tests {
         let left: Vec<String> = lock(&friends.0.chat).messages("friend:fox").iter().map(|message| message.id.clone()).collect();
         assert_eq!(left, ["gone", "theirs"]);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn what_was_read_with_the_computer_off_is_told_later() {
+        let mut log = ChatLog::default();
+        log.add("friend:fox", ChatMessage::new("one", "fox", "hi", 100));
+        log.add("friend:fox", ChatMessage::new("mine", "me", "hello", 150));
+        assert!(!read_only_here(&log, "friend:fox", "me", 0), "not read here either");
+        log.mark_read("friend:fox", 200);
+        assert!(read_only_here(&log, "friend:fox", "me", 50));
+        // It knows: only my own is newer than what it read.
+        assert!(!read_only_here(&log, "friend:fox", "me", 120));
+        log.add("friend:fox", ChatMessage::new("two", "fox", "still there?", 300));
+        assert!(!read_only_here(&log, "friend:fox", "me", 50), "one came since");
     }
 
     #[test]

@@ -136,11 +136,14 @@ fun Friends() {
     var group by remember { mutableStateOf("") }
     val friends = Wisp.friends
     TabPage(Tab.Friends, "Friends", 62.dp) {
-        Top("Friends", true) { if (friends["enabled"].on) Press("Add friend", Kind.Wood, small = true) { adding = true } }
+        Top("Friends", true) {
+            if (friends["enabled"].on) Press("Add friend", Kind.Wood, small = true) { adding = true }
+            WhoButton(Modifier.padding(start = 6.dp))
+        }
         Column(Modifier.padding(horizontal = 18.dp)) {
             if (Wisp.computers.none { !it.isHere }) return@Column Empty("g-pair", "Friends come with your computer", "Link it under You, and your friends and chats are here too.")
             if (!friends.exists) return@Column Waiting()
-            if (!friends["enabled"].on) return@Column Empty("g-pair", "Friends is off", "Turn it on in Wisp on your computer, under Friends. It shows here by itself.")
+            if (!friends["enabled"].on) return@Column Empty("g-pair", "Friends is off", "Turn it on in Wisp on ${if (Wisp.several) Wisp.computer(Wisp.account["computer"].text)?.name ?: "your computer" else "your computer"}, under Friends. It shows here by itself.")
             Waiters()
             val talks = Talk.list(friends)
             if (talks.isNotEmpty()) {
@@ -239,7 +242,8 @@ fun FriendPage(code: String) {
             Frame { friend["hosting"].all.forEach { server -> Line(server["name"].text, "${server["players"].int} of ${server["maxPlayers"].int} playing. Join it from Wisp on your computer.", lead = { Lantern(server["online"].on, modifier = Modifier.padding(horizontal = 3.dp)) }) } }
         }
         Heading("Ask over")
-        val mine = Wisp.everyServer.filter { Wisp.here(it.first) }
+        // Another computer's servers are asked to by who you are there.
+        val mine = Wisp.everyServer.filter { Wisp.here(it.first) && (!Wisp.several || it.first.computer == Wisp.account["computer"].text) }
         Frame {
             if (party.exists && code !in party["members"].texts) over("To ${party["name"].some ?: "your group"}", "i-friends") { Wisp.friend("invite_to_party", json("code" to code), "Asked $name") }
             mine.forEach { (id, server) -> over("To ${server["name"].text}", "i-server") { Wisp.act(id, "invite_to_server", json("code" to code), "Asked $name") } }
@@ -578,7 +582,14 @@ fun You() {
             if (friends["enabled"].on) {
                 Row(Modifier.padding(top = 10.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
                     Face(friends["profile"]["name"].text, friends["profile"]["face"].some, 66.dp)
-                    Text(friends["profile"]["name"].text, style = pix(24))
+                    Column(Modifier.weight(1f)) {
+                        Text(friends["profile"]["name"].text, style = pix(24))
+                        if (Wisp.several) Wisp.computer(Wisp.account["computer"].text)?.let { Text("On ${it.name}", style = fig(14.5, color = Ink.soft)) }
+                    }
+                    if (Wisp.several) Box {
+                        Press("Switch", Kind.Wood, small = true) { Wisp.choosing = true }
+                        Seal(Wisp.elsewhere, Modifier.align(Alignment.TopEnd).offset(6.dp, (-8).dp))
+                    }
                 }
                 Heading("How friends see you")
                 Frame {
@@ -598,7 +609,7 @@ fun You() {
                             Menu(open, { open = false }) {
                                 Item("Unlink ${computer.name}", danger = true) {
                                     open = false
-                                    Wisp.question = Question("Unlink ${computer.name}?", "This phone can't control it any more. Link it again with a new code.", "Unlink it", "Keep it") { go { Wisp.attempt { Wisp.take(Engine.call("unlink", json("id" to computer.id))) } } }
+                                    Wisp.question = Question("Unlink ${computer.name}?", "This phone can't control it any more${if (Wisp.several) ", and who you are there leaves it, friends and chats too. They stay on the computer." else "."} Link it again with a new code.", "Unlink it", "Keep it") { go { Wisp.attempt { Wisp.take(Engine.call("unlink", json("id" to computer.id))) } } }
                                 }
                             }
                         }

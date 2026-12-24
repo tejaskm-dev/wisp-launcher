@@ -45,7 +45,7 @@ fun Home() {
     TabPage(Tab.Home, main?.let { Wisp.server(it)["name"].text } ?: "Wisp", 385.dp) {
         Box {
             if (main != null) Hero(main) else NoServers()
-            Gear(Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(end = 12.dp, top = 6.dp))
+            Row(Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(end = 12.dp, top = 6.dp), Arrangement.spacedBy(4.dp)) { WhoButton(); Gear() }
         }
         Column(Modifier.padding(horizontal = 18.dp)) {
             UpdateCard()
@@ -95,7 +95,7 @@ private fun Hero(id: ServerID) {
                 Text(server["name"].text, Modifier.clickable(null, null) { Wisp.open(Route.Server(id)) }.semantics { heading() }, style = pix(35).copy(shadow = titleShadow), maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Row(Modifier.padding(top = 8.dp), Arrangement.spacedBy(9.dp), Alignment.CenterVertically) {
                     Lantern(doing.on && here, 20.dp)
-                    Text(if (here) doing.words(Wisp.progress[id.id]) else ComputerWay.words(Wisp.computer(id.computer)), style = fig(16))
+                    Text(if (here) doing.words(Wisp.progress[id.id]) + (if (Wisp.computers.size > 1) ", on ${Wisp.computer(id.computer)?.said.orEmpty()}" else "") else ComputerWay.words(Wisp.computer(id.computer)), style = fig(16))
                     if (doing.on && here) Crowd(doing.players)
                 }
             }
@@ -196,11 +196,12 @@ fun JoinSheet(id: ServerID) {
     }
 }
 
+/** `says`: which computer it's on, where that isn't clear already. */
 @Composable
-fun ServerRow(id: ServerID, server: JSON) {
+fun ServerRow(id: ServerID, server: JSON, says: Boolean = true) {
     val doing = Doing(server)
     val here = Wisp.here(id)
-    val sub = if (here) doing.words(Wisp.progress[id.id]) + (if (Wisp.computers.size > 1) ", on ${Wisp.computer(id.computer)?.said.orEmpty()}" else "") else doing.runs
+    val sub = if (here) doing.words(Wisp.progress[id.id]) + (if (says && Wisp.computers.size > 1) ", on ${Wisp.computer(id.computer)?.said.orEmpty()}" else "") else doing.runs
     Line(server["name"].text, sub, Modifier.opens(Route.Server(id)).row { Wisp.open(Route.Server(id)) }, doing.state == "crashed", lead = { Lantern(doing.on && here, modifier = Modifier.padding(horizontal = 3.dp)) }) {
         if (here && !doing.on) MainButton(id, small = true) else Chevron()
     }
@@ -271,26 +272,34 @@ private fun NoServers() {
 
 @Composable
 fun Servers() {
+    val several = Wisp.computers.size > 1
+    val one = if (several) Wisp.computer(Taste.place) else null
+    val shown = one?.let(::listOf) ?: Wisp.computers
+    // The one on the page, when a server can be made there.
+    val makesOn = one?.takeIf { it.reachable }?.id ?: Wisp.makesOn
     TabPage(Tab.Servers, "Servers", 62.dp) {
         Top("Servers", Wisp.everyServer.any { Doing(it.second).on }) {
-            Wisp.makesOn?.let { first -> Press("New", Kind.Wood, Modifier.opens(Route.NewServer(first)), small = true) { Wisp.open(Route.NewServer(first)) } }
+            makesOn?.let { first -> Press("New", Kind.Wood, Modifier.opens(Route.NewServer(first)), small = true) { Wisp.open(Route.NewServer(first)) } }
         }
+        if (several) Places(one?.id.orEmpty()) { Taste.place = it }
         Column(Modifier.padding(horizontal = 18.dp)) {
             if (Wisp.computers.isEmpty()) Empty("g-crate", "No server here yet", "Press New to make one.")
-            for (computer in Wisp.computers) {
+            for (computer in shown) key(computer.id) {
                 val servers = Wisp.servers[computer.id].orEmpty()
-                Heading(if (Wisp.computers.size == 1) "Yours" else "On ${computer.said}")
-                if (!computer.reachable) Small(ComputerWay.words(computer), Modifier.padding(bottom = 10.dp))
-                if (servers.isNotEmpty()) Frame { servers.forEach { key(it["id"].text) { ServerRow(ServerID(computer.id, it["id"].text), it) } } }
-                else if (computer.reachable) Empty("g-crate", "No server here yet", "Press New to make one.")
+                if (several) ComputerHead(computer, servers) else {
+                    Heading("Yours")
+                    if (!computer.reachable) Small(ComputerWay.words(computer), Modifier.padding(bottom = 10.dp))
+                }
+                if (servers.isNotEmpty()) Frame(Modifier.alpha(if (several && computer.way == "off") 0.7f else 1f)) { servers.forEach { key(it["id"].text) { ServerRow(ServerID(computer.id, it["id"].text), it, says = false) } } }
+                else if (computer.reachable && (!several || one != null)) Empty("g-crate", "No server here yet", "Press New to make one.")
             }
-            val helping = Wisp.computers.flatMap { computer -> Wisp.helping[computer.id].orEmpty().map { computer.id to it } }
+            val helping = shown.flatMap { computer -> Wisp.helping[computer.id].orEmpty().map { computer.id to it } }
             if (helping.isNotEmpty()) {
                 Heading("You help run")
                 Frame { helping.forEach { (computer, server) -> Door("i-lantern", server["serverName"].text, "${server["hostName"].text}'s, you're ${server["role"].text}", Route.Moderate(computer, server)) } }
             }
             val hosting = Wisp.friends["friends"].all.flatMap { friend -> friend["hosting"].all.map { friend to it } }
-            if (hosting.isNotEmpty()) {
+            if (hosting.isNotEmpty() && one == null) {
                 Heading("From friends")
                 Frame {
                     hosting.forEach { (friend, server) ->

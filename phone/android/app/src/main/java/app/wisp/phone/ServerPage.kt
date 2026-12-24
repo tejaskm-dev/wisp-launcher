@@ -29,6 +29,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -154,7 +155,7 @@ private fun askPower(id: ServerID, server: JSON, doing: Doing, restart: Boolean)
 private fun ColumnScope.Invite(id: ServerID) {
     var asked by remember { mutableStateOf(setOf<String>()) }
     val server = Wisp.server(id)
-    val friends = Wisp.friends["friends"].all
+    val friends by produceState(listOf<JSON>(), id) { value = Wisp.friendsFor(id) }
     SheetTitle("Invite to ${server["name"].text}")
     server["address"].some?.let { Copy("Address, for anyone", it) }
     server["code"].some?.let { Copy("Wisp code, for people with Wisp", it) }
@@ -162,7 +163,9 @@ private fun ColumnScope.Invite(id: ServerID) {
         server["lanAddress"].some?.let { Copy("On your Wi-Fi", it) }
         return Small(if (server["address"].some == null) "Only people on your Wi-Fi can join until it has an address. Ways in has what's needed." else "Send it to anyone with Minecraft on a computer. Put them on the list first, under Players.")
     }
+    val who = Wisp.accounts.firstOrNull { it["computer"].text == id.computer }
     if (friends.isEmpty()) Small("Friends you add show here, to ask over with one press.")
+    else if (Wisp.several && who != null) Small("Asked by ${Wisp.accountName(who)}, who you are on ${Wisp.computer(id.computer)?.name ?: "that computer"}.")
     friends.forEach { friend ->
         val code = friend["code"].text
         Offer(friend["name"].text, null, if (code in asked) "Asked" else "Invite", enabled = code !in asked, lead = { Face(friend["name"].text, friend["profile"]["face"].some) }) {

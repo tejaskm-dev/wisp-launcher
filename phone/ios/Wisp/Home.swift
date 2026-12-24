@@ -9,7 +9,7 @@ struct Home: View {
             ScrollView {
                 VStack(spacing: 0) {
                     Group { if let main = wisp.main { Hero(id: main) } else { NoServers() } }
-                        .overlay(alignment: .topTrailing) { Gear().padding(.top, 60).padding(.trailing, 14) }
+                        .overlay(alignment: .topTrailing) { HStack(spacing: 4) { WhoButton(); Gear() }.padding(.top, 60).padding(.trailing, 14) }
                         .id("top")
                     VStack(alignment: .leading, spacing: 0) {
                         Waiters()
@@ -69,7 +69,7 @@ struct Hero: View {
                     .accessibilityAddTraits(.isHeader)
                     HStack(spacing: 9) {
                         Lantern(lit: doing.on && here, width: 20)
-                        Text(here ? doing.words(wisp.progress[id.id]) : ComputerWay.words(wisp.computer(id.computer))).font(.fig(16)).foregroundStyle(Color.cream).contentTransition(.numericText())
+                        Text(here ? doing.words(wisp.progress[id.id]) + (wisp.computers.count > 1 ? ", on \(wisp.computer(id.computer)?.name ?? "")" : "") : ComputerWay.words(wisp.computer(id.computer))).font(.fig(16)).foregroundStyle(Color.cream).contentTransition(.numericText())
                         if doing.on, here { Crowd(names: doing.players) }
                     }
                     .animation(.default, value: doing.players)
@@ -202,12 +202,14 @@ struct JoinSheet: View {
 struct ServerRow: View {
     let id: ServerID
     let server: JSON
+    /// Says which computer it's on, where that isn't clear already.
+    var says = true
     @State private var wisp = Wisp.shared
     var body: some View {
         let doing = Doing(server), here = wisp.computer(id.computer)?.reachable == true
         HStack(spacing: 10) {
             Button { wisp.open(.server(id)) } label: {
-                Line(title: server.name.text, sub: here ? doing.words(wisp.progress[id.id]) + (wisp.computers.count > 1 ? ", on \(wisp.computer(id.computer)?.name ?? "")" : "") : doing.runs, bad: doing.state == "crashed") { Lantern(lit: doing.on && here).padding(.horizontal, 3) } end: { EmptyView() }
+                Line(title: server.name.text, sub: here ? doing.words(wisp.progress[id.id]) + (says && wisp.computers.count > 1 ? ", on \(wisp.computer(id.computer)?.name ?? "")" : "") : doing.runs, bad: doing.state == "crashed") { Lantern(lit: doing.on && here).padding(.horizontal, 3) } end: { EmptyView() }
             }
             .buttonStyle(RowButton())
             .opens(.server(id))
@@ -308,12 +310,16 @@ private struct NoServers: View {
 
 struct Servers: View {
     @State private var wisp = Wisp.shared
+    @Bindable private var taste = Taste.shared
     var body: some View {
+        let several = wisp.computers.count > 1
+        let one = several ? wisp.computer(taste.place) : nil
+        let shown = one.map { [$0] } ?? wisp.computers
         ScrollViewReader { reader in
             ScrollView {
                 VStack(spacing: 0) {
                     Top(title: "Servers", lit: wisp.everyServer.contains { Doing($0.server).on }) {
-                        if let first = wisp.computers.first(where: \.reachable) {
+                        if let first = shown.first(where: \.reachable) ?? wisp.computers.first(where: \.reachable) {
                             Button("New") {
                                 wisp.open(.newServer(first.id))
                             }
@@ -322,18 +328,25 @@ struct Servers: View {
                         }
                     }
                     .id("top")
+                    if several { Places(place: Binding { one?.id ?? "" } set: { taste.place = $0 }) }
                     VStack(alignment: .leading, spacing: 0) {
-                        ForEach(wisp.computers) { computer in
+                        ForEach(shown) { computer in
                             let servers = wisp.servers[computer.id] ?? []
-                            Heading(wisp.computers.count == 1 ? "Yours" : "On \(computer.name)")
-                            if !computer.reachable { Small(ComputerWay.words(computer)).padding(.bottom, 10) }
-                            if servers.isEmpty {
-                                if computer.reachable { Empty(ghost: "g-crate", title: "No server here yet", sub: "Press New to make one.") }
-                            } else {
-                                Frame { ForEach(servers, id: \.["id"]) { ServerRow(id: ServerID(computer: computer.id, id: $0.id.text), server: $0) } }
+                            VStack(alignment: .leading, spacing: 0) {
+                                if several { ComputerHead(computer: computer, servers: servers) } else {
+                                    Heading("Yours")
+                                    if !computer.reachable { Small(ComputerWay.words(computer)).padding(.bottom, 10) }
+                                }
+                                if !servers.isEmpty {
+                                    Frame { ForEach(servers, id: \.["id"]) { ServerRow(id: ServerID(computer: computer.id, id: $0.id.text), server: $0, says: false) } }
+                                        .opacity(several && computer.way == "off" ? 0.7 : 1)
+                                } else if computer.reachable, !several || one != nil {
+                                    Empty(ghost: "g-crate", title: "No server here yet", sub: "Press New to make one.")
+                                }
                             }
+                            .transition(.opacity)
                         }
-                        let helping = wisp.computers.flatMap { computer in (wisp.helping[computer.id] ?? []).map { (computer.id, $0) } }
+                        let helping = shown.flatMap { computer in (wisp.helping[computer.id] ?? []).map { (computer.id, $0) } }
                         if !helping.isEmpty {
                             Heading("You help run")
                             Frame {
@@ -343,7 +356,7 @@ struct Servers: View {
                             }
                         }
                         let hosting = wisp.friends.friends.all.flatMap { friend in friend.hosting.all.map { (friend, $0) } }
-                        if !hosting.isEmpty {
+                        if !hosting.isEmpty, one == nil {
                             Heading("From friends")
                             Frame {
                                 ForEach(hosting, id: \.1) { friend, server in

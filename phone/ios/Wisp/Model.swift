@@ -64,8 +64,11 @@ final class Wisp {
     /// By computer, in the computer's own order.
     var servers: [String: [JSON]] = [:] { didSet { hear(oldValue); noted() } }
     var helping: [String: [JSON]] = [:]
-    var news: [JSON] = []
+    /// What happened, by the computer that told it.
+    var newsBy: [String: [JSON]] = [:]
     var friends: JSON = .null { didSet { noted() } }
+    /// Who you can be in Friends: one for every computer.
+    var accounts: [JSON] = []
     var progress: [String: JSON] = [:]
     var console: [String: [JSON]] = [:]
     var typing: [String: (name: String, until: Date)] = [:]
@@ -82,6 +85,8 @@ final class Wisp {
     var toast: Toast?
     var question: Question?
     var linking = false
+    /// Picking who to be.
+    var choosing = false
     var joining: ServerID?
 
     @ObservationIgnored private var reading: [String: Task<Void, Never>] = [:]
@@ -115,6 +120,7 @@ final class Wisp {
     func wake() async {
         resting = false
         if let found = try? await Engine.call("wake") { take(computers: found) }
+        readAccounts()
         readFriends()
         for computer in computers where computer.reachable { readServers(of: computer.id) }
     }
@@ -237,6 +243,7 @@ final class Wisp {
             soon("computers") {
                 guard let found = try? await Engine.call("computers") else { return }
                 self.take(computers: found)
+                self.readAccounts()
             }
             if ["direct", "relayed"].contains(payload.text) {
                 readServers(of: computer)
@@ -258,6 +265,7 @@ final class Wisp {
             readServers(of: computer)
             readFriends()
             connections += 1
+        case "accounts": readAccounts()
         case "friends", "chats", "social", "server-chats":
             readFriends()
             if event.name.text != "friends" { for key in said.keys { said[key]! += 1 } }
@@ -297,10 +305,11 @@ final class Wisp {
     func take(computers found: JSON) {
         computers = found.all.map { Computer(id: $0.id.text, name: $0.name.text, way: $0.way.text) }
         servers = servers.filter { known in computers.contains { $0.id == known.key } }
+        newsBy = newsBy.filter { known in computers.contains { $0.id == known.key } }
     }
 
     /// One at a time, and what comes in while waiting counts as the same.
-    private func soon(_ what: String, after: Duration = .milliseconds(120), _ work: @escaping @MainActor () async -> Void) {
+    func soon(_ what: String, after: Duration = .milliseconds(120), _ work: @escaping @MainActor () async -> Void) {
         guard reading[what] == nil else { return }
         reading[what] = Task {
             try? await Task.sleep(for: after)
@@ -321,9 +330,9 @@ final class Wisp {
     }
 
     private func readNews(of computer: String) {
-        soon("news", after: .milliseconds(400)) {
+        soon("news \(computer)", after: .milliseconds(400)) {
             guard let found = try? await self.ask(computer, "get_notifications") else { return }
-            self.news = found.items.all
+            self.newsBy[computer] = found.items.all
         }
     }
 
@@ -401,7 +410,7 @@ final class Wisp {
     private(set) var invitesAway = Set(UserDefaults.standard.stringArray(forKey: "invitesAway") ?? []) { didSet { UserDefaults.standard.set(Array(invitesAway), forKey: "invitesAway") } }
 
     /// What happened that wasn't on screen yet. Messages show as chats.
-    var lately: [JSON] { news.filter { !$0.read.on && $0.category.text != "messages" && $0.at.int > newsSeen } }
+    var lately: [JSON] { newsBy.values.joined().filter { !$0.read.on && $0.category.text != "messages" && $0.at.int > newsSeen }.sorted { $0.at.int > $1.at.int } }
     var serverInvites: [JSON] { friends.serverInvites.all.filter { !invitesAway.contains(Self.mark($0)) } }
 
     private static func mark(_ invite: JSON) -> String { "\(invite.from.text) \(invite.server.id.text) \(invite.at.int)" }
@@ -461,6 +470,7 @@ final class Wisp {
         let made = try await Engine.call("link", ["code": .string(code.trimmingCharacters(in: .whitespacesAndNewlines))])
         take(computers: try await Engine.call("computers"))
         readServers(of: made.id.text)
+        readAccounts()
         readFriends()
         return computer(made.id.text) ?? Computer(id: made.id.text, name: made.name.text, way: "direct")
     }

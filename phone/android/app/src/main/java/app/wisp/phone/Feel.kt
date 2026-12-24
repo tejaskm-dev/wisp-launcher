@@ -57,11 +57,17 @@ object Taste {
     private val starts = Choice("start", "home")
     var start by starts
 
+    private val places = Choice("place", "")
+
+    /** The computer whose servers are shown, or empty for all. */
+    var place by places
+
     fun load(context: Context) {
         store = context.getSharedPreferences("taste", Context.MODE_PRIVATE)
         flags.forEach { it.read() }
         seen.read()
         louds.read()
+        places.read()
         starts.read()
     }
 
