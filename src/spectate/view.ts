@@ -209,6 +209,11 @@ export class WorldView {
   private around = 0.6;
   private down = 0.5;
   private far = 9;
+  private shownFar = 9;
+  /** Where the camera looks while following, a little behind the player's own steps. */
+  private focus: [number, number, number] | null = null;
+  /** What's left of the way from where the camera was when following began. */
+  private drift: [number, number, number] | null = null;
   /** Where the camera is going, smoothed. */
   private speed: [number, number, number] = [0, 0, 0];
   private keys = new Set<string>();
@@ -278,6 +283,7 @@ export class WorldView {
   follow(name: string, eyes = false) {
     this.touched = true;
     this.mode = { kind: eyes ? "eyes" : "follow", name };
+    this.focus = null;
     const figure = this.figures.get(name);
     if (figure && figure.seen.dimension !== this.place) void this.go(figure.seen.dimension);
     if (figure) this.around = (figure.turn[0] * Math.PI) / 180;
@@ -611,11 +617,12 @@ export class WorldView {
       if (!was) return;
       const [dx, dy] = [event.clientX - was[0], event.clientY - was[1]];
       if (fingers.size === 1) {
-        const pace = 0.0042;
-        // Flying turns the head; following goes round them.
-        const way = this.mode.kind === "follow" ? 1 : -1;
-        this.around += dx * pace * way;
-        this.down = Math.max(-1.5, Math.min(1.5, this.down + dy * pace * way));
+        // As in the game, whoever is watched: to the right looks right, down looks down.
+        const pace = event.pointerType === "touch" ? 0.005 : 0.0042;
+        this.around += dx * pace;
+        // Going round somebody stops at the ground they stand on.
+        const least = this.mode.kind === "follow" ? -Math.asin(Math.min(1, 1.1 / this.far)) : -1.5;
+        this.down = Math.max(least, Math.min(1.5, this.down + dy * pace));
       } else {
         const other = [...fingers].find(([id]) => id !== event.pointerId)![1];
         const spread = Math.hypot(event.clientX - other[0], event.clientY - other[1]) - Math.hypot(was[0] - other[0], was[1] - other[1]);
@@ -678,9 +685,23 @@ export class WorldView {
       }
       if (!this.touched) this.around += dt * 0.05;
       const [sa, ca, sd, cd] = [Math.sin(this.around), Math.cos(this.around), Math.sin(this.down), Math.cos(this.down)];
-      const target: [number, number, number] = [x + sa * cd * this.far, y + 1.3 + sd * this.far, z - ca * cd * this.far];
-      const ease = Math.hypot(...target.map((value, axis) => value - this.camera[axis])) > 80 ? 1 : 1 - Math.exp(-dt * 10);
-      for (let axis = 0; axis < 3; axis++) this.camera[axis] += (target[axis] - this.camera[axis]) * ease;
+      this.shownFar += (this.far - this.shownFar) * (1 - Math.exp(-dt * 16));
+      // Their steps are smoothed, the finger never is: the camera goes round them with it, and
+      // they stay in the middle.
+      const [aim, fresh] = [[x, y + 1.3, z], !this.focus];
+      if (!this.focus || Math.hypot(...aim.map((value, axis) => value - this.focus![axis])) > 24) this.focus = [aim[0], aim[1], aim[2]];
+      const ease = 1 - Math.exp(-dt * 10);
+      for (let axis = 0; axis < 3; axis++) this.focus[axis] += (aim[axis] - this.focus[axis]) * ease;
+      const [fx, fy, fz] = this.focus;
+      const target = [fx + sa * cd * this.shownFar, fy + sd * this.shownFar, fz - ca * cd * this.shownFar];
+      if (fresh) {
+        const way = target.map((value, axis) => this.camera[axis] - value);
+        this.drift = Math.hypot(...way) > 80 ? null : [way[0], way[1], way[2]];
+      }
+      for (let axis = 0; axis < 3; axis++) {
+        if (this.drift) this.drift[axis] *= 1 - ease;
+        this.camera[axis] = target[axis] + (this.drift?.[axis] ?? 0);
+      }
       return;
     }
     let [side, ahead, up] = this.push;

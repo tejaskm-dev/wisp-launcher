@@ -8,6 +8,10 @@ struct Spectate: View {
     @State private var watch: Watch
     @State private var wisp = Wisp.shared
     @Environment(\.dismiss) private var dismiss
+    /// The phone is on its side.
+    @Environment(\.verticalSizeClass) private var height
+    private var wide: Bool { height == .compact }
+    @State private var edges = EdgeInsets()
 
     init(id: ServerID) {
         self.id = id
@@ -38,12 +42,17 @@ struct Spectate: View {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(server.name.text).font(.pix(18, relativeTo: .headline)).foregroundStyle(Color.cream).lineLimit(1)
-                    Text(line(server)).font(.fig(14)).foregroundStyle(Color.soft).lineLimit(1)
+                    Text(doing(server)).font(.fig(14)).foregroundStyle(Color.soft).lineLimit(1)
                 }
                 .padding(.horizontal, 14).padding(.vertical, 9)
                 .background(Color.ink.opacity(0.66), in: .rect(cornerRadius: 8))
                 Spacer(minLength: 0)
-                Button { dismiss() } label: { Pic("i-close").frame(width: 18).frame(width: 44, height: 44).background(Color.ink.opacity(0.66), in: .circle).contentShape(.circle) }
+                Button(wide ? "Portrait" : "Landscape") { Turning.allow(wide ? .portrait : .landscape, now: true) }
+                    .buttonStyle(.shrine(.wood, small: true)).accessibilityLabel(wide ? "Turn upright" : "Turn sideways")
+                Button {
+                    Turning.allow(.portrait, now: true)
+                    dismiss()
+                } label: { Pic("i-close").frame(width: 18).frame(width: 44, height: 44).background(Color.ink.opacity(0.66), in: .circle).contentShape(.circle) }
                     .buttonStyle(IconButton()).accessibilityLabel("Stop watching")
             }
             .padding(.horizontal, 14).padding(.top, 6)
@@ -51,12 +60,7 @@ struct Spectate: View {
         .overlay(alignment: .bottom) {
             if !watch.loading, watch.problem == nil {
                 VStack(spacing: 14) {
-                    if let name = watch.name {
-                        HStack(spacing: 8) {
-                            choice("From behind", on: !watch.eyes) { watch.follow(name) }
-                            choice("Their view", on: watch.eyes) { watch.follow(name, eyes: true) }
-                        }
-                    } else { Steering(watch: watch) }
+                    if !wide, let name = watch.name { HStack(spacing: 8) { sides(name) } }
                     ScrollView(.horizontal) {
                         HStack(spacing: 8) {
                             choice("Fly around", on: watch.name == nil) { watch.fly() }
@@ -70,32 +74,55 @@ struct Spectate: View {
                                 .buttonStyle(.shrine(watch.name == name ? .paper : .wood, small: true))
                                 .accessibilityAddTraits(watch.name == name ? .isSelected : [])
                             }
+                            if wide, let name = watch.name {
+                                line
+                                sides(name)
+                            }
                             if watch.places.count > 1 {
-                                Rectangle().fill(Color.cream.opacity(0.25)).frame(width: 1, height: 24)
+                                line
                                 ForEach(watch.places, id: \.self) { place in choice(Watch.called(place), on: watch.place == place) { watch.visit(place) } }
                             }
                         }
                         .padding(.horizontal, 14)
                     }
                     .scrollIndicators(.hidden)
+                    // On its side, the stick and the buttons are left and right of these.
+                    .padding(.leading, wide && watch.name == nil ? 150 : 0).padding(.trailing, wide && watch.name == nil ? 84 : 0)
                 }
                 .padding(.bottom, 8)
             }
         }
+        .onGeometryChange(for: EdgeInsets.self) { $0.safeAreaInsets } action: { edges = $0 }
+        .onChange(of: [edges.leading, edges.trailing, edges.bottom, wide ? 1 : 0], initial: true) {
+            // Upright, the buttons are under the stick.
+            watch.room = (edges.leading + (wide ? 14 : 22), edges.trailing + (wide ? 14 : 22), edges.bottom + (wide ? 10 : 70))
+        }
         .background(Color.ink.ignoresSafeArea())
         .statusBarHidden()
         .persistentSystemOverlays(.hidden)
-        .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
+        .defersSystemGestures(on: .all)
+        .onAppear {
+            UIApplication.shared.isIdleTimerDisabled = true
+            Turning.allow(.allButUpsideDown)
+        }
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
+            Turning.allow(.portrait, now: true)
             watch.end()
         }
     }
 
-    private func line(_ server: JSON) -> String {
+    private func doing(_ server: JSON) -> String {
         if server.state.text != "running" { return "It's off: this is the last save" }
         if let name = watch.name { return watch.eyes ? "Seeing what \(name) sees" : "Following \(name)" }
         return watch.players.isEmpty ? "Nobody is on right now" : "Flying around"
+    }
+
+    private var line: some View { Rectangle().fill(Color.cream.opacity(0.25)).frame(width: 1, height: 24) }
+
+    @ViewBuilder private func sides(_ name: String) -> some View {
+        choice("From behind", on: !watch.eyes) { watch.follow(name) }
+        choice("Their view", on: watch.eyes) { watch.follow(name, eyes: true) }
     }
 
     private func choice(_ title: String, on: Bool, press: @escaping () -> Void) -> some View {
@@ -105,55 +132,6 @@ struct Spectate: View {
     private func cover<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         VStack(spacing: 10, content: content).multilineTextAlignment(.center).padding(30).frame(maxWidth: .infinity, maxHeight: .infinity).background(Color.ink.opacity(0.86).ignoresSafeArea())
     }
-}
-
-/// A stick to fly with, and up and down.
-private struct Steering: View {
-    let watch: Watch
-    @State private var push = CGSize.zero
-    @State private var up = 0.0
-
-    var body: some View {
-        HStack(alignment: .bottom) {
-            Circle().fill(Color.ink.opacity(0.5)).frame(width: 118, height: 118)
-                .overlay { Circle().strokeBorder(Color.amber.opacity(0.5), lineWidth: 2) }
-                .overlay { Lantern(lit: push != .zero, width: 34).frame(width: 60, height: 60).background(Color.ink.opacity(0.75), in: .circle).offset(push) }
-                .contentShape(.circle)
-                .gesture(DragGesture(minimumDistance: 0).onChanged { drag in
-                    let far = hypot(drag.translation.width, drag.translation.height), most = 40.0, part = far > most ? most / far : 1
-                    if push == .zero { Feel.play(.tick) }
-                    push = CGSize(width: drag.translation.width * part, height: drag.translation.height * part)
-                    move()
-                }.onEnded { _ in
-                    withAnimation(.spring(duration: 0.3, bounce: 0.4)) { push = .zero }
-                    watch.move(0, 0, up)
-                })
-                .accessibilityLabel("Fly")
-            Spacer()
-            VStack(spacing: 10) {
-                hold("Up", turn: -90, way: 1)
-                hold("Down", turn: 90, way: -1)
-            }
-        }
-        .padding(.horizontal, 22)
-    }
-
-    private func hold(_ words: String, turn: Double, way: Double) -> some View {
-        Pic("i-chevron").frame(width: 20).rotationEffect(.degrees(turn)).frame(width: 54, height: 54)
-            .background(Color.ink.opacity(up == way ? 0.9 : 0.6), in: .circle).contentShape(.circle)
-            .gesture(DragGesture(minimumDistance: 0).onChanged { _ in
-                guard up != way else { return }
-                Feel.play(.tick)
-                up = way
-                move()
-            }.onEnded { _ in
-                up = 0
-                move()
-            })
-            .accessibilityLabel(words)
-    }
-
-    private func move() { watch.move(push.width / 40, -push.height / 40, up) }
 }
 
 /// What's being watched, and the page that draws it.
@@ -168,6 +146,8 @@ private struct Steering: View {
     private(set) var loading = true
     private(set) var problem: String?
     @ObservationIgnored weak var page: WKWebView?
+    /// What the stick and its buttons stay clear of: left, right and bottom.
+    @ObservationIgnored var room: (Double, Double, Double) = (22, 22, 96) { didSet { makeRoom() } }
 
     init(id: ServerID) { self.id = id }
 
@@ -177,13 +157,14 @@ private struct Steering: View {
 
     func begin() {
         (loading, problem) = (true, nil)
+        makeRoom()
         // Further out where the phone is sure to keep up.
         run("start(id, reach)", ["id": id.id, "reach": ProcessInfo.processInfo.physicalMemory > 7_000_000_000 ? 10 : 7])
     }
     func fly() { run("fly()") }
     func follow(_ name: String, eyes: Bool = false) { run("follow(name, eyes)", ["name": name, "eyes": eyes]) }
     func visit(_ place: String) { run("visit(place)", ["place": place]) }
-    func move(_ side: Double, _ ahead: Double, _ up: Double) { run("move(side, ahead, up)", ["side": side, "ahead": ahead, "up": up]) }
+    private func makeRoom() { run("room(left, right, bottom)", ["left": room.0, "right": room.1, "bottom": room.2]) }
     func end() {
         run("end()")
         page?.configuration.userContentController.removeAllScriptMessageHandlers()
@@ -207,6 +188,7 @@ private struct Steering: View {
 
     private func heard(_ told: JSON) {
         if told.ready.on { return begin() }
+        if told.tick.on { return Feel.play(.tick) }
         if let name = told.face.some {
             faces[name] = told.picture.some.flatMap(Art.inline)
             return

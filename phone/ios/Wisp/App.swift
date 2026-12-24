@@ -3,6 +3,7 @@ import UIKit
 
 @main
 struct WispApp: App {
+    @UIApplicationDelegateAdaptor(Turning.self) private var turning
     @Environment(\.scenePhase) private var phase
     private let wisp = Wisp.shared
 
@@ -26,6 +27,26 @@ struct WispApp: App {
         .backgroundTask(.appRefresh(Wisp.look)) {
             await Wisp.shared.quietly()
             await Wisp.lookLater()
+        }
+    }
+}
+
+/// Which ways up the app may be: only upright, except where the world is watched.
+final class Turning: NSObject, UIApplicationDelegate {
+    private static var allowed = UIInterfaceOrientationMask.portrait
+
+    func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask { Self.allowed }
+
+    /// `now` turns it even when the phone's own rotation lock is on.
+    static func allow(_ ways: UIInterfaceOrientationMask, now: Bool = false) {
+        allowed = ways
+        for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) {
+            var page = scene.keyWindow?.rootViewController
+            while let one = page {
+                one.setNeedsUpdateOfSupportedInterfaceOrientations()
+                page = one.presentedViewController
+            }
+            if now { scene.requestGeometryUpdate(.iOS(interfaceOrientations: ways)) }
         }
     }
 }

@@ -32,7 +32,7 @@ export function Spectate({ server, onClose }: { server: HostedView; onClose: () 
     setTrouble(null);
     // Its own each time: a canvas whose graphics were given back can't draw again.
     const canvas = document.createElement("canvas");
-    canvas.className = "size-full touch-none cursor-grab active:cursor-grabbing";
+    canvas.className = "size-full touch-none cursor-move";
     stage.current.append(canvas);
     const source: Source = {
       open: (place) => spectateOpen(id, place),
