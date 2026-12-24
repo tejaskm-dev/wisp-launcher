@@ -105,7 +105,8 @@ export function ScreenshotsPage() {
         label="Journal"
         current="screenshots"
         tabs={[
-          { id: "journal", label: "Timeline" },
+          { id: "journal", label: "Album" },
+          { id: "timeline", label: "Timeline" },
           { id: "screenshots", label: "Screenshots", count: shots?.length },
         ]}
       />

@@ -2,7 +2,7 @@ import { m, useMotionValue, useReducedMotionConfig, useSpring, useTransform, typ
 import { useEffect } from "react";
 import { easeOutExpo } from "../../lib/motion";
 import { useLookArt } from "./art";
-import { useSceneCue } from "./sceneCues";
+import { LANDINGS, useSceneCue } from "./sceneCues";
 import { SceneGhost } from "./SceneGhost";
 import "./modern.css";
 
@@ -43,6 +43,9 @@ export function Scene({ entrance }: { entrance: Entrance }) {
   const art = useLookArt();
   const calm = useReducedMotionConfig() ?? false;
   const pace = entrance === "full" ? 1 : entrance === "quick" ? 0.45 : 0;
+  // During the welcome the lanterns wait: two are lit for each part that's done.
+  const climb = useSceneCue((cues) => cues.climb);
+  const lit = climb < 0 ? LANTERNS.length : Math.max(0, climb - 1) * 2;
 
   // Depth: the picture moves a little against the pointer, the clouds less, the blossom more.
   const pointerX = useMotionValue(0);
@@ -75,6 +78,7 @@ export function Scene({ entrance }: { entrance: Entrance }) {
       transition={{ duration: 0.4 }}
     >
       <m.div className="scene-stage" style={{ x: stageX, y: stageY, scale: 1.045 }}>
+        <m.div className="absolute inset-0" style={{ originX: 0.36, originY: 0.5 }} initial={false} animate={{ scale: climb > 0 ? 1 + Math.min(climb, LANDINGS) * 0.022 : 1 }} transition={{ duration: 1.5, ease: easeOutExpo }}>
         <m.img
           src={art.scene}
           alt=""
@@ -94,13 +98,14 @@ export function Scene({ entrance }: { entrance: Entrance }) {
             className="absolute aspect-square -translate-x-1/2 -translate-y-1/2"
             style={{ left: `${lantern.x}%`, top: `${lantern.y}%`, width: `${lantern.size}%` }}
             initial={entrance ? { opacity: 0, scale: 0.4 } : false}
-            animate={{ opacity: 1, scale: 1 }}
-            transition={{ duration: 0.9 * pace, delay: (0.35 + index * 0.13) * pace, ease: easeOutExpo }}
+            animate={index < lit ? { opacity: 1, scale: 1 } : { opacity: 0, scale: 0.4 }}
+            transition={climb < 0 ? { duration: 0.9 * pace, delay: (0.35 + index * 0.13) * pace, ease: easeOutExpo } : { duration: 0.9, delay: (index % 2) * 0.18, ease: easeOutExpo }}
           >
             <span className={`lantern-glow ${lantern.flicker} absolute inset-0`} style={{ animationDelay: `${-index * 0.7}s` }} />
           </m.span>
         ))}
         <SceneGhost entrance={entrance} />
+        </m.div>
       </m.div>
 
       <m.div className="absolute inset-0" style={{ x: petalX, y: petalY }}>
@@ -118,6 +123,7 @@ export function Scene({ entrance }: { entrance: Entrance }) {
 
       <div className="scene-scrims" />
       <Dim />
+      <m.div className="absolute inset-0 bg-ink-950" initial={false} animate={{ opacity: climb < 0 ? 0 : Math.max(0, 0.4 - climb * 0.1) }} transition={{ duration: 1.4, ease: "easeOut" }} />
       {entrance && (
         <m.div
           className="absolute inset-0 bg-ink-950"

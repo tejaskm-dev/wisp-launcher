@@ -141,7 +141,7 @@ export function LookStartup({ look, quick, onHandOff, onDone }: { look: KitLook;
         { duration: fast ? 0.35 : 0.8, ease: fast ? "easeOut" : [0.4, 0, 0.2, 1] },
       );
       const wordmark = wordmarkRef.current;
-      const target = document.querySelector<HTMLElement>('aside a[aria-label="Wisp home"] img');
+      const target = (document.querySelector<HTMLElement>("[data-wordmark-landing]") ?? document.querySelector<HTMLElement>('aside a[aria-label="Wisp home"] img'));
       if (wordmark && target && !fast) {
         const to = restingBox(target);
         const from = wordmark.getBoundingClientRect();

@@ -1,0 +1,182 @@
+/* The welcome (Welcome.tsx). It lies over the look's own scene, so it only places things: where the
+   words and the panel go is each look's Home, where they'd be a moment later. */
+
+.welcome {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+}
+.welcome-words {
+  position: absolute;
+  display: flex;
+  width: min(540px, 46vw);
+  flex-direction: column;
+  gap: 16px;
+}
+.welcome-lead {
+  font-size: clamp(30px, 3.1vw, 44px);
+  font-weight: 800;
+  line-height: 1.1;
+  text-wrap: balance;
+  text-shadow: 0 2px 22px rgb(0 0 0 / 0.65);
+}
+.welcome-text {
+  max-width: 46ch;
+  color: var(--color-cream-300);
+  font-size: 16px;
+  line-height: 1.6;
+  text-wrap: pretty;
+  text-shadow: 0 1px 14px rgb(0 0 0 / 0.8);
+}
+.welcome-panel {
+  position: absolute;
+}
+.welcome-sheet {
+  position: relative;
+  display: flex;
+  max-height: var(--welcome-tall);
+  flex-direction: column;
+}
+
+/* Wisp and Azure: on the right, over the open sky, where Home's world and Play are. The rod stays
+   put at the top while the cloth rolls, so the panel hangs from there rather than being centred. */
+.welcome:is([data-place="modern"], [data-place="azure"]) .welcome-words {
+  top: 50%;
+  right: 7vw;
+  align-items: center;
+  text-align: center;
+  translate: 0 -54%;
+}
+.welcome:is([data-place="modern"], [data-place="azure"]) .welcome-words > div {
+  justify-content: center;
+}
+.welcome:is([data-place="modern"], [data-place="azure"]) .welcome-panel {
+  --welcome-tall: calc(100dvh - 96px - clamp(66px, 11vh, 120px));
+  top: clamp(66px, 11vh, 120px);
+  right: 5vw;
+  width: min(700px, 53vw);
+  filter: drop-shadow(0 30px 44px rgb(0 0 0 / 0.6));
+}
+
+/* Native: at the foot of the world you're walking through, like its play box. */
+.welcome[data-place="native"] .welcome-words {
+  bottom: 13vh;
+  left: 50%;
+  width: min(620px, 80vw);
+  align-items: center;
+  text-align: center;
+  translate: -50% 0;
+}
+.welcome[data-place="native"] .welcome-words > div {
+  justify-content: center;
+}
+.welcome[data-place="native"] .welcome-panel {
+  --welcome-tall: min(calc(100dvh - 150px), 620px);
+  right: 0;
+  bottom: 6vh;
+  left: 0;
+  width: min(840px, 88vw);
+  margin-inline: auto;
+}
+
+/* Classic: beside its painting's moon and shrine, on the dark side, like Home's card. */
+.welcome[data-place="classic"] :is(.welcome-words, .welcome-panel) {
+  top: 50%;
+  left: 6vw;
+  translate: 0 -50%;
+}
+.welcome[data-place="classic"] .welcome-panel {
+  --welcome-tall: calc(100dvh - 96px);
+  width: min(660px, 56vw);
+}
+
+/* The lights: which part you're at. */
+.welcome-lights {
+  position: absolute;
+  top: 22px;
+  right: 22px;
+  z-index: 1;
+  display: flex;
+  gap: 2px;
+}
+.welcome-light {
+  position: relative;
+  display: grid;
+  width: 30px;
+  height: 34px;
+  place-items: center;
+  opacity: 0.6;
+  transition:
+    opacity 0.25s ease,
+    transform 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.welcome-light:is([data-lit], [aria-current], :hover) {
+  opacity: 1;
+}
+.welcome-light[aria-current] {
+  transform: scale(1.18);
+}
+.welcome-light:focus-visible {
+  outline: 2px solid rgb(244 238 228 / 0.7);
+  outline-offset: 1px;
+}
+.welcome-light img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  transition: opacity 0.8s ease;
+}
+.welcome-light[data-lit] img:last-child {
+  filter: drop-shadow(0 0 7px rgb(240 160 75 / 0.6));
+}
+[data-skin="azure"] .welcome-light[data-lit] img:last-child {
+  filter: drop-shadow(0 0 7px rgb(122 178 255 / 0.65));
+}
+.welcome-block {
+  position: relative;
+  width: 24px;
+  height: 24px;
+  background: var(--n-block-off) center / 100% 100% no-repeat;
+}
+.welcome-block::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--n-block) center / 100% 100% no-repeat;
+  opacity: var(--lit);
+  transition: opacity 0.4s ease;
+}
+
+/* The launchers, closer together than in Settings, so what to do next stays in view under them. */
+.welcome .launcher-rail > ul {
+  grid-template-columns: repeat(auto-fill, minmax(116px, 1fr));
+  gap: 22px 12px;
+}
+.welcome .launcher-plaque {
+  min-height: 128px;
+  gap: 6px;
+  padding: 14px 8px 11px;
+}
+.welcome .launcher-name {
+  font-size: 14px;
+  line-height: 1.2;
+  white-space: normal;
+}
+/* Native's panel is wide and low: its looks go in one row, with its worlds and blocks under them. */
+.welcome[data-place="native"] [role="radiogroup"][aria-label="Interface"] {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+@media (max-height: 760px) {
+  .welcome .launcher-rail > ul {
+    row-gap: 16px;
+  }
+  .welcome .launcher-plaque {
+    min-height: 112px;
+    padding-block: 11px 8px;
+  }
+  .welcome .launcher-plaque > :first-child {
+    scale: 0.86;
+  }
+}

@@ -11,6 +11,8 @@ mod game_fixes;
 mod hosting;
 mod imports;
 mod instance_page;
+mod album;
+mod launchers;
 mod library;
 mod logs;
 mod multiplayer;
@@ -819,6 +821,11 @@ async fn play(
         Some(&instance_name),
         &format!("Launching \"{instance_name}\" ({instance_label_text}, {} MB RAM{quick_play_summary})", options.memory_mb),
     );
+    // What's been counted in its worlds so far, to know afterwards what this session added.
+    let before = {
+        let (app, game_dir) = (app.clone(), options.game_dir.clone());
+        tauri::async_runtime::spawn_blocking(move || library::before_session(&app, &game_dir)).await.unwrap_or_default()
+    };
     // When the game window came up (0 until it does), for the journal.
     let started_at = AtomicI64::new(0);
     let download_logged = std::sync::atomic::AtomicBool::new(false);
@@ -1144,9 +1151,10 @@ async fn play(
                     _ => None,
                 };
                 let prefs = settings.journal.clone();
+                let player = options.account.uuid.clone();
                 let ended = now_ms();
                 let _ = tauri::async_runtime::spawn_blocking(move || {
-                    library::after_session(&app, &instance, &game_dir, started, ended, crashed, server.as_deref(), &prefs, &|update| {
+                    library::after_session(&app, &instance, &game_dir, started, ended, crashed, server.as_deref(), &before, &player, &prefs, &|update| {
                         report_launch(&app, &id, update)
                     });
                 })
@@ -2138,6 +2146,8 @@ fn main() {
         .manage(sync::SyncHub::default())
         .manage(hosting::Hosting::default())
         .manage(spectate::Spectate::default())
+        .manage(album::Studio::default())
+        .manage(launchers::Launchers::default())
         .setup(move |app| {
             let setup_start = Instant::now();
             let data = app.path().app_data_dir()?;
@@ -2286,6 +2296,11 @@ fn main() {
             library::open_world_folder,
             library::import_world,
             library::import_world_paths,
+            launchers::find_launchers,
+            launchers::pick_launcher_folder,
+            launchers::measure_launchers,
+            launchers::import_from_launchers,
+            launchers::stop_launcher_import,
             library::export_world,
             library::delete_world,
             library::get_screenshots,
@@ -2358,6 +2373,14 @@ fn main() {
             server_chat::forget_server_chat,
             server_chat::set_server_chat_shared,
             server_chat::set_server_chat_silenced,
+            album::album_due,
+            album::album_open,
+            album::album_chunks,
+            album::album_keep,
+            album::album_close,
+            album::album_pictures,
+            album::album_bytes,
+            album::album_forget,
             spectate::spectate_open,
             spectate::spectate_chunks,
             spectate::spectate_now,

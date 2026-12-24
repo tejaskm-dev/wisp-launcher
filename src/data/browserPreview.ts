@@ -4,6 +4,13 @@
 
 import { DEFAULT_SETTINGS } from "./defaults";
 import type {
+  AlbumPictures,
+  Spot,
+  Tally,
+  FoundLauncher,
+  LauncherImportOutcome,
+  SetupSizes,
+  SetupWish,
   ModAction,
   ModeratedServer,
   ModView,
@@ -460,6 +467,68 @@ export async function deleteInstance(id: string): Promise<void> {
   writeStorage("wisp.preview.instances", listInstances().filter((instance) => instance.id !== id));
 }
 
+// ── Other launchers: made-up ones to look at the screen with (localStorage "wisp.preview.launchers" = "none" for an empty computer) ──
+
+const LAUNCHERS: FoundLauncher[] = [
+  ["official", "Minecraft Launcher", [["Minecraft", "26.3", "vanilla", 6, 0]]],
+  ["prism", "Prism Launcher", [["Create: Above and Beyond", "1.16.5", "forge", 1, 143], ["Fabulously Optimized", "26.3", "fabric", 3, 61], ["Snapshot tests", "26.4", "vanilla", 0, 0]]],
+  ["modrinth", "Modrinth App", [["Cobblemon", "1.21.1", "fabric", 2, 88]]],
+  ["curse-forge", "CurseForge", [["All the Mods 10", "1.21.1", "neoforge", 4, 471], ["RLCraft", "1.12.2", "forge", 1, 169]]],
+  ["at-launcher", "ATLauncher", []],
+].map(([kind, name, setups]) => ({
+  id: kind as string,
+  kind: kind as string,
+  name: name as string,
+  folder: `/preview/${kind as string}`,
+  icon: null,
+  sameAs: null,
+  setups: (setups as [string, string, Loader, number, number][]).map(([title, gameVersion, loader, worlds, mods], index) => ({
+    id: `/preview/${kind as string}/${title}`,
+    name: title,
+    gameVersion,
+    loader,
+    loaderVersion: null,
+    icon: null,
+    lastPlayed: Date.now() - (index + 1) * 86_400_000 * 3,
+    worlds: Array.from({ length: worlds }, (_, world) => ({ folder: `World ${world}`, name: ["Cherry Hills", "Old survival", "Redstone lab", "Skyblock", "With friends", "Test"][world % 6], lastPlayed: Date.now() - (world + 1) * 86_400_000 })),
+    mods,
+    packs: mods ? 3 : 1,
+    screenshots: 12,
+    servers: 2,
+    settings: true,
+  })),
+}));
+
+let stopped = false;
+export async function findLaunchers(): Promise<{ launchers: FoundLauncher[]; already: Record<string, string> }> {
+  await new Promise((resolve) => setTimeout(resolve, 700));
+  if (localStorage.getItem("wisp.preview.launchers") === "none") return { launchers: [], already: {} };
+  const shared: FoundLauncher = { ...LAUNCHERS[0], id: "lunar", kind: "lunar", name: "Lunar Client", sameAs: "official", setups: [] };
+  return { launchers: [LAUNCHERS[0], shared, ...LAUNCHERS.slice(1)], already: { [LAUNCHERS[1].setups[2].id]: "somewhere" } };
+}
+export async function measureLaunchers(): Promise<Record<string, SetupSizes>> {
+  await new Promise((resolve) => setTimeout(resolve, 900));
+  return Object.fromEntries(LAUNCHERS.flatMap((launcher) => launcher.setups).map((setup) => [setup.id, { worlds: Object.fromEntries(setup.worlds.map((world) => [world.folder, 310_000_000])), mods: setup.mods * 2_400_000, packs: 90_000_000, screenshots: 14_000_000 }]));
+}
+export async function importFromLaunchers(wishes: SetupWish[]): Promise<LauncherImportOutcome[]> {
+  stopped = false;
+  const outcomes: LauncherImportOutcome[] = [];
+  for (const [index, wish] of wishes.entries()) {
+    const setup = LAUNCHERS.flatMap((launcher) => launcher.setups).find((one) => one.id === wish.setup)!;
+    for (let step = 0; step <= 20 && !stopped; step++) {
+      window.dispatchEvent(new CustomEvent("wisp-launcher-import", { detail: { setup: wish.setup, index, count: wishes.length, doneBytes: step * 1e8, totalBytes: 2e9 } }));
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    }
+    if (stopped) break;
+    const instance = createInstance({ name: wish.name ?? setup.name, gameVersion: setup.gameVersion ?? "26.3", loader: setup.loader, loaderVersion: setup.loader === "vanilla" ? null : "1.0", icon: null } as NewInstance);
+    outcomes.push({ setup: wish.setup, instance: await instance, worlds: wish.worlds.length, problems: index === 1 ? ["Old survival is open in Minecraft. Close it, then bring it over."] : [] });
+  }
+  return outcomes;
+}
+export async function stopLauncherImport(): Promise<void> {
+  stopped = true;
+}
+
 export async function needsDesktop(what: string): Promise<never> {
   throw new Error(`${what} needs the desktop app. Run pnpm tauri dev.`);
 }
@@ -624,7 +693,42 @@ export async function loaderTags(): Promise<LoaderTag[]> {
 
 // ── Journal: the preview keeps notes (nothing else happens in a browser) ──
 
-const readJournal = () => readStorage<JournalEntry[]>("wisp.preview.journal", []);
+const readJournal = () => [...readStorage<JournalEntry[]>("wisp.preview.journal", []), ...sampleSessions()];
+
+const SAMPLE_VIEWS = import.meta.glob<string>("../assets/{native/views/{birch,coast,mesa,river,snow}.webp,art/world-*.jpg}", { eager: true, import: "default" });
+const sampleView = (name: string) => Object.entries(SAMPLE_VIEWS).find(([path]) => path.includes(name))?.[1];
+/** An album to look at: `localStorage["wisp.preview.album"] = "on"`. */
+const SAMPLE_DAYS: { ago: number; hours: number; world?: string; server?: string; view?: string; note?: string; tally?: Tally; left?: Spot }[] = [
+  { ago: 1, hours: 2.23, world: "Cherry Hills", view: "sakura", note: "Finished the bridge. Next: roof for the tower.", left: { dimension: "minecraft:overworld", at: [128, 71, -203] }, tally: { mined: 412, mostMined: "minecraft:cherry_log", travelled: 1830, deaths: 3, mobs: 24, advancements: ["Stone Age", "Sweet Dreams"] } },
+  { ago: 3, hours: 1.1, world: "Frostpeak", view: "frostpeak", left: { dimension: "minecraft:overworld", at: [-840, 122, 51] }, tally: { mined: 96, mostMined: "minecraft:snow_block", travelled: 5210, deaths: 0, mobs: 3 } },
+  { ago: 5, hours: 3.4, server: "play.lanternside.net" },
+  { ago: 8, hours: 0.7, world: "Cherry Hills", view: "river", left: { dimension: "minecraft:the_nether", at: [16, 64, -25] }, tally: { mined: 1204, mostMined: "minecraft:netherrack", travelled: 940, deaths: 1, mobs: 41, advancements: ["We Need to Go Deeper"] } },
+  { ago: 12, hours: 4.2, world: "Treehouse", view: "treehouse", note: "Found a village past the birch forest." },
+  { ago: 14, hours: 1.6, world: "Cherry Hills", view: "birch" },
+  { ago: 17, hours: 0.9, world: "Red Mesa", view: "mesa" },
+  { ago: 21, hours: 2.8, world: "Cherry Hills", view: "coast" },
+  { ago: 26, hours: 1.2, world: "Long Winter", view: "snow" },
+  { ago: 31, hours: 2, world: "Untitled" },
+];
+
+function sampleSessions(): JournalEntry[] {
+  if (localStorage.getItem("wisp.preview.album") !== "on") return [];
+  const evening = new Date().setHours(22, 40, 0, 0);
+  return SAMPLE_DAYS.flatMap((day, index) => {
+    const at = evening - day.ago * 86_400_000;
+    const about = { instanceId: "sample", world: day.world ?? null };
+    const session: JournalEntry = {
+      id: `sample-${index}`,
+      at,
+      ...about,
+      event: { kind: "session", startedAt: at - day.hours * 3_600_000, endedAt: at, crashed: false, worlds: day.world ? [day.world] : [], newWorlds: [], screenshots: [], servers: day.server ? [day.server] : [], device: "This computer", label: "Fabric 26.3", tally: day.tally, leftAt: day.left },
+    };
+    return day.note ? [session, { id: `sample-note-${index}`, at: at + 1000, ...about, event: { kind: "note" as const, text: day.note, session: session.id } }] : [session];
+  });
+}
+
+export const albumPictures = async (): Promise<Record<string, AlbumPictures>> =>
+  localStorage.getItem("wisp.preview.album") !== "on" ? {} : Object.fromEntries(SAMPLE_DAYS.flatMap((day, index) => (day.view ? [[`sample-${index}`, { spot: sampleView(day.view), home: day.world === "Cherry Hills" ? sampleView(day.view) : undefined }]] : [])));
 
 export async function journal(query: JournalQuery): Promise<JournalEntry[]> {
   return simulate(async () =>
@@ -642,7 +746,7 @@ export async function addNote(instanceId: string | null, world: string | null, t
   const trimmed = text.trim().slice(0, 2000);
   if (!trimmed) throw new Error("a note can't be empty");
   const entry: JournalEntry = { id: `${Date.now().toString(16)}${Math.random().toString(16).slice(2, 10)}`, at: Date.now(), instanceId, world, event: { kind: "note", text: trimmed } };
-  writeStorage("wisp.preview.journal", [...readJournal(), entry]);
+  writeStorage("wisp.preview.journal", [...readStorage<JournalEntry[]>("wisp.preview.journal", []), entry]);
   return entry;
 }
 

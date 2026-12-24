@@ -1,6 +1,7 @@
 //! Wisp's launcher logic. It has no UI code, so the Tauri app (and later a CLI) can share it.
 
 pub mod accounts;
+pub mod album;
 pub mod applog;
 pub mod cleanup;
 pub mod codes;
@@ -22,6 +23,9 @@ pub mod instances;
 pub mod inventory;
 pub mod journal;
 pub mod launch;
+/// There are no other launchers on a phone.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub mod launchers;
 pub mod loaders;
 pub mod modpack;
 pub mod modrinth;

@@ -407,6 +407,9 @@ mod tests {
             servers: vec!["play.example.net".into()],
             device: "Mac".into(),
             label: "Fabric 26.3".into(),
+            tally: None,
+            left_at: None,
+            hosted: None,
         };
         journal.append(Some(&instance.id), None, 2, session).unwrap();
         journal.append(Some(&instance.id), Some("Island"), 3, Event::Note { text: "Find the village".into(), session: None }).unwrap();

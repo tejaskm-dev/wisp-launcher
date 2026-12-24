@@ -1,8 +1,6 @@
 import { Shirt, Shuffle } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { getSkins } from "../../data/api";
-import type { SkinModel } from "../../data/types";
 import { loadItem } from "../../lib/skinRender/items";
 import { SHOTS, type PoseName } from "../../lib/skinRender/poses";
 import { renderStill, type Scene } from "../../lib/skinRender/render";
@@ -10,8 +8,7 @@ import { keptStill, stillKey } from "../../lib/skinRender/stills";
 import { normalizeSkin } from "../../lib/skinRender/voxels";
 import { preloadSkinsPage } from "../../lib/preload";
 import { useApp } from "../../state/AppContext";
-import { skinSource } from "../skins/skinSource";
-import { makeDefaultSkin } from "../skins/skinTexture";
+import { useWorn } from "../skins/useWorn";
 import { NATIVE_LIGHT } from "./nativeLight";
 
 /** The order a click goes through them; Home starts at the table, the play box. */
@@ -44,41 +41,6 @@ const fitted = (pose: PoseName, room: number, width: number) => {
   const shot = SHOTS[pose].home;
   return Math.round(Math.min(tall(pose, room), (width * Math.min(1, shot.line)) / shot.aspect));
 };
-
-interface Worn {
-  source: string | HTMLCanvasElement;
-  model: SkinModel;
-  key: string;
-}
-
-/** The skin you wear (Skins, then Wear), with its model; Wisp's own until you add one. */
-function useWorn(): Worn | null {
-  const [worn, setWorn] = useState<Worn | null>(null);
-  useEffect(() => {
-    let active = true;
-    const load = async () => {
-      let next: Worn;
-      try {
-        const library = await getSkins();
-        const skin = library.skins.find((candidate) => candidate.id === library.active);
-        next = skin ? { source: await skinSource(skin), model: skin.model, key: `${skin.id}:${skin.updated}` } : wisp();
-      } catch {
-        next = wisp();
-      }
-      if (active) setWorn((current) => (current?.key === next.key ? current : next));
-    };
-    void load();
-    window.addEventListener("wisp:skins-changed", load);
-    return () => {
-      active = false;
-      window.removeEventListener("wisp:skins-changed", load);
-    };
-  }, []);
-  return worn;
-}
-
-let wispSkin: HTMLCanvasElement | null = null;
-const wisp = (): Worn => ({ source: (wispSkin ??= makeDefaultSkin(false)), model: "classic", key: "wisp" });
 
 async function pixelsOf(source: string | HTMLCanvasElement): Promise<ImageData> {
   if (typeof source !== "string") return normalizeSkin(source);

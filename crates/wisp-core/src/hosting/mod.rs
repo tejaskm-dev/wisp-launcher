@@ -103,6 +103,9 @@ pub struct HostedServer {
     /// Start it whenever Wisp opens.
     #[serde(default, skip_serializing_if = "is_false")]
     pub start_with_wisp: bool,
+    /// The host wants pictures of this server's world in their Journal too.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub pictures: bool,
     /// Restart it every so many hours while it runs (players are warned first).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restart_every_hours: Option<u32>,
@@ -292,6 +295,7 @@ impl ServerStore {
             software: request.software.filter(|_| request.loader == Loader::Vanilla),
             start_with_wisp: false,
             restart_every_hours: None,
+            pictures: false,
             aikar_flags: false,
             jvm_args: None,
             java_major: None,

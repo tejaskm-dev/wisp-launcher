@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use serde::{Deserialize, Serialize};
 
+use crate::album::{Spot, Tally};
 use crate::snapshots::SnapshotReason;
 
 const EVENTS: &str = "events.jsonl";
@@ -55,6 +56,15 @@ pub enum Event {
         device: String,
         /// The instance as people know it, e.g. "Fabric 26.3".
         label: String,
+        /// What was done in it, where the game's own statistics are on this computer.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tally: Option<Tally>,
+        /// Where the player stood at the end.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        left_at: Option<Spot>,
+        /// The one of this computer's own servers it was played on.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hosted: Option<String>,
     },
     Note {
         text: String,
@@ -391,6 +401,9 @@ mod tests {
             servers: vec![],
             device: "Mac".into(),
             label: "Fabric 26.3".into(),
+            tally: None,
+            left_at: None,
+            hosted: None,
         };
         journal.append(Some("fabric"), None, 61_000, session).unwrap();
         let note = journal

@@ -113,7 +113,7 @@ pub async fn spectate_open(id: String, dimension: String, app: AppHandle) -> Res
     .await
 }
 
-fn jars(folder: &std::path::Path) -> Vec<std::path::PathBuf> {
+pub(crate) fn jars(folder: &std::path::Path) -> Vec<std::path::PathBuf> {
     let mut jars: Vec<_> = std::fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path()).filter(|path| path.extension().is_some_and(|kind| kind == "jar")).collect();
     jars.sort();
     jars

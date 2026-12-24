@@ -9,6 +9,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
+use wisp_core::album::{self, Before};
 use wisp_core::home::instance_label;
 use wisp_core::instances::Instance;
 use wisp_core::journal::{self, Entry, Event, JournalQuery};
@@ -459,6 +460,12 @@ pub async fn delete_restore_point(id: String, app: AppHandle, paths: State<'_, P
 
 // ── After a game closes ──
 
+/// What the game had counted in every world this instance can play in, before it starts.
+pub fn before_session(app: &AppHandle, game_dir: &Path) -> Before {
+    let own = worlds::list(game_dir).into_iter().filter_map(|world| worlds::world_dir(game_dir, &world.folder));
+    Before::of(own.chain(crate::hosting::own_worlds(app)))
+}
+
 /// Writes the session to the journal, then takes restore points of the worlds that were played
 /// (reporting "saving" while it does). Runs on a blocking thread.
 #[allow(clippy::too_many_arguments)]
@@ -470,6 +477,8 @@ pub fn after_session(
     ended_at: i64,
     crashed: bool,
     server: Option<&str>,
+    before: &Before,
+    player: &str,
     prefs: &JournalPrefs,
     report: &dyn Fn(LaunchUpdate),
 ) {
@@ -488,6 +497,23 @@ pub fn after_session(
         [world] => Some(world.clone()),
         _ => None,
     };
+    // What was done, and where it ended: in the worlds played, or on a server of this computer's.
+    let hosted = facts.servers.iter().find_map(|address| crate::hosting::own_server(app, address));
+    let own = hosted.as_ref().map(|(_, world)| world.clone());
+    let who = own.as_ref().map(|_| player);
+    let played: Vec<PathBuf> = match own {
+        Some(world) => {
+            // The server writes down what a player did as they leave, which is just now.
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            vec![world]
+        }
+        None => facts.worlds.iter().filter_map(|folder| worlds::world_dir(game_dir, folder)).collect(),
+    };
+    let mut tally = album::since(before, &played, who);
+    if let Some(tally) = &mut tally {
+        album::name_advancements(&mut tally.advancements, &paths.game_files().jar_of(&instance.game_version));
+    }
+    let left_at = played.first().and_then(|world| album::left_at(world, who));
     let session = Event::Session {
         started_at,
         ended_at,
@@ -498,6 +524,9 @@ pub fn after_session(
         servers: facts.servers,
         device: device::DeviceInfo::current().name,
         label: instance_label(instance),
+        tally,
+        left_at,
+        hosted: hosted.map(|(id, _)| id),
     };
     let _ = journal.append(Some(&instance.id), only_world.as_deref(), ended_at, session);
     journal_changed(app);

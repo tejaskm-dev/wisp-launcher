@@ -178,6 +178,27 @@ pub(crate) fn record_of(app: &AppHandle, id: &str) -> Result<(HostedServer, Path
     store.get(id).zip(store.dir_of(id)).ok_or_else(|| GONE.to_string())
 }
 
+/// The worlds of this computer's servers.
+pub(crate) fn own_worlds(app: &AppHandle) -> Vec<PathBuf> {
+    let store = store(&app.state::<Paths>());
+    store.list().iter().filter_map(|server| Some(store.dir_of(&server.id)?.join(world::WORLD))).collect()
+}
+
+/// Which of this computer's servers an address the game joined is, and its world. (An address on
+/// this computer can also be a friend's server that Wisp brings here: the port tells.)
+pub(crate) fn own_server(app: &AppHandle, address: &str) -> Option<(String, PathBuf)> {
+    use wisp_core::servers::{ServerAddress, address_key};
+    let store = store(&app.state::<Paths>());
+    let joined = ServerAddress::parse(address).ok()?;
+    let here = ["127.0.0.1", "localhost"].contains(&joined.host.as_str());
+    let own = store.list().into_iter().find(|server| {
+        let same_port = || store.port_of(&server.id) == Some(joined.port.unwrap_or(25565));
+        (here && same_port()) || server.address.as_deref().and_then(address_key).is_some_and(|own| Some(own) == address_key(address))
+    })?;
+    let world = store.dir_of(&own.id)?.join(world::WORLD);
+    Some((own.id, world))
+}
+
 /// Restore points of servers' worlds, kept apart from the instances' ones.
 fn restore_points(paths: &Paths) -> Snapshots {
     Snapshots::new(paths.data.join("servers").join(".restore-points"))
@@ -1015,6 +1036,7 @@ pub struct ServerChanges {
     /// The address people join from anywhere (empty takes it away).
     address: Option<String>,
     start_with_wisp: Option<bool>,
+    pictures: Option<bool>,
     /// 0 turns scheduled restarts off.
     restart_every_hours: Option<u32>,
     aikar_flags: Option<bool>,
@@ -1054,6 +1076,9 @@ pub async fn update_hosted_server(id: String, changes: ServerChanges, app: AppHa
             }
             if let Some(start) = changes.start_with_wisp {
                 server.start_with_wisp = start;
+            }
+            if let Some(pictures) = changes.pictures {
+                server.pictures = pictures;
             }
             if let Some(hours) = changes.restart_every_hours {
                 server.restart_every_hours = (hours > 0).then_some(hours.min(168));

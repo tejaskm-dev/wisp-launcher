@@ -1,0 +1,136 @@
+/* The Journal's album, a different one in every look (WispAlbum, AzureAlbum, NativeAlbum, ClassicAlbum). */
+
+.album-arrives {
+  animation: album-arrives 0.5s ease-out both;
+}
+@keyframes album-arrives {
+  from { opacity: 0; }
+}
+
+/* ── Wisp: a book on a desk ── */
+
+.album-desk {
+  background: url("../../../assets/journal/desk.webp") 0 0 / 1521px auto repeat;
+  box-shadow: inset 0 0 220px 40px rgb(8 5 3 / 0.72);
+}
+.album-book {
+  aspect-ratio: 1977 / 943;
+  /* As wide as leaves the days below it in the window. */
+  max-width: max(560px, calc((100vh - 400px) * 2.097));
+}
+.album-lying {
+  filter: drop-shadow(0 3px 2px rgb(0 0 0 / 0.55)) drop-shadow(0 16px 18px rgb(0 0 0 / 0.5));
+}
+.album-label {
+  background: linear-gradient(90deg, #f0e0c2 0%, #efdfc1 62%, rgb(239 223 193 / 0.9) 74%, rgb(239 223 193 / 0) 100%);
+  mask-image: linear-gradient(to top, #000 86%, transparent);
+}
+.album-paper {
+  background: linear-gradient(90deg, #e9d8b8, #f1e3c8 18%, #eddcbd 78%, #c9b08c);
+}
+.album-spine {
+  background: linear-gradient(90deg, transparent, rgb(58 33 16 / 0.12) 30%, rgb(38 20 9 / 0.5) 49.4%, rgb(24 12 5 / 0.72) 50%, rgb(38 20 9 / 0.42) 50.6%, rgb(255 240 210 / 0.1) 62%, transparent);
+}
+.album-holder {
+  border: 0 solid transparent;
+  border-image: url("../../../assets/journal/holder.webp") 103 fill / 52px round;
+  background-image: var(--paint-border-image);
+  filter: drop-shadow(0 2px 2px rgb(0 0 0 / 0.5)) drop-shadow(0 12px 16px rgb(0 0 0 / 0.45));
+}
+.album-card {
+  filter: drop-shadow(0 2px 3px rgb(0 0 0 / 0.5));
+}
+.album-card[aria-current="true"] {
+  filter: drop-shadow(0 6px 7px rgb(0 0 0 / 0.55));
+}
+
+/* ── Azure: a hanging scroll, and plaques on a cord ── */
+
+.album-scroll {
+  height: clamp(320px, calc(100vh - 478px), 640px);
+  filter: drop-shadow(0 18px 26px rgb(2 4 20 / 0.55));
+}
+.album-mount {
+  border: 0 solid transparent;
+  border-image: url("../../../assets/azure/kit/cloth.webp") 24 fill / 16px round;
+  background-image: var(--paint-border-image);
+  padding: 26px 24px 28px;
+}
+.album-washi {
+  background:
+    radial-gradient(120% 80% at 20% 0%, rgb(255 255 255 / 0.55), transparent 60%),
+    linear-gradient(170deg, #e3e9ff, #cdd7fb 60%, #bfcbf6);
+  clip-path: polygon(0 0.6%, 12% 0, 31% 0.8%, 55% 0.1%, 78% 0.9%, 100% 0.2%, 99.2% 22%, 100% 47%, 99.1% 71%, 100% 99.5%, 74% 100%, 48% 99.2%, 22% 100%, 0 99.3%, 0.9% 68%, 0 40%, 0.8% 18%);
+}
+.album-cord {
+  background: url("../../../assets/azure/kit/rope.webp") left center / auto 100% repeat-x;
+  filter: drop-shadow(0 3px 3px rgb(0 0 0 / 0.5));
+}
+.album-plaque {
+  transform-origin: 50% 12px;
+}
+.album-plaque:hover {
+  animation: album-sway 1.5s ease-out;
+}
+.album-plank {
+  border: 0 solid transparent;
+  border-image: url("../../../assets/azure/kit/plank.webp") 18 22 fill / 9px 11px stretch;
+  background-image: var(--paint-border-image);
+  padding: 9px 10px 8px;
+  filter: drop-shadow(0 6px 7px rgb(0 0 0 / 0.45));
+}
+@keyframes album-sway {
+  20% { transform: rotate(2.6deg); }
+  45% { transform: rotate(-1.9deg); }
+  68% { transform: rotate(1deg); }
+  86% { transform: rotate(-0.4deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .album-plaque:hover { animation: none; }
+}
+
+/* ── Native: the game's own view ── */
+
+.album-view {
+  height: max(460px, calc(100vh - 236px));
+}
+.album-view::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border: 0 solid transparent;
+  border-image: var(--n-panel) var(--n-panel-cut) / var(--n-panel-size) round;
+  background-image: var(--paint-border-image);
+}
+.album-hud {
+  text-shadow: 0 2px 0 rgb(0 0 0 / 0.55);
+}
+.album-hotbar {
+  background: rgb(0 0 0 / 0.5);
+  box-shadow: 0 0 0 2px rgb(0 0 0 / 0.55);
+}
+.album-slot {
+  border: 0 solid transparent;
+  border-image: var(--n-block) 34 fill / 10px stretch;
+  background-image: var(--paint-border-image);
+}
+.album-slot[aria-current="true"] {
+  box-shadow:
+    0 0 0 3px #fff,
+    0 0 0 5px rgb(0 0 0 / 0.6);
+}
+.album-xp {
+  background: rgb(0 0 0 / 0.6);
+  box-shadow: 0 0 0 2px rgb(0 0 0 / 0.55);
+}
+.album-xp > span {
+  background: var(--n-fill) left center / auto 100% repeat-x;
+  box-shadow: 0 0 10px rgb(var(--n-lit) / 0.6);
+}
+
+/* ── Classic: a big quiet picture ── */
+
+.album-film {
+  height: clamp(340px, calc(100vh - 370px), 760px);
+}

@@ -333,6 +333,7 @@ mod tests {
             software: None,
             start_with_wisp: false,
             restart_every_hours: None,
+            pictures: false,
             aikar_flags: false,
             jvm_args: None,
             java_major: None,

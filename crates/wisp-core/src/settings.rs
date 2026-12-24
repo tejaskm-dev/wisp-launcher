@@ -206,6 +206,9 @@ pub struct JournalPrefs {
     pub keep_restore_points: u32,
     /// Offer to leave a note about the world when the game closes.
     pub ask_for_note: bool,
+    /// Draw pictures of the player's worlds for the Journal. Off until they ask for it: their
+    /// worlds are their own business.
+    pub pictures: bool,
 }
 
 impl Default for JournalPrefs {
@@ -214,6 +217,7 @@ impl Default for JournalPrefs {
             auto_restore_points: true,
             keep_restore_points: 10,
             ask_for_note: true,
+            pictures: false,
         }
     }
 }
@@ -250,6 +254,8 @@ impl Default for LogPrefs {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
+    /// The welcome has been through (or skipped), so Wisp opens straight on its pages.
+    pub welcomed: bool,
     pub intro: IntroMode,
     pub sidebar_collapsed: bool,
     pub start_page: StartPage,
@@ -287,6 +293,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            welcomed: false,
             intro: IntroMode::Full,
             sidebar_collapsed: false,
             start_page: StartPage::Home,
@@ -407,6 +414,10 @@ fn migrate(mut value: serde_json::Value) -> serde_json::Value {
         let mode = if close { "hide" } else { "keep-open" };
         fields.insert("whilePlaying".into(), mode.into());
     }
+    // Settings saved before there was a welcome: this isn't somebody's first time.
+    if let Some(fields) = value.as_object_mut() {
+        fields.entry("welcomed").or_insert(true.into());
+    }
     value
 }
 
@@ -417,6 +428,20 @@ mod tests {
     fn temp_file(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!("wisp-settings-{name}-{}", std::process::id()));
         (dir.join("settings.json"), dir)
+    }
+
+    #[test]
+    fn only_a_new_computer_gets_the_welcome() {
+        let (path, dir) = temp_file("welcome");
+        assert!(!Settings::load(&path).welcomed);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&path, br#"{"memoryMb": 6144}"#).unwrap();
+        let settings = Settings::load(&path);
+        assert!(settings.welcomed);
+        assert_eq!(settings.memory_mb, 6144);
+        std::fs::write(&path, br#"{"welcomed": false}"#).unwrap();
+        assert!(!Settings::load(&path).welcomed);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

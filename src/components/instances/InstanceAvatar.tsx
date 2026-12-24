@@ -37,7 +37,8 @@ export function InstanceAvatar({ instance, className }: { instance: Pick<Instanc
   if (builtin !== null) {
     return <SpriteIcon index={builtin} className={cn("ghost-shape", className)} />;
   }
-  if (instance.icon?.startsWith("https://")) {
+  // A modpack's picture, or one that came along from another launcher.
+  if (instance.icon?.startsWith("https://") || instance.icon?.startsWith("data:image/")) {
     // The ghost's body is the top-left 56/64 of the tile (the rest is where its tail flicks out),
     // so a downloaded picture fits the body rather than being cut off at the right and bottom.
     return (

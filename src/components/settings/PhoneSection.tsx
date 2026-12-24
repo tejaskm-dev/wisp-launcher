@@ -94,11 +94,13 @@ export function PhoneSection() {
   );
 }
 
-/** The code to scan. It works once: the dialog says so as soon as the phone is in. */
-function LinkDialog({ open, phones, onClose }: { open: boolean; phones: LinkedPhone[]; onClose: () => void }) {
+/**
+ * A fresh code to scan, made while `open` and thrown away after: it works once, and `linked` is the
+ * phone that used it.
+ */
+export function useLinkCode(open: boolean, phones: LinkedPhone[]) {
   const [code, setCode] = useState<CompanionCode | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
   const [expired, setExpired] = useState(false);
   const before = useRef<Set<string>>(new Set());
   const known = useRef(phones);
@@ -125,7 +127,65 @@ function LinkDialog({ open, phones, onClose }: { open: boolean; phones: LinkedPh
   }, [open, code]);
 
   const linked = open && code ? phones.find((phone) => !before.current.has(phone.id)) : undefined;
+  return { code, failure, expired, linked, make };
+}
 
+/** The code itself, with what to do when it can't be made, has run out, or can't be scanned. */
+export function LinkCode({ link, size = 264 }: { link: ReturnType<typeof useLinkCode>; size?: number }) {
+  const { code, failure, expired, linked, make } = link;
+  const [copied, setCopied] = useState(false);
+  if (linked) {
+    return (
+      <div className="mx-auto grid size-24 place-items-center rounded-full bg-moss/12 text-moss-soft">
+        <Check size={40} aria-hidden="true" />
+      </div>
+    );
+  }
+  return (
+    <div className="flex flex-col items-center gap-4">
+      {failure ? (
+        <p className="rounded-xl bg-amber/8 p-3 text-sm leading-relaxed text-amber-soft">{failure}</p>
+      ) : code ? (
+        <div className="relative">
+          {/* Dark on light with an empty edge, whatever the look: cameras need that. */}
+          <svg role="img" aria-label="Code to scan" viewBox={`-4 -4 ${code.size + 8} ${code.size + 8}`} shapeRendering="crispEdges" className="rounded-2xl bg-[#fbf7ef]" style={{ width: size, height: size, opacity: expired ? 0.12 : 1 }}>
+            <path d={code.path} fill="#14110d" />
+          </svg>
+          {expired && <p className="absolute inset-0 grid place-items-center text-sm font-bold">This code has run out</p>}
+        </div>
+      ) : (
+        <div style={{ width: size, height: size }}>
+          <Skeleton className="size-full rounded-2xl" />
+        </div>
+      )}
+      {failure || expired ? (
+        <Button icon={RefreshCw} onClick={make}>
+          {failure ? "Try again" : "New code"}
+        </Button>
+      ) : (
+        code && (
+          <Button
+            variant="secondary"
+            icon={copied ? Check : Copy}
+            onClick={() =>
+              void navigator.clipboard.writeText(code.link).then(() => {
+                setCopied(true);
+                window.setTimeout(() => setCopied(false), 1500);
+              })
+            }
+          >
+            {copied ? "Copied" : "Copy as a link instead"}
+          </Button>
+        )
+      )}
+    </div>
+  );
+}
+
+/** The code to scan. It works once: the dialog says so as soon as the phone is in. */
+function LinkDialog({ open, phones, onClose }: { open: boolean; phones: LinkedPhone[]; onClose: () => void }) {
+  const link = useLinkCode(open, phones);
+  const { linked } = link;
   return (
     <Dialog
       open={open}
@@ -134,47 +194,7 @@ function LinkDialog({ open, phones, onClose }: { open: boolean; phones: LinkedPh
       description={linked ? "Your servers and friends are on it now." : "Open Wisp on your phone and point it at this code. It works once, for ten minutes."}
       footer={linked ? <Button onClick={onClose}>Done</Button> : undefined}
     >
-      {linked ? (
-        <div className="mx-auto grid size-24 place-items-center rounded-full bg-moss/12 text-moss-soft">
-          <Check size={40} aria-hidden="true" />
-        </div>
-      ) : (
-        <div className="flex flex-col items-center gap-4">
-          {failure ? (
-            <p className="rounded-xl bg-amber/8 p-3 text-sm leading-relaxed text-amber-soft">{failure}</p>
-          ) : code ? (
-            <div className="relative">
-              {/* Dark on light with an empty edge, whatever the look: cameras need that. */}
-              <svg role="img" aria-label="Code to scan" viewBox={`-4 -4 ${code.size + 8} ${code.size + 8}`} shapeRendering="crispEdges" className="size-[264px] rounded-2xl bg-[#fbf7ef]" style={{ opacity: expired ? 0.12 : 1 }}>
-                <path d={code.path} fill="#14110d" />
-              </svg>
-              {expired && <p className="absolute inset-0 grid place-items-center text-sm font-bold">This code has run out</p>}
-            </div>
-          ) : (
-            <Skeleton className="size-[264px] rounded-2xl" />
-          )}
-          {failure || expired ? (
-            <Button icon={RefreshCw} onClick={make}>
-              {failure ? "Try again" : "New code"}
-            </Button>
-          ) : (
-            code && (
-              <Button
-                variant="secondary"
-                icon={copied ? Check : Copy}
-                onClick={() =>
-                  void navigator.clipboard.writeText(code.link).then(() => {
-                    setCopied(true);
-                    window.setTimeout(() => setCopied(false), 1500);
-                  })
-                }
-              >
-                {copied ? "Copied" : "Copy as a link instead"}
-              </Button>
-            )
-          )}
-        </div>
-      )}
+      <LinkCode link={link} />
     </Dialog>
   );
 }

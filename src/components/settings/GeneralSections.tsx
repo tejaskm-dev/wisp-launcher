@@ -87,7 +87,7 @@ export function GeneralSection({ settings, update }: SectionProps) {
 }
 
 export function AppearanceSection({ settings, update }: SectionProps) {
-  const { replayIntro } = useApp();
+  const { replayIntro, replayWelcome } = useApp();
   const sections = settings.home;
   const setSection = (key: keyof typeof sections, value: boolean) => update((current) => ({ home: { ...current.home, [key]: value } }));
   return (
@@ -122,6 +122,12 @@ export function AppearanceSection({ settings, update }: SectionProps) {
               Preview
             </button>
           </div>
+        </Row>
+        <Divider />
+        <Row label="Welcome" description="The steps from the first time you opened Wisp. Nothing you have is changed unless you change it.">
+          <Button variant="secondary" className="h-9 px-4 text-xs" onClick={replayWelcome}>
+            Go through it again
+          </Button>
         </Row>
         <Divider />
         <Row label="Motion" description={MOTION_NOTES[settings.motion]} stacked>

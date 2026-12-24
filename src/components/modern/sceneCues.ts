@@ -13,9 +13,17 @@ export interface SceneCues {
   away: boolean;
   /** 0 to 1: how far Home has scrolled down, which dims the scene under the panel. */
   dim: number;
+  /**
+   * During the welcome, how far up the steps you are: 0 at the foot, one landing for each part
+   * that's done, and LANDINGS through the gate. -1 the rest of the time.
+   */
+  climb: number;
 }
 
-let cues: SceneCues = { lookAtPlay: false, hops: 0, away: false, dim: 0 };
+/** The welcome's landings (its four parts), and one more: through the gate. */
+export const LANDINGS = 5;
+
+let cues: SceneCues = { lookAtPlay: false, hops: 0, away: false, dim: 0, climb: -1 };
 const listeners = new Set<() => void>();
 
 export function setSceneCues(patch: Partial<SceneCues> | ((current: SceneCues) => Partial<SceneCues>)) {

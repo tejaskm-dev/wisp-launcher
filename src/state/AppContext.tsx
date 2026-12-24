@@ -23,6 +23,8 @@ export interface AppContextValue {
   openNewInstance: () => void;
   /** Plays the startup animation again (the preview button in Settings). */
   replayIntro: () => void;
+  /** Goes through the welcome again (Settings, Appearance). */
+  replayWelcome: () => void;
   /** The latest launch update per instance id, for instances starting, running or just failed. */
   launches: Record<string, LaunchUpdate>;
   /** The world (its folder) each launch opens straight into, when one was asked for. */
@@ -52,6 +54,8 @@ export interface AppContextValue {
   openDiscoverFor: (instanceId: string) => void;
   /** Imports worlds (from dropped files, or a file picker), asking which instance if there's a choice. */
   importWorlds: (files?: string[] | null) => void;
+  /** Opens "Bring your stuff": everything from the other launchers on this computer. */
+  bringOver: () => void;
   /** Opens the install dialog for a project (or a specific version of it). */
   requestInstall: (target: InstallTarget) => void;
   /** Modpack installs running in the background, by job id. */

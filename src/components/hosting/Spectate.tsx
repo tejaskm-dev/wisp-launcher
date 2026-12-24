@@ -145,8 +145,13 @@ export function Spectate({ server, onClose }: { server: HostedView; onClose: () 
 
       <footer className="pointer-events-none absolute inset-x-0 bottom-0 flex flex-col items-center gap-3 p-5">
         <AnimatePresence>
+          {told?.edge && !problem && (
+            <m.p role="status" key="edge" initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 6 }} className="rounded-full bg-ink-950/70 px-4 py-2 text-sm font-bold text-cream backdrop-blur-md">
+              Nobody has explored past here yet
+            </m.p>
+          )}
           {hint && told && !told.loading && !problem && (
-            <m.p initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 6 }} className="rounded-full bg-ink-950/70 px-4 py-2 text-sm text-cream-200 backdrop-blur-md">
+            <m.p key="hint" initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 6 }} className="rounded-full bg-ink-950/70 px-4 py-2 text-sm text-cream-200 backdrop-blur-md">
               Drag to look around. W A S D to fly, Space for up, Shift for down.
             </m.p>
           )}

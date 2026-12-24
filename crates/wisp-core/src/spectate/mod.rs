@@ -107,6 +107,11 @@ impl World {
                     };
                 }
             }
+            // Begun but never finished: as good as not made, so asked for again later.
+            if around[1][1].is_none() && want.stamp == 0 {
+                drawn.push(Drawn { x: want.x, z: want.z, stamp: 0, mesh: None });
+                continue;
+            }
             let under = if everything { Under::Everything } else { want.under.map_or(Under::Nothing, |(from, to)| Under::Between(from, to)) };
             let mesh = mesh::mesh(std::array::from_fn(|z| std::array::from_fn(|x| around[z][x].as_deref())), &self.models, under);
             drawn.push(Drawn { x: want.x, z: want.z, stamp, mesh: Some((mesh.solid, mesh.clear)) });
@@ -204,15 +209,84 @@ impl World {
 
     /// Where the world begins for new players, and what time it is there.
     pub fn start(&self) -> ([i32; 3], i64) {
-        let level = crate::nbt::read_file(&self.folder.join("level.dat")).ok();
-        let data = level.as_ref().and_then(|level| level.get("Data"));
-        let number = |path: &[&str]| data.and_then(|data| data.at(path)).and_then(crate::nbt::Tag::as_i64);
-        let spawn = match data.and_then(|data| data.at(&["spawn", "pos"])) {
-            Some(crate::nbt::Tag::IntArray(at)) if at.len() == 3 => [at[0], at[1], at[2]],
-            _ => ["SpawnX", "SpawnY", "SpawnZ"].map(|key| number(&[key]).unwrap_or(0) as i32),
-        };
-        (spawn, number(&["DayTime"]).unwrap_or(6000).rem_euclid(24000))
+        beginning(&self.folder)
     }
+
+    /// Looks at another folder from here on: the same world at another time, whose blocks look
+    /// the same.
+    pub fn turn_to(&mut self, folder: &Path) {
+        self.folder = folder.to_path_buf();
+        self.chunks.clear();
+        self.been.clear();
+    }
+
+    /// Where to stand for a picture of a spot: out from it and above, on the side with the
+    /// clearest view of it. None where there's no land.
+    pub fn outlook(&mut self, dimension: &str, at: [i32; 3]) -> Option<Outlook> {
+        const OUT: f64 = 34.0;
+        let whole = |from: [f64; 3], around: f64, down: f64| Outlook { dimension: dimension.to_string(), from, around, down };
+        if dimension == "minecraft:the_nether" {
+            // Under a roof, so from inside the nearest cave there's something to see in.
+            let spot = self.clearing(dimension, at[0], at[2])?;
+            return Some(whole(std::array::from_fn(|axis| f64::from(spot[axis]) + BACK[axis] * 0.9), 0.6, 0.62));
+        }
+        let mut heights: HashMap<(i32, i32), Option<Vec<i16>>> = HashMap::new();
+        let regions = chunk::region_dir(&self.folder, dimension)?;
+        let models = &mut self.models;
+        let mut ground = |x: f64, z: f64| {
+            let (x, z) = (x.floor() as i32, z.floor() as i32);
+            let tops = heights.entry((x >> 4, z >> 4)).or_insert_with(|| chunk::read(&regions, x >> 4, z >> 4, models).map(|chunk| chunk.top.to_vec()));
+            tops.as_ref().map(|tops| tops[(x & 15) as usize + (z & 15) as usize * 16]).filter(|top| *top != i16::MIN).map(f64::from)
+        };
+        let (x, z) = (f64::from(at[0]) + 0.5, f64::from(at[2]) + 0.5);
+        let floor = ground(x, z)?;
+        let mut best: Option<(f64, Outlook)> = None;
+        for turn in 0..12 {
+            let around = 0.6 + f64::from(turn) * std::f64::consts::TAU / 12.0;
+            let (east, south) = (around.sin(), -around.cos());
+            let below = ground(x + east * OUT, z + south * OUT);
+            let rise = (below.unwrap_or(floor) + 9.0 - floor).clamp(15.0, 44.0);
+            let mut faults = (rise - 15.0) * 0.25;
+            for step in 1..=16 {
+                let part = f64::from(step) / 16.0;
+                match ground(x + east * OUT * part, z + south * OUT * part) {
+                    Some(top) if top + 1.0 > floor + 1.0 + rise * part => faults += 4.0,
+                    None => faults += 1.0,
+                    _ => {}
+                }
+            }
+            // Land behind it as well, rather than the edge of what's been made.
+            faults += (1..=6).filter(|far| ground(x - east * 16.0 * f64::from(*far), z - south * 16.0 * f64::from(*far)).is_none()).count() as f64 * 2.0;
+            if best.as_ref().is_none_or(|(least, _)| faults < *least) {
+                best = Some((faults, whole([x + east * OUT, floor + 1.0 + rise, z + south * OUT], around, (rise / OUT).atan() * 0.8)));
+            }
+        }
+        best.map(|(_, outlook)| outlook)
+    }
+}
+
+/// Where the camera is for a picture, and how it's turned: around (0 looks south) and down, in
+/// radians, as src/spectate/view.ts has it.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Outlook {
+    pub dimension: String,
+    pub from: [f64; 3],
+    pub around: f64,
+    pub down: f64,
+}
+
+/// Where a world begins for new players, and what time it is there.
+pub fn beginning(folder: &Path) -> ([i32; 3], i64) {
+    let level = crate::nbt::read_file(&folder.join("level.dat")).ok();
+    let data = level.as_ref().and_then(|level| level.get("Data"));
+    let number = |path: &[&str]| data.and_then(|data| data.at(path)).and_then(crate::nbt::Tag::as_i64);
+    let spawn = match data.and_then(|data| data.at(&["spawn", "pos"])) {
+        Some(crate::nbt::Tag::IntArray(at)) if at.len() == 3 => [at[0], at[1], at[2]],
+        _ => ["SpawnX", "SpawnY", "SpawnZ"].map(|key| number(&[key]).unwrap_or(0) as i32),
+    };
+    // Since 26.1 the time is in a file of its own.
+    let clock = || crate::nbt::read_file(&folder.join("data/minecraft/world_clocks.dat")).ok()?.at(&["data", "minecraft:overworld", "total_ticks"])?.as_i64();
+    (spawn, number(&["DayTime"]).or_else(clock).unwrap_or(6000).rem_euclid(24000))
 }
 
 /// Squeezes what `pack` made, for the way to a phone (zlib). The corners go byte by byte, all

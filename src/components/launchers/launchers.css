@@ -1,0 +1,148 @@
+/* The launchers found on this computer: plaques hung from a cord, like the wishes left at a
+   shrine. A chosen one is fresh parchment with a red seal; the others are bare walnut. */
+
+.launcher-rail {
+  position: relative;
+  padding-top: 4px;
+}
+.launcher-hang {
+  position: relative;
+  transform-origin: 50% 0;
+}
+.launcher-plaque {
+  position: relative;
+  display: flex;
+  width: 100%;
+  height: 100%;
+  min-height: 158px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  padding: 18px 12px 15px;
+  border: 1px solid rgb(244 238 228 / 0.1);
+  border-radius: 20px;
+  background: rgb(244 238 228 / 0.03);
+  color: var(--color-cream);
+  text-align: center;
+  transition:
+    transform 0.25s cubic-bezier(0.16, 1, 0.3, 1),
+    background-color 0.2s ease,
+    color 0.2s ease,
+    filter 0.2s ease;
+}
+.launcher-plaque:enabled:hover {
+  transform: translateY(-3px);
+}
+.launcher-plaque:enabled:active {
+  transform: translateY(0) scale(0.985);
+}
+.launcher-plaque:focus-visible {
+  outline: 2px solid rgb(244 238 228 / 0.7);
+  outline-offset: 4px;
+}
+.launcher-plaque:disabled {
+  opacity: 0.5;
+}
+.launcher-plaque[aria-pressed="true"] {
+  background: var(--color-cream);
+  color: var(--color-ink-900);
+}
+.launcher-note {
+  font-size: 12px;
+  line-height: 1.35;
+  opacity: 0.72;
+}
+.launcher-letter {
+  border-radius: 14px;
+  background: rgb(127 100 70 / 0.22);
+}
+.launcher-seal {
+  position: absolute;
+  top: -10px;
+  right: -7px;
+  display: grid;
+  width: 34px;
+  height: 34px;
+  place-items: center;
+  border-radius: 10px;
+  background: var(--color-ember);
+  color: var(--color-cream);
+}
+
+/* ── The Wisp look: walnut and parchment ── */
+
+:root[data-look="modern"] .launcher-plaque {
+  border: 0 solid transparent;
+  border-radius: 0;
+  border-image: url("../../assets/modern/kit/wood.webp") 17 18 fill / 13px 14px stretch;
+  background: var(--paint-border-image);
+}
+:root[data-look="modern"] .launcher-plaque:enabled:hover {
+  filter: brightness(1.12) drop-shadow(0 10px 14px rgb(0 0 0 / 0.4));
+}
+:root[data-look="modern"] .launcher-plaque[aria-pressed="true"] {
+  border-image: url("../../assets/modern/kit/paper.webp") 17 18 fill / 13px 14px stretch;
+  color: #2a1c12;
+  filter: drop-shadow(0 0 16px rgb(255 190 105 / 0.28));
+}
+:root[data-look="modern"] .launcher-plaque[aria-pressed="true"]:hover {
+  filter: brightness(1.04) drop-shadow(0 0 20px rgb(255 190 105 / 0.42));
+}
+/* The cord each one hangs from, with a brass pin in the middle. */
+:root[data-look="modern"] .launcher-hang::before {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  top: -6px;
+  left: 50%;
+  width: 15px;
+  height: 15px;
+  margin-left: -7.5px;
+  background: url("../../assets/modern/kit/pin.webp") center / 100% 100% no-repeat;
+  pointer-events: none;
+}
+:root[data-look="modern"] .launcher-seal {
+  border: 0 solid transparent;
+  border-radius: 0;
+  border-image: url("../../assets/modern/kit/seal.webp") 14 fill / 8px stretch;
+  background: var(--paint-border-image);
+}
+
+/* ── Azure: indigo planks and moon-white paper ── */
+
+:root[data-skin="azure"][data-look] .launcher-plaque {
+  border-image: url("../../assets/azure/kit/plank.webp") 16 22 fill / 11px 14px stretch;
+}
+:root[data-skin="azure"][data-look] .launcher-plaque[aria-pressed="true"] {
+  border-image: url("../../assets/azure/kit/paper.webp") 18 22 fill / 12px 14px stretch;
+  color: #16203a;
+  filter: drop-shadow(0 0 16px rgb(130 190 255 / 0.28));
+}
+:root[data-skin="azure"][data-look] .launcher-hang::before {
+  filter: grayscale(1) brightness(1.5);
+}
+:root[data-skin="azure"][data-look] .launcher-seal {
+  border-image: url("../../assets/azure/kit/seal.webp") 18 fill / 8px stretch;
+}
+
+/* ── Native: stone and blocks ── */
+
+:root[data-skin="native"][data-look] .launcher-plaque {
+  border-image: var(--n-field) var(--n-field-cut) fill / var(--n-field-size) round;
+}
+:root[data-skin="native"][data-look] .launcher-plaque[aria-pressed="true"] {
+  border-image: var(--n-field) var(--n-field-cut) fill / var(--n-field-size) round;
+  color: var(--color-cream);
+  filter: brightness(1.45) drop-shadow(0 0 14px rgb(var(--n-lit) / 0.4));
+}
+:root[data-skin="native"][data-look] .launcher-hang::before {
+  display: none;
+}
+:root[data-skin="native"][data-look] .launcher-seal {
+  border-image: none;
+  background: var(--n-check-on) center / 100% 100% no-repeat;
+}
+:root[data-skin="native"][data-look] .launcher-seal > svg {
+  display: none;
+}

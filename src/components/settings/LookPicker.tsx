@@ -25,7 +25,7 @@ const LOOKS: { value: Look; label: string; note: string }[] = [
 const THUMBS: Record<Look, () => ReactElement> = { modern: ModernThumb, azure: AzureThumb, native: NativeThumb, classic: ClassicThumb };
 
 /** Settings → Appearance: Wisp (stored as "modern"), Azure, Native or Classic, each shown as a small picture of itself. */
-export function LookPicker({ value, onChange }: { value: Look; onChange: (look: Look, origin: { x: number; y: number }) => void }) {
+export function LookPicker({ value, compact = false, onChange }: { value: Look; /** Names only, no notes. */ compact?: boolean; onChange: (look: Look, origin: { x: number; y: number }) => void }) {
   return (
     <div role="radiogroup" aria-label="Interface" className="grid grid-cols-2 gap-3">
       {LOOKS.map((look) => {
@@ -48,16 +48,16 @@ export function LookPicker({ value, onChange }: { value: Look; onChange: (look: 
               chosen ? "border-cream/70" : "border-cream/10 hover:-translate-y-0.5 hover:border-cream/30",
             )}
           >
-            <span className="relative block aspect-[16/9] overflow-hidden bg-ink-950">
+            <span className={cn("relative block overflow-hidden bg-ink-950", compact ? "aspect-[2/1]" : "aspect-[16/9]")}>
               {(() => {
                 const Thumb = THUMBS[look.value];
                 return <Thumb />;
               })()}
             </span>
-            <span className="flex items-start gap-2 border-t border-cream/8 bg-ink-850 px-3.5 py-3">
+            <span className={cn("flex items-start gap-2 border-t border-cream/8 bg-ink-850 px-3.5", compact ? "py-2" : "py-3")}>
               <span className="min-w-0 flex-1">
                 <span className="block text-sm font-bold">{look.label}</span>
-                <span className="mt-0.5 block text-xs leading-snug text-mute">{look.note}</span>
+                {!compact && <span className="mt-0.5 block text-xs leading-snug text-mute">{look.note}</span>}
               </span>
               <span
                 aria-hidden="true"

@@ -146,13 +146,13 @@ function WelcomeHero({ home, onImport, onNewWorld }: HeroProps & { home: HomeSna
       <div className="relative max-w-[360px]">
         <Greeting home={home} />
         <m.p variants={fadeUp} className="mt-4 text-[15px] leading-relaxed text-cream-300">
-          Bring your worlds over from another launcher or start a new one. Once cloud sync is on, they'll be waiting on
-          every computer you play on.
+          Bring your worlds, mods and settings over from another launcher, or start a new world. Once cloud sync is on,
+          they'll be waiting on every computer you play on.
         </m.p>
       </div>
       <m.div variants={fadeUp} className="relative flex flex-wrap items-center gap-3">
         <Button size="lg" icon={Download} onClick={onImport}>
-          Import worlds
+          Bring your stuff
         </Button>
         <Button size="lg" variant="secondary" icon={Plus} onClick={onNewWorld}>
           New world

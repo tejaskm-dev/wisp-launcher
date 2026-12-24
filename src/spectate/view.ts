@@ -52,6 +52,8 @@ export interface Told {
   place: string;
   /** Nothing drawn yet. */
   loading: boolean;
+  /** Flown to where the server has made no land yet. */
+  edge: boolean;
   problem: string | null;
 }
 
@@ -162,6 +164,8 @@ interface Drawn {
   /** When it arrived, for coming up out of the ground. */
   since: number;
   asked: number;
+  /** The server has no finished land there. */
+  unmade?: boolean;
 }
 
 interface Part {
@@ -184,12 +188,25 @@ interface Figure {
   slim: boolean;
 }
 
+/** Where a picture is taken from, and what of. */
+export interface Shot {
+  dimension: string;
+  from: [number, number, number];
+  around: number;
+  down: number;
+  time: number;
+  /** In pixels. */
+  size: [number, number];
+}
+
 export interface Options {
   /** How many chunks out it draws. */
   reach: number;
   told: (told: Told) => void;
   /** Where each player's name goes on the screen, each frame. */
   names?: (names: { name: string; x: number; y: number; near: number }[]) => void;
+  /** Only for `picture`: nothing moves, nobody is in it and nothing is asked for by itself. */
+  still?: boolean;
 }
 
 export class WorldView {
@@ -248,6 +265,7 @@ export class WorldView {
     this.sky = program(gl, SKY_VERTEX, SKY_FRAGMENT);
     this.body = program(gl, BODY_VERTEX, BODY_FRAGMENT);
     this.quads = gl.createBuffer()!;
+    if (options.still) return;
     this.controls();
     void this.go(this.place, true);
     const every = (ms: number, work: () => void) => this.timers.push(window.setInterval(() => !document.hidden && work(), ms));
@@ -297,6 +315,35 @@ export class WorldView {
     void this.go(place, true);
   }
 
+  /** Draws one picture of a place, with everything around it there, as a JPEG. */
+  async picture(shot: Shot): Promise<Blob> {
+    this.place = shot.dimension;
+    for (const chunk of this.chunks.values()) this.drop(chunk);
+    this.chunks.clear();
+    this.camera = [...shot.from];
+    [this.around, this.down, this.time, this.shownTime] = [shot.around, shot.down, shot.time, shot.time];
+    const { reach } = this.options;
+    const [cx, cy, cz] = shot.from;
+    const [mx, mz] = [Math.floor(cx) >> 4, Math.floor(cz) >> 4];
+    const lens = this.lens(...shot.size);
+    const wanted: { x: number; z: number; under: null; off: number }[] = [];
+    for (let z = mz - reach; z <= mz + reach; z++) {
+      for (let x = mx - reach; x <= mx + reach; x++) {
+        const off = Math.hypot(x - mx, z - mz);
+        if (off <= reach + 0.5 && visible(lens, x * 16 - cx, -64 - cy, z * 16 - cz, 384)) wanted.push({ x, z, under: null, off });
+      }
+    }
+    wanted.sort((one, other) => one.off - other.off);
+    for (let at = 0; at < wanted.length && !this.ended; at += 24) {
+      const batch = wanted.slice(at, at + 24);
+      batch.forEach((want) => this.expect(want, 0));
+      this.take(await this.source.chunks(this.place, batch.map(({ x, z }) => [x, z, 0])), batch);
+    }
+    // As it is once everything has come up.
+    this.paint(performance.now() + 60_000, ...shot.size);
+    return new Promise((done, failed) => this.canvas.toBlob((blob) => (blob ? done(blob) : failed(new Error("The picture didn't come out."))), "image/jpeg", 0.84));
+  }
+
   /** A stick or buttons held: sideways, ahead and up, -1 to 1 each. */
   move(side: number, ahead: number, up: number) {
     if (side || ahead || up) this.leave();
@@ -330,7 +377,7 @@ export class WorldView {
     this.load();
   }
 
-  private async takeSheet(opened: Opened) {
+  async takeSheet(opened: Pick<Opened, "sheet" | "size">) {
     const gl = this.gl;
     const picture = new Image();
     picture.src = `data:image/png;base64,${opened.sheet}`;
@@ -347,6 +394,7 @@ export class WorldView {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    if (this.sheet) gl.deleteTexture(this.sheet);
     this.sheet = texture;
     this.size = opened.size;
   }
@@ -411,7 +459,7 @@ export class WorldView {
       const key = `${want.x},${want.z}`;
       const have = this.chunks.get(key);
       if (have) have.asked = now;
-      else this.chunks.set(key, { x: want.x, z: want.z, stamp: 0, under: String(want.under), low: 0, high: 0, solid: null, clear: null, since: 0, asked: now });
+      else this.expect(want, now);
     }
     this.busy++;
     const place = this.place;
@@ -431,6 +479,10 @@ export class WorldView {
       });
   }
 
+  private expect({ x, z, under }: { x: number; z: number; under: [number, number] | null }, now: number) {
+    this.chunks.set(`${x},${z}`, { x, z, stamp: 0, under: String(under), low: 0, high: 0, solid: null, clear: null, since: 0, asked: now });
+  }
+
   private take(data: ArrayBuffer, batch: { x: number; z: number; under: [number, number] | null }[]) {
     const view = new DataView(data);
     const count = view.getUint32(0, true);
@@ -440,8 +492,9 @@ export class WorldView {
       const head = 4 + index * 20;
       const [x, z, stamp] = [view.getInt32(head, true), view.getInt32(head + 4, true), view.getUint32(head + 8, true)];
       const [solid, clear] = [view.getUint32(head + 12, true), view.getUint32(head + 16, true)];
-      if (solid === 0xffffffff) continue;
       const chunk = this.chunks.get(`${x},${z}`);
+      if (chunk) chunk.unmade = stamp === 0;
+      if (solid === 0xffffffff) continue;
       const parts = [new Uint8Array(data, at, solid), new Uint8Array(data, at + solid, clear)];
       at += solid + clear;
       if (!chunk) continue;
@@ -736,16 +789,26 @@ export class WorldView {
     }
     this.walk(now, dt);
     this.step(dt);
+    this.shownTime += turnTime(this.shownTime, this.time) * Math.min(1, dt * 2);
+    this.paint(now, Math.max(1, Math.round(this.canvas.clientWidth * this.scale)), Math.max(1, Math.round(this.canvas.clientHeight * this.scale)));
+  };
+
+  private lens(wide: number, tall: number): Mat {
+    return multiply(perspective(this.fov(wide, tall), wide / tall, 0.1, this.options.reach * 40 + 400), looking(this.around, this.down));
+  }
+
+  private fov(wide: number, tall: number) {
+    return this.options.still ? 0.86 : wide > tall ? 1.15 : 1.3;
+  }
+
+  private paint(now: number, wide: number, tall: number) {
     const { gl, canvas } = this;
-    const [wide, tall] = [Math.max(1, Math.round(canvas.clientWidth * this.scale)), Math.max(1, Math.round(canvas.clientHeight * this.scale))];
     if (canvas.width !== wide || canvas.height !== tall) [canvas.width, canvas.height] = [wide, tall];
     gl.viewport(0, 0, wide, tall);
-    const fov = wide > tall ? 1.15 : 1.3;
+    const fov = this.fov(wide, tall);
     const edge = this.options.reach * 16;
     const turned = looking(this.around, this.down);
-    const lens = perspective(fov, wide / tall, 0.1, edge * 2.5 + 400);
-    const view = (this.view = multiply(lens, turned));
-    this.shownTime += turnTime(this.shownTime, this.time) * Math.min(1, dt * 2);
+    const view = (this.view = this.lens(wide, tall));
     const light = skyAt(this.place, this.shownTime);
 
     gl.disable(gl.DEPTH_TEST);
@@ -808,7 +871,7 @@ export class WorldView {
     gl.depthMask(true);
     gl.bindVertexArray(null);
     this.nameThem(wide / this.scale, tall / this.scale);
-  };
+  }
 
   private drawPlayers(shine: (program: Program) => void) {
     if (!this.figures.size) return;
@@ -851,9 +914,23 @@ export class WorldView {
     this.options.names(names);
   }
 
+  /** Whether there's no land here or just ahead, because nobody has been there. */
+  private atEdge(): boolean {
+    if (this.mode.kind !== "fly") return false;
+    const [x, , z] = this.camera;
+    const unmade = (ahead: number) => {
+      const [cx, cz] = [Math.floor(x - Math.sin(this.around) * ahead) >> 4, Math.floor(z + Math.cos(this.around) * ahead) >> 4];
+      // Within what a server makes around a player (10 chunks): somebody is exploring it right now,
+      // and it hasn't been saved yet.
+      const explored = [...this.figures.values()].some(({ seen }) => seen.dimension === this.place && Math.hypot((seen.at[0] >> 4) - cx, (seen.at[2] >> 4) - cz) <= 9);
+      return !explored && !!this.chunks.get(`${cx},${cz}`)?.unmade;
+    };
+    return unmade(0) || unmade(32);
+  }
+
   private tell() {
     const drawn = [...this.chunks.values()].some((chunk) => chunk.since);
-    const told: Told = { players: [...this.figures.keys()].sort(), mode: this.mode, places: this.places, place: this.place, loading: !drawn && !this.problem, problem: this.problem };
+    const told: Told = { players: [...this.figures.keys()].sort(), mode: this.mode, places: this.places, place: this.place, loading: !drawn && !this.problem, edge: drawn && this.atEdge(), problem: this.problem };
     const text = JSON.stringify(told);
     if (text === this.lastTold || this.ended) return;
     this.lastTold = text;

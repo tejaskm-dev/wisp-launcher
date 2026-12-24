@@ -9,7 +9,7 @@ export interface NavItem {
 
 /**
  * The sidebar's pages, in order. ⌘1–⌘6 (Ctrl on Windows and Linux) follow this order too.
- * Servers sit with Worlds and Screenshots with the Journal (as tabs); Skins and Cloud sync are in
+ * Servers sit with Worlds, and the timeline and screenshots with the Journal (as tabs); Skins and Cloud sync are in
  * the account menu at the foot, beside Settings (⌘,).
  */
 export const NAV_ITEMS: NavItem[] = [
@@ -31,6 +31,7 @@ export function navParent(page: PageId): PageId {
     case "hosted":
       return "worlds";
     case "screenshots":
+    case "timeline":
       return "journal";
     default:
       return page;

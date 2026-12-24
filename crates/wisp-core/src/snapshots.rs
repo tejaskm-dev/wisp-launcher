@@ -723,6 +723,21 @@ impl Snapshots {
         Ok(Prepared { swap, world_dir: world_dir.to_path_buf(), seen, entries: settled })
     }
 
+    /// Writes some of a restore point's files out into a folder, to have a look at them.
+    pub fn take_out(&self, id: &str, into: &Path, wanted: &dyn Fn(&str) -> bool) -> Result<(), SnapshotError> {
+        for entry in self.entries(id)?.iter().filter(|entry| wanted(&entry.path)) {
+            plain_path(&entry.path).map_err(|error| SnapshotError::Damaged(error.to_string()))?;
+            let path = into.join(&entry.path);
+            if let Some(folder) = path.parent() {
+                std::fs::create_dir_all(folder)?;
+            }
+            if !unpack_checked(&entry.hash, std::fs::File::open(self.object_path(&entry.hash))?, &mut std::fs::File::create(&path)?)? {
+                return Err(SnapshotError::Damaged(format!("what's kept of {} can't be read any more", entry.path)));
+            }
+        }
+        Ok(())
+    }
+
     /// Deletes a restore point, then whatever only it was keeping. Returns the bytes freed.
     pub fn delete(&self, id: &str) -> Result<u64, SnapshotError> {
         self.load(id)?;

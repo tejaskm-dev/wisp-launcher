@@ -45,7 +45,7 @@ const CHIP = "flex h-10 items-center gap-2 rounded-full border border-cream/14 b
 export function ModernHomePage({ entrance }: { entrance: Entrance }) {
   const app = useApp();
   const look = useLook();
-  const { home, now, navigate, openNewInstance, launches, launchWorlds, play, stop, settings, openWorld, importWorlds, requestInstall } = app;
+  const { home, now, navigate, openNewInstance, launches, launchWorlds, play, stop, settings, openWorld, bringOver, requestInstall } = app;
   const sections = settings?.home ?? { worlds: true, quickActions: true, modpacks: true, news: true };
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [instanceId, setInstanceId] = useState<string | null>(null);
@@ -95,7 +95,7 @@ export function ModernHomePage({ entrance }: { entrance: Entrance }) {
   }, []);
 
   const onQuickAction = (action: QuickActionId) => {
-    if (action === "import") importWorlds();
+    if (action === "import") bringOver();
     else if (action === "instance") openNewInstance();
     else if (action === "modpacks") navigate("discover");
     else navigate("sync");
@@ -141,7 +141,7 @@ export function ModernHomePage({ entrance }: { entrance: Entrance }) {
                 onStop={() => stop(instance.id)}
               />
             ) : (
-              <WelcomeHero home={home} start={start} onImport={() => importWorlds()} onNew={openNewInstance} />
+              <WelcomeHero home={home} start={start} onImport={bringOver} onNew={openNewInstance} />
             )}
           </div>
         </div>
@@ -418,14 +418,14 @@ function WelcomeHero({ home, start, onImport, onNew }: { home: HomeSnapshot; sta
         <Eyebrow>{home.account ? `Welcome, ${home.account.name}` : "Welcome to Wisp"}</Eyebrow>
       </Rise>
       <Rise start={start} step={1} className="w-full">
-        <Headline id="welcome">Bring your worlds</Headline>
+        <Headline id="welcome">Bring your stuff</Headline>
         <p className="mx-auto mt-2 max-w-[440px] text-[15px] leading-relaxed text-cream/75 [text-shadow:0_1px_14px_rgba(0,0,0,0.7)]">
-          Import them from another launcher, or start a new one. With cloud sync on, they'll be waiting on every computer you play on.
+          Your worlds, mods and settings from the launcher you used before, or start a new world. With cloud sync on, they're on every computer you play on.
         </p>
       </Rise>
       <Rise start={start} step={2} className="mt-8 flex flex-wrap items-center justify-center gap-4">
         <ParchmentButton cueGhost icon={<Download size={24} aria-hidden="true" />} onClick={onImport}>
-          Import worlds
+          Bring it over
         </ParchmentButton>
       </Rise>
       <Rise start={start} step={3} className="mt-5">

@@ -65,5 +65,11 @@ export function useIntroTimeline(mode: IntroMode | null) {
     setPhase("orb");
   }, []);
 
-  return { phase, played, mode: effective, skip, replay };
+  /** The end of the welcome: the logo over the same picture, which then lands in Home's card. */
+  const land = useCallback(() => {
+    setPlayed(false);
+    setPhase("show");
+  }, []);
+
+  return { phase, played, mode: effective, skip, replay, land };
 }

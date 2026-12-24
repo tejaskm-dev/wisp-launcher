@@ -3,6 +3,7 @@ import type { HomeSnapshot, Settings } from "./types";
 /** Mirrors `Settings::default()` in crates/wisp-core/src/settings.rs. */
 export const DEFAULT_SETTINGS: Settings = {
   notifications: { desktop: true, friendRequests: true, messages: true, invites: true, friendActivity: false, servers: true, quietWhilePlaying: true, sound: false },
+  welcomed: false,
   intro: "full",
   sidebarCollapsed: false,
   startPage: "home",
@@ -23,7 +24,7 @@ export const DEFAULT_SETTINGS: Settings = {
   concurrentDownloads: 16,
   externalImages: true,
   sync: { worlds: true, instances: true, options: true, servers: true, resourcePacks: true, screenshots: false, settleConflicts: true },
-  journal: { autoRestorePoints: true, keepRestorePoints: 10, askForNote: true },
+  journal: { autoRestorePoints: true, keepRestorePoints: 10, askForNote: true, pictures: false },
   logs: { verbosity: "default", hideNoise: true, retentionDays: 30, maxTotalMb: 100 },
 };
 

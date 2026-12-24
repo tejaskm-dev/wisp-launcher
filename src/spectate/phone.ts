@@ -173,6 +173,7 @@ const wisp = {
           reach,
           told: (told) => {
             steering.show(told.mode.kind === "fly" && !told.loading && !told.problem);
+            document.getElementById("edge")!.classList.toggle("on", told.edge && !told.problem);
             tell(told);
           },
           names: (list) => {

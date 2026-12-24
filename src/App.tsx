@@ -60,9 +60,11 @@ import { loadSkinsPage, sidebarPageCode } from "./lib/preload";
 import { HomePage } from "./pages/HomePage";
 import { ModernHomePage } from "./pages/ModernHomePage";
 import { PageArrivalContext, type PageArrival } from "./components/ui/Page";
+import { drawSoon } from "./state/album";
 import { AppContext, type AppContextValue, type InstanceTab, type SettingsPatch } from "./state/AppContext";
 import { useToasts } from "./state/useToasts";
 
+const Welcome = lazy(() => import("./components/welcome/Welcome").then((module) => ({ default: module.Welcome })));
 // Home ships in the main bundle; every other page loads from disk the first time it's opened.
 const InstancesPage = lazy(() => sidebarPageCode.instances().then((module) => ({ default: module.InstancesPage })));
 // The pages shown as tabs of another: each loads its siblings once it's open, so switching is instant.
@@ -70,6 +72,7 @@ const tabPageCode = {
   worlds: sidebarPageCode.worlds,
   servers: () => import("./pages/ServersPage"),
   journal: sidebarPageCode.journal,
+  timeline: () => import("./pages/TimelinePage"),
   screenshots: () => import("./pages/ScreenshotsPage"),
 } satisfies Partial<Record<PageId, () => Promise<unknown>>>;
 const WorldsPage = lazy(() => tabPageCode.worlds().then((module) => ({ default: module.WorldsPage })));
@@ -81,9 +84,11 @@ const ProjectPage = lazy(() => import("./pages/ProjectPage").then((module) => ({
 const WorldPage = lazy(() => import("./pages/WorldPage").then((module) => ({ default: module.WorldPage })));
 const InstancePage = lazy(() => import("./pages/InstancePage").then((module) => ({ default: module.InstancePage })));
 const JournalPage = lazy(() => tabPageCode.journal().then((module) => ({ default: module.JournalPage })));
+const TimelinePage = lazy(() => tabPageCode.timeline().then((module) => ({ default: module.TimelinePage })));
 const SkinsPage = lazy(() => loadSkinsPage().then((module) => ({ default: module.SkinsPage })));
 const ServersPage = lazy(() => tabPageCode.servers().then((module) => ({ default: module.ServersPage })));
 const FriendsPage = lazy(() => sidebarPageCode.friends().then((module) => ({ default: module.FriendsPage })));
+const BringOverDialog = lazy(() => import("./components/launchers/BringOverDialog").then((module) => ({ default: module.BringOverDialog })));
 const ImportDialog = lazy(() => import("./components/install/ImportDialog").then((module) => ({ default: module.ImportDialog })));
 const ImportWorldDialog = lazy(() =>
   import("./components/worlds/ImportWorldDialog").then((module) => ({ default: module.ImportWorldDialog })),
@@ -116,7 +121,7 @@ function without<T>(record: Record<string, T>, key: string): Record<string, T> {
 const SAVE_DELAY_MS = 300;
 
 const LAST_PAGE_KEY = "wisp.lastPage";
-const RESTORABLE: PageId[] = ["home", "instances", "worlds", "servers", "discover", "screenshots", "journal", "skins", "friends", "sync", "settings"];
+const RESTORABLE: PageId[] = ["home", "instances", "worlds", "servers", "discover", "screenshots", "journal", "timeline", "skins", "friends", "sync", "settings"];
 
 /** Pages that share a sidebar entry and show as tabs of one page. */
 /** How long Play waits for files a cloud app is still bringing before it asks, and how often it looks. */
@@ -125,7 +130,7 @@ const FILES_POLL_MS = 3_000;
 
 const TAB_GROUPS: (keyof typeof tabPageCode)[][] = [
   ["worlds", "servers"],
-  ["journal", "screenshots"],
+  ["journal", "timeline", "screenshots"],
 ];
 const tabGroupOf = (page: PageId) => TAB_GROUPS.find((group) => (group as PageId[]).includes(page)) ?? null;
 /** Whether going from one page to the other is a switch between tabs of the same page. */
@@ -414,6 +419,33 @@ export default function App() {
     const id = window.setTimeout(() => setModernOpening((current) => ({ ...current, entrance: null })), 4500);
     return () => window.clearTimeout(id);
   }, [modernOpening.session, modernOpening.entrance]);
+
+  // ── The welcome: the first time Wisp opens on a computer, or again from Settings ──
+  const [welcome, setWelcome] = useState<"undecided" | "on" | "off">("undecided");
+  if (welcome === "undecided" && settings && home) setWelcome(settings.welcomed || home.account || home.instances.length > 0 ? "off" : "on");
+  /** Nothing but the scene shows meanwhile (until the library says whether anybody lives here yet). */
+  const welcoming = welcome === "on" || (welcome === "undecided" && settings !== null && !settings.welcomed);
+  const landIntro = intro.land;
+  const welcomeDone = useCallback(
+    (finished: boolean) => {
+      updateSettings({ welcomed: true });
+      navigate("home");
+      if (finished && settingsRef.current?.look === "classic") {
+        // Classic: the logo over the same painting, which then lands in Home's card.
+        setLeftHome(false);
+        landIntro();
+        window.setTimeout(() => setWelcome("off"), 480);
+        return;
+      }
+      setModernOpening((current) => ({ ...current, entrance: finished ? "full" : "quick" }));
+      setWelcome("off");
+    },
+    [landIntro, navigate, updateSettings],
+  );
+  const replayWelcome = useCallback(() => {
+    navigate("home");
+    setWelcome("on");
+  }, [navigate]);
   const revealed = intro.phase === "dock" || intro.phase === "done";
   const heroIntro: HeroIntro = leftHome
     ? null
@@ -459,6 +491,11 @@ export default function App() {
   const [noteRequest, setNoteRequest] = useState<NoteRequest | null>(null);
 
   const settingsNow = useLatest(settings);
+
+  // Pictures for the album, where the player asked for them: drawn in the background once things
+  // are quiet, after Wisp starts and after each session.
+  const drawsPictures = settings?.journal.pictures ?? false;
+  useEffect(() => (drawsPictures ? drawSoon() : undefined), [drawsPictures, journalVersion]);
 
   // ── Launching ──
   const [launches, setLaunches] = useState<Record<string, LaunchUpdate>>({});
@@ -876,10 +913,15 @@ export default function App() {
     },
     [notify, refreshHome],
   );
+  const [launchersDialog, setLaunchersDialog] = useState({ open: false, session: 0 });
+  const bringOver = useCallback(() => setLaunchersDialog((current) => ({ open: true, session: current.session + 1 })), []);
   const importWorlds = useCallback(
     (files: string[] | null = null) => {
       const instances = homeNow.current?.instances ?? [];
-      if (instances.length === 0) {
+      if (instances.length === 0 && files === null) {
+        // Nothing to put a world in yet: from another launcher, it brings its instance along.
+        bringOver();
+      } else if (instances.length === 0) {
         notify({ tone: "info", title: "Make an instance first", body: "Worlds live in instances. Make one with the Minecraft version your world is from." });
         openNewInstance();
       } else if (instances.length === 1) {
@@ -888,7 +930,7 @@ export default function App() {
         setWorldImport((current) => ({ open: true, session: current.session + 1, files }));
       }
     },
-    [homeNow, notify, openNewInstance, runWorldImport],
+    [bringOver, homeNow, notify, openNewInstance, runWorldImport],
   );
 
   // ── Shortcuts: ⌘1–⌘7 pages, ⌘, settings, ⌘B sidebar (Ctrl on Windows and Linux). ⌘K lives in the top bar. ──
@@ -930,6 +972,7 @@ export default function App() {
             setLookStartup((current) => ({ id: (current?.id ?? 0) + 1, quick: settings?.intro === "quick" }));
           }
         : intro.replay,
+      replayWelcome,
       launches,
       launchWorlds,
       launchServers,
@@ -945,6 +988,7 @@ export default function App() {
       discoverFor,
       openDiscoverFor,
       importWorlds,
+      bringOver,
       requestInstall,
       installs,
       startModpackInstall,
@@ -967,6 +1011,7 @@ export default function App() {
       comingSoon,
       openNewInstance,
       intro.replay,
+      replayWelcome,
       modern,
       launches,
       launchWorlds,
@@ -983,6 +1028,7 @@ export default function App() {
       discoverFor,
       openDiscoverFor,
       importWorlds,
+      bringOver,
       requestInstall,
       installs,
       startModpackInstall,
@@ -1008,6 +1054,7 @@ export default function App() {
         {page === "screenshots" && <Lazy key="journal" page={<ScreenshotsPage />} />}
         {page === "servers" && <Lazy key="worlds" page={<ServersPage />} />}
         {page === "journal" && <Lazy key="journal" page={<JournalPage />} />}
+        {page === "timeline" && <Lazy key="journal" page={<TimelinePage />} />}
         {page === "skins" && <Lazy key="skins" page={<SkinsPage />} />}
         {page === "friends" && <Lazy key="friends" page={<FriendsPage />} />}
         {page === "sync" && <Lazy key="sync" page={<SyncPage />} />}
@@ -1043,7 +1090,8 @@ export default function App() {
             <ModernFrame
               key={modernOpening.session}
               entrance={modernOpening.entrance}
-              onHome={page === "home" && !SHOW_KIT}
+              onHome={(page === "home" || welcoming) && !SHOW_KIT}
+              welcome={welcoming}
               mainRef={mainRef}
               sync={home?.sync ?? null}
               onOpenSync={() => navigate("sync")}
@@ -1053,6 +1101,7 @@ export default function App() {
               {pages}
             </ModernFrame>
           ) : (
+            !welcoming && (
             <div className="flex h-full overflow-hidden">
               <Sidebar revealed={revealed} logoVisible={intro.phase === "done"} />
 
@@ -1068,7 +1117,15 @@ export default function App() {
                 {pages}
               </main>
             </div>
+            )
           )}
+          <AnimatePresence>
+            {welcome === "on" && (
+              <Suspense key="welcome" fallback={null}>
+                <Welcome ready={lookStartup === null} onDone={() => welcomeDone(true)} onSkip={() => welcomeDone(false)} />
+              </Suspense>
+            )}
+          </AnimatePresence>
 
           {dialog.session > 0 && (
             <Suspense fallback={null}>
@@ -1083,6 +1140,11 @@ export default function App() {
           {accountDialog.session > 0 && (
             <Suspense fallback={null}>
               <AddAccountDialog key={accountDialog.session} open={accountDialog.open} onClose={closeAccountDialog} onAdded={onAccountAdded} />
+            </Suspense>
+          )}
+          {launchersDialog.session > 0 && (
+            <Suspense fallback={null}>
+              <BringOverDialog key={launchersDialog.session} open={launchersDialog.open} onClose={() => setLaunchersDialog((current) => ({ ...current, open: false }))} />
             </Suspense>
           )}
           {worldImport.session > 0 && (

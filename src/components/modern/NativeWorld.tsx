@@ -1,6 +1,9 @@
 import { AnimatePresence, m } from "motion/react";
+import { useState } from "react";
 import type { NativeView } from "../../data/types";
+import { cn } from "../../lib/cn";
 import { useApp } from "../../state/AppContext";
+import { LANDINGS, useSceneCue } from "./sceneCues";
 
 const FILES = import.meta.glob<string>("../../assets/native/views/*.webp", { eager: true, import: "default" });
 const file = (name: string) => FILES[`../../assets/native/views/${name}.webp`];
@@ -23,6 +26,12 @@ export const nativeView = (view: NativeView) => ({ full: file(view), blur: file(
 export function NativeWorld({ onHome }: { onHome: boolean }) {
   const { settings } = useApp();
   const view = nativeView(settings?.nativeView ?? "river");
+  // The welcome walks through the world, a stretch for each part; its drift carries on from the far end.
+  const climb = useSceneCue((cues) => cues.climb);
+  const walking = climb >= 0;
+  const [walked, setWalked] = useState(false);
+  if (walking && !walked) setWalked(true);
+  const along = Math.min(1, Math.max(0, climb) / LANDINGS);
   return (
     <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden bg-ink-950">
       <AnimatePresence initial={false}>
@@ -35,7 +44,8 @@ export function NativeWorld({ onHome }: { onHome: boolean }) {
           animate={{ opacity: onHome ? 1 : 0 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.7 }}
-          className="native-drift absolute inset-y-0 left-0 h-full w-auto max-w-none"
+          className={cn("native-drift absolute inset-y-0 left-0 h-full w-auto max-w-none", walking && "native-walk")}
+          style={walking ? { translate: `calc((100vw - 100%) * ${along}) 0` } : walked ? { animationDelay: "-80s" } : undefined}
         />
       </AnimatePresence>
       <m.img

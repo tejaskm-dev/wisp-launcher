@@ -7,6 +7,7 @@ export type PageId =
   | "discover"
   | "screenshots"
   | "journal"
+  | "timeline"
   | "servers"
   | "skins"
   | "friends"
@@ -200,6 +201,56 @@ export interface Screenshot {
   worldFolder: string | null;
 }
 
+/** What a player did in one session (crates/wisp-core/src/album.rs). */
+export interface Tally {
+  mined: number;
+  /** The block mined most, e.g. "minecraft:deepslate". */
+  mostMined?: string;
+  /** In metres. */
+  travelled: number;
+  deaths: number;
+  mobs: number;
+  /** By their names in the game. */
+  advancements?: string[];
+}
+
+export interface Spot {
+  dimension: string;
+  at: [number, number, number];
+}
+
+/** The pictures Wisp drew of a session, as paths in the data folder. */
+export interface AlbumPictures {
+  /** Where it ended. */
+  spot?: string;
+  /** Its world's home, from the same place every time. */
+  home?: string;
+}
+
+/** Where to stand for a picture. */
+export interface Outlook {
+  dimension: string;
+  from: [number, number, number];
+  around: number;
+  down: number;
+}
+
+/** A session whose pictures can still be drawn. */
+export interface AlbumDue {
+  entry: string;
+  instanceId: string;
+  world: string;
+}
+
+export interface AlbumSet {
+  /** The texture sheet, unless it's the one that came last. */
+  sheet: string | null;
+  size: [number, number];
+  time: number;
+  spot: Outlook | null;
+  home: Outlook | null;
+}
+
 /** Something that happened, as the journal records it (crates/wisp-core/src/journal.rs). */
 export type JournalEvent =
   | {
@@ -214,6 +265,12 @@ export type JournalEvent =
       servers?: string[];
       device: string;
       label: string;
+      /** What was done in it, where the game's own statistics are on this computer. */
+      tally?: Tally | null;
+      /** Where the player stood at the end. */
+      leftAt?: Spot | null;
+      /** The one of this computer's own servers it was played on. */
+      hosted?: string | null;
     }
   | { kind: "note"; text: string; session?: string | null }
   | { kind: "restore-point"; snapshot: string; reason: SnapshotReason; files: number; totalBytes: number; addedBytes: number; label?: string | null }
@@ -702,6 +759,73 @@ export type AddressJoin =
   | { kind: "joined"; instanceId: string }
   | { kind: "needs-consent"; server: string; files: string[] };
 
+/** Another launcher on this computer (crates/wisp-core/src/launchers). */
+export interface FoundLauncher {
+  id: string;
+  kind: string;
+  name: string;
+  folder: string;
+  /** Its own icon, from this computer, as a data URL. */
+  icon: string | null;
+  /** The launcher (its id) that plays from the very same folder, listed before this one. */
+  sameAs: string | null;
+  setups: FoundSetup[];
+}
+
+/** One instance (or profile, or installation) of another launcher. */
+export interface FoundSetup {
+  id: string;
+  name: string;
+  /** Null: the newest Minecraft. */
+  gameVersion: string | null;
+  loader: Loader;
+  loaderVersion: string | null;
+  icon: string | null;
+  lastPlayed: number | null;
+  worlds: { folder: string; name: string; lastPlayed: number | null }[];
+  mods: number;
+  packs: number;
+  screenshots: number;
+  servers: number;
+  settings: boolean;
+}
+
+/** Bytes. */
+export interface SetupSizes {
+  worlds: Record<string, number>;
+  mods: number;
+  packs: number;
+  screenshots: number;
+}
+
+export interface SetupWish {
+  setup: string;
+  name: string | null;
+  worlds: string[];
+  mods: boolean;
+  packs: boolean;
+  screenshots: boolean;
+  settings: boolean;
+  servers: boolean;
+}
+
+export interface LauncherImportProgress {
+  setup: string;
+  /** Which one it is, from 0. */
+  index: number;
+  count: number;
+  doneBytes: number;
+  totalBytes: number;
+}
+
+export interface LauncherImportOutcome {
+  setup: string;
+  instance: Instance | null;
+  worlds: number;
+  /** What stayed behind, or why nothing came, a sentence each. */
+  problems: string[];
+}
+
 export interface JoinProgress {
   code: string;
   serverId: string;
@@ -895,6 +1019,8 @@ export interface HostedServer {
   /** A plugin server (Paper and its kin) instead of the loader's own. */
   software?: ServerSoftware;
   startWithWisp?: boolean;
+  /** Its host wants pictures of its world in their Journal too. */
+  pictures?: boolean;
   /** Restarts every so many hours while it runs. */
   restartEveryHours?: number;
   aikarFlags?: boolean;
@@ -1173,6 +1299,8 @@ export interface ServerChanges {
   /** The address people join from anywhere ("" takes it away). */
   address?: string;
   startWithWisp?: boolean;
+  /** Its host wants pictures of its world in their Journal too. */
+  pictures?: boolean;
   /** 0 turns scheduled restarts off. */
   restartEveryHours?: number;
   aikarFlags?: boolean;
@@ -1508,6 +1636,8 @@ export interface JournalPrefs {
   keepRestorePoints: number;
   /** Offer to leave a note when the game closes. */
   askForNote: boolean;
+  /** Draw pictures of the player's worlds for the album. Off until they ask for it. */
+  pictures: boolean;
 }
 
 export interface HomeSections {
@@ -1539,6 +1669,8 @@ export interface NewInstanceOptions {
 
 /** Mirrors `Settings` in crates/wisp-core/src/settings.rs. */
 export interface Settings {
+  /** The welcome has been through (or skipped), so Wisp opens straight on its pages. */
+  welcomed: boolean;
   /** Which notifications alert, and how. */
   notifications: NotificationPrefs;
   intro: IntroMode;

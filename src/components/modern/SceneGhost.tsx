@@ -14,6 +14,17 @@ const AWAY = {
   opacity: [1, 1, 0.85, 0],
 };
 
+/** The landings the welcome climbs, one for each part that's done; after the last, the gate (AWAY's end). */
+const CLIMB = [
+  HOME,
+  HOME,
+  // On the wall by the big lantern, then two steps of the stairs, each a real edge in the picture.
+  { left: "34.4%", bottom: "27.6%", scale: 0.84, opacity: 1 },
+  { left: "37.6%", bottom: "36.6%", scale: 0.68, opacity: 1 },
+  { left: "36.8%", bottom: "45%", scale: 0.5, opacity: 1 },
+  { left: "35.8%", bottom: "53%", scale: 0.26, opacity: 0 },
+];
+
 /** Each eye's centre and size, in percentages of the ghost picture (see the art notes). */
 export const EYES = [
   { x: 60.8, y: 41.2, width: 5.5, shutWidth: 8.8, open: MODERN_ART.eyeL, shut: MODERN_ART.shutL },
@@ -33,6 +44,7 @@ export function SceneGhost({ entrance }: { entrance: Entrance }) {
   const lookAtPlay = useSceneCue((cues) => cues.lookAtPlay);
   const hops = useSceneCue((cues) => cues.hops);
   const away = useSceneCue((cues) => cues.away);
+  const climb = useSceneCue((cues) => cues.climb);
   const ref = useRef<HTMLDivElement>(null);
   const [shut, setShut] = useState(false);
   const [dozing, setDozing] = useState(false);
@@ -119,7 +131,7 @@ export function SceneGhost({ entrance }: { entrance: Entrance }) {
       className="absolute w-[9%] -translate-x-1/2"
       style={{ aspectRatio: "696 / 563", originY: 1 }}
       initial={firstShow.current ? { ...HOME, opacity: 0, scale: 0.55 } : false}
-      animate={away ? AWAY : HOME}
+      animate={away ? AWAY : climb >= 0 ? CLIMB[Math.min(climb, CLIMB.length - 1)] : HOME}
       transition={
         away
           ? { duration: 1.7, times: [0, 0.32, 0.72, 1], ease: "easeInOut" }

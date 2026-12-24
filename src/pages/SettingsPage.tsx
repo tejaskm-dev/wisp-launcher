@@ -1,9 +1,10 @@
-import { Bell, Coffee, Gamepad2, HardDrive, Info, NotebookPen, Paintbrush, Plug, ScrollText, Settings2, ShieldCheck, Smartphone, SquareTerminal, type LucideIcon } from "lucide-react";
+import { Bell, Coffee, FolderInput, Gamepad2, HardDrive, Info, NotebookPen, Paintbrush, Plug, ScrollText, Settings2, ShieldCheck, Smartphone, SquareTerminal, type LucideIcon } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
 import { useState, type ComponentType } from "react";
 import { GameSection, HooksSection, JavaSection } from "../components/settings/GameSections";
 import { AppearanceSection, GeneralSection } from "../components/settings/GeneralSections";
 import { JournalSection } from "../components/settings/JournalSection";
+import { LaunchersSection } from "../components/settings/LaunchersSection";
 import { LogsSection } from "../components/settings/LogsSection";
 import { NotificationsSection } from "../components/settings/NotificationsSection";
 import type { SectionProps } from "../components/settings/parts";
@@ -21,7 +22,7 @@ import { useCurseforge } from "../state/curseforge";
 import { takeRequestedSettingsSection } from "../state/settingsSection";
 import { Sparkle } from "../components/brand/Sparkle";
 
-type SectionId = "general" | "appearance" | "notifications" | "phone" | "game" | "java" | "hooks" | "journal" | "sources" | "storage" | "logs" | "privacy" | "about";
+type SectionId = "general" | "appearance" | "notifications" | "phone" | "game" | "java" | "hooks" | "launchers" | "journal" | "sources" | "storage" | "logs" | "privacy" | "about";
 
 interface Section {
   id: SectionId;
@@ -46,6 +47,7 @@ const GROUPS: { title: string; sections: Section[] }[] = [
       { id: "game", label: "Game", icon: Gamepad2, view: GameSection },
       { id: "java", label: "Java", icon: Coffee, view: JavaSection },
       { id: "hooks", label: "Launch hooks", icon: SquareTerminal, view: HooksSection },
+      { id: "launchers", label: "Other launchers", icon: FolderInput, view: LaunchersSection },
       { id: "journal", label: "Journal", icon: NotebookPen, view: JournalSection },
     ],
   },

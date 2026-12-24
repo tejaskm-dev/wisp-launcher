@@ -418,6 +418,11 @@
     transform: translate3d(calc(100vw - 100%), 0, 0);
   }
 }
+/* The welcome: no drift of its own, a stride for each part instead. */
+.native-walk {
+  animation: none;
+  transition: translate 1.9s cubic-bezier(0.45, 0, 0.2, 1);
+}
 [data-idle] .native-drift {
   animation-play-state: paused;
 }
@@ -425,6 +430,10 @@
   .native-drift {
     animation: none;
     transform: translate3d(calc((100vw - 100%) / 2), 0, 0);
+  }
+  .native-walk {
+    transform: none;
+    transition: none;
   }
 }
 /* Behind Home, only a light vignette so the world reads; behind other pages, a shade so they do. */

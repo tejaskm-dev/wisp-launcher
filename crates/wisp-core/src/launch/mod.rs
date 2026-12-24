@@ -81,6 +81,11 @@ impl GameFiles {
     pub(crate) fn versions(&self) -> PathBuf {
         self.root.join("versions")
     }
+
+    /// Where a version's own game file goes, whether it's here yet or not.
+    pub fn jar_of(&self, game_version: &str) -> PathBuf {
+        self.versions().join(game_version).join(format!("{game_version}.jar"))
+    }
     fn libraries(&self) -> PathBuf {
         self.root.join("libraries")
     }
@@ -697,7 +702,7 @@ pub struct ServerRuntime {
 /// The game's own file for a version (its blocks and their textures are in it), downloaded from
 /// Mojang when this computer hasn't got it.
 pub async fn game_jar(client: &HttpClient, files: &GameFiles, game_version: &str) -> Result<PathBuf, LaunchError> {
-    let path = files.versions().join(game_version).join(format!("{game_version}.jar"));
+    let path = files.jar_of(game_version);
     if path.is_file() {
         return Ok(path);
     }

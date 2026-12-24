@@ -4,6 +4,9 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type {
+  AlbumDue,
+  AlbumPictures,
+  AlbumSet,
   Account,
   CleanupPlan,
   CloudFolder,
@@ -130,6 +133,11 @@ import type {
   CompanionView,
   PhoneCode,
   FenceView,
+  FoundLauncher,
+  LauncherImportOutcome,
+  LauncherImportProgress,
+  SetupSizes,
+  SetupWish,
 } from "./types";
 
 /** True inside the desktop app; false when the UI runs in a plain browser via `pnpm dev`. */
@@ -249,6 +257,26 @@ export const importWorld = (instanceId: string) => call<string[]>("import_world"
 /** Worlds dropped on the window: zips or world folders. */
 export const importWorldPaths = (instanceId: string, files: string[]) =>
   call<string[]>("import_world_paths", { instanceId, files }, (p) => p.needsDesktop("Importing worlds"));
+// ── Other launchers on this computer (src-tauri/src/launchers.rs) ──
+
+export const findLaunchers = () => call<{ launchers: FoundLauncher[]; already: Record<string, string> }>("find_launchers", undefined, (p) => p.findLaunchers());
+/** Lets the player pick a folder and looks in it; null if they closed the picker. */
+export const pickLauncherFolder = () => call<FoundLauncher | null>("pick_launcher_folder", undefined, (p) => p.needsDesktop("Choosing a folder"));
+export const measureLaunchers = () => call<Record<string, SetupSizes>>("measure_launchers", undefined, (p) => p.measureLaunchers());
+export const importFromLaunchers = (wishes: SetupWish[]) => call<LauncherImportOutcome[]>("import_from_launchers", { wishes }, (p) => p.importFromLaunchers(wishes));
+export const stopLauncherImport = () => call<void>("stop_launcher_import", undefined, (p) => p.stopLauncherImport());
+
+/** Calls `handler` as things are brought over from other launchers. */
+export function onLauncherImport(handler: (progress: LauncherImportProgress) => void): () => void {
+  if (!isDesktop) {
+    const onEvent = (event: Event) => handler((event as CustomEvent<LauncherImportProgress>).detail);
+    window.addEventListener("wisp-launcher-import", onEvent);
+    return () => window.removeEventListener("wisp-launcher-import", onEvent);
+  }
+  const stop = listen<LauncherImportProgress>("launcher-import", (event) => handler(event.payload));
+  return () => void stop.then((unlisten) => unlisten());
+}
+
 /** Saves a world as a zip; returns where, or null if cancelled. */
 export const exportWorld = (instanceId: string, folder: string) =>
   call<string | null>("export_world", { instanceId, folder }, (p) => p.needsDesktop("Exporting worlds"));
@@ -267,6 +295,19 @@ export const revealScreenshot = (instanceId: string, file: string) => call<void>
 export const openScreenshotsFolder = (instanceId: string) => call<void>("open_screenshots_folder", { instanceId }, (p) => p.openFolder());
 
 // ── Journal and restore points ──
+
+/** The pictures Wisp drew of sessions, by their entries. */
+export const albumPictures = () => call<Record<string, AlbumPictures>>("album_pictures", undefined, (p) => p.albumPictures());
+/** Sessions whose pictures can still be drawn, the newest first (none while they're off). */
+export const albumDue = () => call<AlbumDue[]>("album_due", undefined, () => Promise.resolve([]));
+export const albumOpen = (entry: string) => call<AlbumSet>("album_open", { entry }, () => Promise.reject(new Error("Drawing needs the desktop app.")));
+export const albumChunks = (dimension: string, chunks: [number, number][]) => call<ArrayBuffer>("album_chunks", { dimension, chunks }, () => Promise.reject(new Error("Drawing needs the desktop app.")));
+/** Keeps a picture: a JPEG in base64. */
+export const albumKeep = (entry: string, kind: "spot" | "home", picture: string) => call<void>("album_keep", { entry, kind, picture }, () => Promise.resolve());
+export const albumClose = () => call<void>("album_close", undefined, () => Promise.resolve());
+export const albumBytes = (entry: string, kind: "spot" | "home") => call<ArrayBuffer>("album_bytes", { entry, kind }, () => Promise.reject(new Error("Copying needs the desktop app.")));
+/** Deletes every picture Wisp drew. */
+export const albumForget = () => call<void>("album_forget", undefined, () => Promise.resolve());
 
 export const getJournal = (query: JournalQuery = {}) => call<JournalEntry[]>("get_journal", { query }, (p) => p.journal(query));
 export const addNote = (instanceId: string | null, world: string | null, text: string, session: string | null = null) =>

@@ -21,7 +21,7 @@ interface HomePageProps {
 }
 
 export function HomePage({ revealed, heroIntro }: HomePageProps) {
-  const { home, now, navigate, openNewInstance, launches, launchWorlds, play, stop, settings, openWorld, importWorlds, requestInstall } = useApp();
+  const { home, now, navigate, openNewInstance, launches, launchWorlds, play, stop, settings, openWorld, importWorlds, bringOver, requestInstall } = useApp();
   const sections = settings?.home ?? { worlds: true, quickActions: true, modpacks: true, news: true };
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [instanceId, setInstanceId] = useState<string | null>(null);
@@ -40,7 +40,7 @@ export function HomePage({ revealed, heroIntro }: HomePageProps) {
     : null;
 
   const onQuickAction = (action: QuickActionId) => {
-    if (action === "import") importWorlds();
+    if (action === "import") bringOver();
     else if (action === "instance") openNewInstance();
     else if (action === "modpacks") navigate("discover");
     else navigate("sync");
@@ -72,7 +72,7 @@ export function HomePage({ revealed, heroIntro }: HomePageProps) {
           onSelectWorld={setSelectedId}
           onPlay={() => selected && play(selected.instanceId, selected.folder)}
           onStop={() => selected && stop(selected.instanceId)}
-          onImport={() => importWorlds()}
+          onImport={bringOver}
           onNewWorld={() => (instance ? play(instance.id) : openNewInstance())}
         />
         {sections.worlds && (

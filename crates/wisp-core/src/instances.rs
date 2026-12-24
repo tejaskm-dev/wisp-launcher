@@ -4,9 +4,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::settings::{GameWindow, LaunchHooks};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Loader {
+    #[default]
     Vanilla,
     Fabric,
     Quilt,
