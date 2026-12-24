@@ -11,6 +11,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "phone:spectate": "node scripts/phone-spectate.mjs",
+    "rust": "node scripts/rust.mjs",
+    "pretauri": "node scripts/rust.mjs tidy",
     "tauri": "tauri",
     "tauri:tester": "tauri dev --features playit"
   },

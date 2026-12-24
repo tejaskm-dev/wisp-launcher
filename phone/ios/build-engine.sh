@@ -13,3 +13,5 @@ unset SDKROOT IPHONEOS_DEPLOYMENT_TARGET
 env -u LIBRARY_PATH IPHONEOS_DEPLOYMENT_TARGET=18.0 cargo build --locked --manifest-path "$root/Cargo.toml" -p wisp-phone --target $target $flags
 mkdir -p "$SRCROOT/build/engine/$PLATFORM_NAME"
 cp -c "$root/target/$target/$kind/libwisp_phone.a" "$SRCROOT/build/engine/$PLATFORM_NAME/"
+# Old copies of the engine go, or they pile up (Xcode may not find node: then the next build does it).
+if command -v node >/dev/null; then node "$root/scripts/rust.mjs" tidy || true; fi

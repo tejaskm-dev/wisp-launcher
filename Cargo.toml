@@ -14,3 +14,8 @@ codegen-units = 1
 lto = true
 opt-level = 3
 strip = true
+
+# Builds while working on Wisp: errors still name their file and line, without the rest of what a
+# debugger wants. A quarter less space, and a little faster. (`pnpm rust` clears old copies.)
+[profile.dev]
+debug = "line-tables-only"

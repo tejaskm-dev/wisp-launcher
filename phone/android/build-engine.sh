@@ -28,3 +28,5 @@ for KIND in ${1:-arm64-v8a}; do
     "$BIN/${C}26-clang" -O2 -Wall -Werror -fPIE -pie -Wl,-z,max-page-size=16384 -s -o $OUT/$KIND/libwispjava.so phone/android/starter/java.c -ldl
   fi
 done
+# Old copies of the engine go, or they pile up.
+if command -v node >/dev/null; then node scripts/rust.mjs tidy || true; fi
