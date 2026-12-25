@@ -24,12 +24,18 @@ export interface Seen {
   dimension: string;
   /** Under the ground, so what's down there is drawn too. */
   under?: boolean;
+  /** The last few moments: when by the server's watch, where, and which way they looked. */
+  trail?: [number, [number, number, number], [number, number]][];
 }
 
 export interface Now {
   players: Seen[];
   time: number | null;
   running: boolean;
+  /** Goes up when the server has written out what changed. */
+  saves?: number;
+  /** Blocks that changed lately, oldest first. */
+  changes?: { number: number; dimension: string; at: [number, number, number]; placed: boolean }[];
 }
 
 /** x, z, the stamp it has, and the heights somebody is under the ground between. */
@@ -186,6 +192,10 @@ interface Figure {
   speed: number;
   skin: WebGLTexture | null;
   slim: boolean;
+  /** Its last steps, by the server's watch. */
+  trail: NonNullable<Seen["trail"]>;
+  /** Until when its arm is at work. */
+  busy: number;
 }
 
 /** Where a picture is taken from, and what of. */
@@ -241,6 +251,10 @@ export class WorldView {
   private time = 6000;
   private shownTime = 6000;
   private busy = 0;
+  /** The server's watch: the newest step and when it came, how far apart they come, and the moment shown. */
+  private watch = { newest: -1, heard: 0, gap: 120, shown: 0 };
+  private saves = -1;
+  private noticed = -1;
   private frame = 0;
   private last = 0;
   private touched = false;
@@ -269,7 +283,7 @@ export class WorldView {
     this.controls();
     void this.go(this.place, true);
     const every = (ms: number, work: () => void) => this.timers.push(window.setInterval(() => !document.hidden && work(), ms));
-    every(500, () => void this.listen());
+    void this.keepListening();
     every(120, () => this.load());
     this.last = performance.now();
     this.frame = requestAnimationFrame(this.draw);
@@ -558,6 +572,14 @@ export class WorldView {
 
   // Players
 
+  /** Asks again as soon as the last answer is in, however long the way to the server is. */
+  private async keepListening() {
+    while (!this.ended) {
+      if (!document.hidden) await this.listen();
+      await new Promise((done) => window.setTimeout(done, document.hidden ? 500 : 90));
+    }
+  }
+
   private async listen() {
     let now: Now;
     try {
@@ -571,13 +593,19 @@ export class WorldView {
     for (const seen of now.players) {
       const have = this.figures.get(seen.name);
       if (!have) {
-        const figure: Figure = { seen, from: seen, to: seen, since: at, at: [...seen.at], turn: [...seen.turn], body: seen.turn[0], stride: 0, speed: 0, skin: null, slim: false };
+        const figure: Figure = { seen, from: seen, to: seen, since: at, at: [...seen.at], turn: [...seen.turn], body: seen.turn[0], stride: 0, speed: 0, skin: null, slim: false, trail: [], busy: 0 };
         this.figures.set(seen.name, figure);
         void this.dress(figure);
         continue;
       }
       // Far off all at once: it went there, it didn't walk.
       const jumped = Math.hypot(...seen.at.map((value, axis) => value - have.to.at[axis])) > 24 || seen.dimension !== have.seen.dimension;
+      const newest = have.trail.at(-1)?.[0] ?? -1;
+      const steps = (seen.trail ?? []).filter(([when]) => when > newest);
+      // Its watch begins again when the world is opened anew.
+      if (jumped || (seen.trail?.length && seen.trail.at(-1)![0] < newest)) have.trail = [];
+      have.trail.push(...steps);
+      if (have.trail.length > 60) have.trail.splice(0, have.trail.length - 60);
       have.from = jumped ? seen : { at: [...have.at], turn: [...have.turn] };
       have.to = seen;
       have.since = at;
@@ -597,7 +625,49 @@ export class WorldView {
         this.touched = false;
       }
     }
+    this.keepTime(now, at);
+    this.notice(now, at);
     this.tell();
+  }
+
+  /** Works out which moment to show: just far enough back that the next step is always there. */
+  private keepTime(now: Now, at: number) {
+    const newest = Math.max(...now.players.map((player) => player.trail?.at(-1)?.[0] ?? -1), -1);
+    const { watch } = this;
+    if (newest < 0 || newest === watch.newest) return;
+    if (watch.newest >= 0 && newest > watch.newest) {
+      const gap = Math.max(at - watch.heard, newest - watch.newest);
+      // Quick to wait longer when answers get slow, slow to trust them again.
+      watch.gap += (Math.min(gap, 1500) - watch.gap) * (gap > watch.gap ? 0.5 : 0.05);
+    } else watch.shown = newest;
+    watch.newest = newest;
+    watch.heard = at;
+  }
+
+  /** What changed around players: their arm swings, and it's fetched at once. */
+  private notice(now: Now, at: number) {
+    if (now.saves !== undefined && now.saves !== this.saves) {
+      this.saves = now.saves;
+      const near = [this.middle(), ...now.players.filter((player) => player.dimension === this.place).map((player) => player.at)];
+      for (const chunk of this.chunks.values()) {
+        if (near.some(([x, , z]) => Math.max(Math.abs((x >> 4) - chunk.x), Math.abs((z >> 4) - chunk.z)) <= 2)) chunk.asked = -1e9;
+      }
+    }
+    const last = now.changes?.at(-1)?.number ?? 0;
+    const first = this.noticed < 0;
+    if (!first) {
+      for (const change of now.changes ?? []) {
+        if (change.number <= this.noticed) continue;
+        let [who, best]: [Figure | null, number] = [null, 7];
+        for (const figure of this.figures.values()) {
+          if (figure.seen.dimension !== change.dimension) continue;
+          const far = Math.hypot(...change.at.map((value, axis) => value + 0.5 - figure.at[axis] - (axis === 1 ? 1.6 : 0)));
+          if (far < best) [who, best] = [figure, far];
+        }
+        if (who) who.busy = at + 900;
+      }
+    }
+    this.noticed = last;
   }
 
   private async dress(figure: Figure) {
@@ -628,9 +698,24 @@ export class WorldView {
   }
 
   private walk(now: number, dt: number) {
+    const { watch } = this;
+    if (watch.newest >= 0) {
+      const goal = watch.newest + (now - watch.heard) - Math.max(130, watch.gap * 1.6);
+      watch.shown += dt * 1000;
+      const off = goal - watch.shown;
+      // A little faster or slower until it fits: nobody sees that, but they'd see a jump.
+      watch.shown = Math.abs(off) > 2500 ? goal : watch.shown + off * Math.min(1, dt * 2);
+    }
     for (const figure of this.figures.values()) {
-      const part = Math.min(1, (now - figure.since) / 550);
       const was: [number, number, number] = [...figure.at];
+      // Between the two steps the moment shown lies in, as the game itself does.
+      const later = figure.trail.findIndex(([when]) => when > this.watch.shown);
+      const [one, other] = later > 0 ? [figure.trail[later - 1], figure.trail[later]] : [figure.trail.at(later === 0 ? 0 : -1), undefined];
+      if (one) {
+        figure.from = { at: one[1], turn: one[2] };
+        figure.to = other ? { at: other[1], turn: other[2] } : figure.from;
+      }
+      const part = !one ? Math.min(1, (now - figure.since) / 550) : other ? (this.watch.shown - one[0]) / Math.max(1, other[0] - one[0]) : 1;
       for (let axis = 0; axis < 3; axis++) figure.at[axis] = figure.from.at[axis] + (figure.to.at[axis] - figure.from.at[axis]) * part;
       figure.turn[0] = figure.from.turn[0] + turnBetween(figure.from.turn[0], figure.to.turn[0]) * part;
       figure.turn[1] = figure.from.turn[1] + (figure.to.turn[1] - figure.from.turn[1]) * part;
@@ -891,7 +976,11 @@ export class WorldView {
         if (limb.swing === 0) {
           turn = multiply(turn, around((-turnBetween(figure.body, figure.turn[0]) * Math.PI) / 180));
           turn = multiply(turn, over((figure.turn[1] * Math.PI) / 180));
-        } else turn = multiply(turn, over(swing * limb.swing));
+        } else {
+          turn = multiply(turn, over(swing * limb.swing));
+          // At work: the arm they use goes up and down, as when it hits something.
+          if (limb.works && figure.busy > performance.now()) turn = multiply(turn, over(-1.15 - Math.sin(performance.now() / 48) * 0.45));
+        }
         gl.uniformMatrix4fv(this.body.at("body"), false, multiply(base, turn));
         gl.bindVertexArray(limb.array);
         gl.drawArrays(gl.TRIANGLES, 0, limb.count);
@@ -1043,6 +1132,8 @@ interface Limb {
   joint: [number, number, number];
   /** Which way it swings when walking; 0 is the head, which looks. */
   swing: number;
+  /** The arm they break and place blocks with: the right one. */
+  works: boolean;
 }
 
 /** A player's parts, looking south, with the skin's outer layer a little further out. */
@@ -1079,7 +1170,7 @@ function limbs(gl: WebGL2RenderingContext, slim: boolean): Limb[] {
       gl.vertexAttribPointer(slot, count, gl.FLOAT, false, 24, offset);
     }
     gl.bindVertexArray(null);
-    return { array, count: data.length / 6, joint: joint.map((value) => value * px) as [number, number, number], swing };
+    return { array, count: data.length / 6, joint: joint.map((value) => value * px) as [number, number, number], swing, works: joint[0] < 0 && joint[1] > 18 };
   };
   const pair = (size: [number, number, number], at: [number, number, number], inner: [number, number], outer: [number, number], grow = 0.25): Box[] => [
     { size, at, uv: inner, grow: 0 },

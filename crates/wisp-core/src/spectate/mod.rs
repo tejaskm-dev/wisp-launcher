@@ -9,7 +9,7 @@ pub mod live;
 mod mesh;
 mod models;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -35,6 +35,19 @@ pub struct World {
     chunks: HashMap<(String, i32, i32), (u32, Option<Arc<Chunk>>)>,
     /// The places somebody has been to, once that's known.
     been: HashSet<String>,
+    /// The blocks that changed lately, oldest first, and how many ever did.
+    changes: VecDeque<Change>,
+    changed: u64,
+}
+
+/// A block that isn't what it was.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct Change {
+    pub number: u64,
+    pub dimension: String,
+    pub at: [i32; 3],
+    /// Something's there now, rather than gone.
+    pub placed: bool,
 }
 
 /// A chunk to draw.
@@ -60,7 +73,7 @@ pub struct Wanted {
 impl World {
     /// `game` is the player's own Minecraft of the server's version; `mods` the server's.
     pub fn open(folder: &Path, game: &Path, mods: &[PathBuf]) -> std::io::Result<World> {
-        Ok(World { folder: folder.to_path_buf(), models: Models::open(game, mods)?, chunks: HashMap::new(), been: HashSet::new() })
+        Ok(World { folder: folder.to_path_buf(), models: Models::open(game, mods)?, chunks: HashMap::new(), been: HashSet::new(), changes: VecDeque::new(), changed: 0 })
     }
 
     /// The texture sheet, as a PNG.
@@ -92,6 +105,7 @@ impl World {
                 continue;
             }
             let mut around: [[Option<Arc<Chunk>>; 3]; 3] = Default::default();
+            let mut torn = false;
             for (dz, row) in around.iter_mut().enumerate() {
                 for (dx, place) in row.iter_mut().enumerate() {
                     let (x, z) = (want.x + dx as i32 - 1, want.z + dz as i32 - 1);
@@ -101,11 +115,28 @@ impl World {
                         Some((kept, chunk)) if *kept == now => chunk.clone(),
                         _ => {
                             let read = (now != 0).then(|| chunk::read(&regions, x, z, &mut self.models)).flatten().map(Arc::new);
-                            self.chunks.insert(key, (now, read.clone()));
-                            read
+                            let had = self.chunks.get(&key).and_then(|(_, chunk)| chunk.clone());
+                            match (had, read) {
+                                // The server was writing it just then: as it was, until it's asked for again.
+                                (Some(had), None) => {
+                                    torn |= (dx, dz) == (1, 1);
+                                    Some(had)
+                                }
+                                (had, read) => {
+                                    if let (Some(had), Some(read)) = (&had, &read) {
+                                        self.compare(dimension, (x, z), had, read);
+                                    }
+                                    self.chunks.insert(key, (now, read.clone()));
+                                    read
+                                }
+                            }
                         }
                     };
                 }
+            }
+            if torn && want.stamp != 0 {
+                drawn.push(Drawn { x: want.x, z: want.z, stamp: want.stamp, mesh: None });
+                continue;
             }
             // Begun but never finished: as good as not made, so asked for again later.
             if around[1][1].is_none() && want.stamp == 0 {
@@ -117,6 +148,50 @@ impl World {
             drawn.push(Drawn { x: want.x, z: want.z, stamp, mesh: Some((mesh.solid, mesh.clear)) });
         }
         drawn
+    }
+
+    /// Notes which blocks changed from one save of a chunk to the next.
+    fn compare(&mut self, dimension: &str, (cx, cz): (i32, i32), had: &Chunk, now: &Chunk) {
+        // More than this at once is the world's doing or a command's, not somebody's hands.
+        const HANDS: usize = 48;
+        if had.lowest != now.lowest {
+            return;
+        }
+        let mut found = Vec::new();
+        for (index, sections) in had.sections.iter().zip(&now.sections).enumerate() {
+            let (Some(before), Some(after)) = sections.into() else { continue };
+            if before.blocks == after.blocks {
+                continue;
+            }
+            for place in 0..4096 {
+                let (was, is) = (before.block(place), after.block(place));
+                if was == is {
+                    continue;
+                }
+                let (was, is) = (self.models.look(was), self.models.look(is));
+                // A door opening or wheat growing is still the same block.
+                if was.kind == is.kind || (was.nothing && is.nothing) {
+                    continue;
+                }
+                let at = [cx * 16 + (place & 15) as i32, (now.lowest + index as i32) * 16 + (place >> 8) as i32, cz * 16 + (place >> 4 & 15) as i32];
+                found.push((at, !is.nothing));
+                if found.len() > HANDS {
+                    return;
+                }
+            }
+        }
+        for (at, placed) in found {
+            self.changed += 1;
+            self.changes.push_back(Change { number: self.changed, dimension: dimension.to_string(), at, placed });
+        }
+        while self.changes.len() > 16 {
+            self.changes.pop_front();
+        }
+    }
+
+    /// The blocks that changed lately, oldest first.
+    pub fn changes(&self) -> Vec<Change> {
+        self.changes.iter().cloned().collect()
     }
 
     /// How high the ground is somewhere, if that's been saved.

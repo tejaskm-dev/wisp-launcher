@@ -3,6 +3,7 @@
 //! watches, the server is asked where its players are, quietly.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -11,10 +12,11 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use tauri::{AppHandle, Manager};
 use wisp_core::hosting::process::{RunState, ServerProcess};
+use wisp_core::hosting::rcon::Rcon;
 use wisp_core::hosting::world::WORLD;
 use wisp_core::instances::Loader;
 use wisp_core::spectate::live::{Live, Player};
-use wisp_core::spectate::{self, Wanted, World};
+use wisp_core::spectate::{self, Change, Wanted, World};
 
 use crate::library::blocking;
 use crate::{Network, Paths, hosting};
@@ -42,6 +44,10 @@ struct Watched {
     world: Arc<Mutex<World>>,
     live: Arc<Mutex<Live>>,
     looked: Arc<Mutex<Instant>>,
+    /// How many times the world was written out for whoever watches.
+    saves: Arc<AtomicU32>,
+    /// Its files are being copied, so nothing's written meanwhile.
+    held: Arc<AtomicBool>,
 }
 
 #[derive(Serialize)]
@@ -71,6 +77,9 @@ pub struct Now {
     /// The time of day, while the server says it.
     time: Option<i64>,
     running: bool,
+    /// Goes up when the server has written out what changed.
+    saves: u32,
+    changes: Vec<Change>,
 }
 
 /// Opens a server's world to look at. The first time, this gets the game's own file if this
@@ -96,7 +105,7 @@ pub async fn spectate_open(id: String, dimension: String, app: AppHandle) -> Res
                 World::open(&folder, &game, &mods).map_err(|error| format!("Couldn't read the world: {error}"))
             })
             .await?;
-            let watched = Watched { world: Arc::new(Mutex::new(world)), live: Arc::default(), looked: Arc::new(Mutex::new(Instant::now())) };
+            let watched = Watched { world: Arc::new(Mutex::new(world)), live: Arc::default(), looked: Arc::new(Mutex::new(Instant::now())), saves: Arc::default(), held: Arc::default() };
             lock(&state.watched).insert(id.clone(), watched.clone());
             tauri::async_runtime::spawn(ask_around(app.clone(), id.clone(), watched.clone()));
             watched
@@ -165,7 +174,8 @@ pub async fn spectate_now(id: String, app: AppHandle) -> Result<Now, String> {
                 Seen { player, under }
             })
             .collect();
-        Ok(Now { players, time, running: process.is_some() })
+        let changes = world.map(|world| world.changes()).unwrap_or_default();
+        Ok(Now { players, time, running: process.is_some(), saves: watched.saves.load(Ordering::Relaxed), changes })
     })
     .await
 }
@@ -174,13 +184,47 @@ fn running(app: &AppHandle, id: &str) -> Option<Arc<ServerProcess>> {
     hosting::process_of(app, id).filter(|process| process.state() == RunState::Running)
 }
 
+/// Has the server write out what changed, again and again while somebody watches players who are
+/// up to something. It never takes more than about a tenth of the server's time: the longer one
+/// takes, the longer until the next.
+async fn keep_writing(dir: std::path::PathBuf, process: Arc<ServerProcess>, watched: Watched) {
+    let Ok(mut rcon) = Rcon::to(&dir).await else { return };
+    let mut last = Instant::now();
+    while process.state() == RunState::Running {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let idle = !lock(&watched.live).moving() && last.elapsed() < Duration::from_secs(5);
+        if idle || process.players().is_empty() || lock(&watched.looked).elapsed() > LOOKED_AWAY || watched.held.load(Ordering::SeqCst) {
+            continue;
+        }
+        let begun = Instant::now();
+        if rcon.run("save-all flush").await.is_err() {
+            return;
+        }
+        watched.saves.fetch_add(1, Ordering::Relaxed);
+        last = Instant::now();
+        tokio::time::sleep((begun.elapsed() * 9).clamp(Duration::from_millis(250), Duration::from_secs(20))).await;
+    }
+}
+
+/// While its files are copied, a watched world isn't written to by Wisp's asking.
+pub fn hold(app: &AppHandle, id: &str, held: bool) {
+    if let Some(watched) = lock(&app.state::<Spectate>().watched).get(id) {
+        watched.held.store(held, Ordering::SeqCst);
+    }
+}
+
 /// Asks the server where its players are for as long as somebody watches, then lets go of the
 /// world.
 async fn ask_around(app: AppHandle, id: String, watched: Watched) {
     let mut listening: Option<Arc<ServerProcess>> = None;
     let mut turn = 0u32;
+    // The quick way to ask, where the server has it. Without it, the console is asked.
+    let mut quick: Option<Rcon> = None;
+    let mut tries = 0u32;
+    let mut saving: Option<tauri::async_runtime::JoinHandle<()>> = None;
     loop {
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        let crowd = listening.as_ref().map_or(0, |process| process.players().len() as u64);
+        tokio::time::sleep(Duration::from_millis(if quick.is_some() { 80 + 10 * crowd.min(40) } else { 500 })).await;
         let away = lock(&watched.looked).elapsed();
         if away > KEPT {
             break;
@@ -204,13 +248,58 @@ async fn ask_around(app: AppHandle, id: String, watched: Watched) {
                 turn = 0;
             }
             listening = process.clone();
+            quick = None;
+            tries = 0;
+            if let Some(old) = saving.take() {
+                old.abort();
+            }
         }
         let Some(process) = process else { continue };
+        if quick.is_none()
+            && tries < 5
+            && let Ok((_, dir)) = hosting::record_of(&app, &id)
+        {
+            tries += 1;
+            quick = Rcon::to(&dir).await.ok();
+            if quick.is_some() && saving.as_ref().is_none_or(|saving| saving.inner().is_finished()) {
+                saving = Some(tauri::async_runtime::spawn(keep_writing(dir, process.clone(), watched.clone())));
+            }
+        }
+        if let Some(rcon) = &mut quick {
+            if process.players().is_empty() && !turn.is_multiple_of(40) {
+                turn = turn.wrapping_add(1);
+                continue;
+            }
+            let ask = lock(&watched.live).ask_often(turn);
+            let mut lost = false;
+            for command in ask {
+                match rcon.run(command).await {
+                    Ok(answer) => lock(&watched.live).hear_all(&answer),
+                    Err(_) => {
+                        lost = true;
+                        break;
+                    }
+                }
+            }
+            if lost {
+                quick = None;
+            } else {
+                lock(&watched.live).step();
+                tries = 0;
+            }
+            turn = turn.wrapping_add(1);
+            continue;
+        }
+        // What the last time's questions were answered with.
+        lock(&watched.live).step();
         let ask = lock(&watched.live).ask(turn, !process.players().is_empty());
         if !ask.is_empty() {
             let _ = process.ask(&ask).await;
         }
         turn = turn.wrapping_add(1);
+    }
+    if let Some(saving) = saving {
+        saving.abort();
     }
     if let Some(process) = listening {
         process.listen(None);

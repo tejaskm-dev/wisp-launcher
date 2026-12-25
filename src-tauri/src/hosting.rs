@@ -1455,6 +1455,9 @@ async fn start(app: &AppHandle, id: &str) -> Result<(), String> {
     };
     netlog(app, Some(id), Level::Info, "server", &format!("Starting. Players join on port {port} (Wisp's door), which passes them to the server on 127.0.0.1:{inner_port}."));
     plan.listen_on(inner_port);
+    if let Err(error) = wisp_core::hosting::rcon::prepare(&dir) {
+        netlog(app, Some(id), Level::Info, "server", &format!("Spectate will be slower this time: {error}."));
+    }
 
     let events = {
         let app = app.clone();
@@ -2826,18 +2829,21 @@ pub async fn back_up_server(id: String, app: AppHandle) -> Result<Summary, Strin
         return Err("The server has no world yet: it makes one the first time it starts.".into());
     }
     // A running server is asked to write everything out first.
+    crate::spectate::hold(&app, &id, true);
     if let Some(process) = process_of(&app, &id) {
         let _ = process.send("save-all flush").await;
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
     let snapshots = restore_points(&paths);
     let key = snapshot_key(&id);
-    blocking(move || {
+    let made = blocking(move || {
         snapshots
             .create(&world_dir, NewSnapshot { instance_id: &key, world: world::WORLD, name: &server.name, reason: SnapshotReason::Manual, label: None, now: now_ms() })
             .map_err(|error| error.to_string())
     })
-    .await
+    .await;
+    crate::spectate::hold(&app, &id, false);
+    made
 }
 
 #[tauri::command]

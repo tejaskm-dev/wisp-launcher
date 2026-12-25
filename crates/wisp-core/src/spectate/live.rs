@@ -2,7 +2,7 @@
 //! watches. The answers are Wisp's: they don't show in the console it shows the owner.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     time::{Duration, Instant},
 };
 
@@ -22,6 +22,8 @@ pub struct Player {
     /// Which way they look: around (0 south, 90 west) and down, in degrees.
     pub turn: [f32; 2],
     pub dimension: String,
+    /// The last few moments: when (in milliseconds), where, and which way they looked.
+    pub trail: VecDeque<(u64, [f64; 3], [f32; 2])>,
 }
 
 #[derive(Debug, Default)]
@@ -31,6 +33,7 @@ pub struct Live {
     /// This version keeps the time by a clock for each world.
     clocks: bool,
     moved: Option<Instant>,
+    begun: Option<Instant>,
 }
 
 impl Live {
@@ -52,11 +55,66 @@ impl Live {
         ask
     }
 
+    /// The same where asking costs no line in a log: it's this one's turn ten times a second.
+    pub fn ask_often(&self, turn: u32) -> Vec<&'static str> {
+        let mut ask = Vec::new();
+        if turn.is_multiple_of(5) || self.moving() {
+            ask.extend([WHERE, TURNED]);
+        }
+        if turn.is_multiple_of(10) {
+            ask.push(PLACE);
+        }
+        if turn.is_multiple_of(40) {
+            ask.push(if self.clocks { "time query time" } else { "time query daytime" });
+        }
+        ask
+    }
+
+    /// Whether anybody moved or looked about just now.
+    pub fn moving(&self) -> bool {
+        self.moved.is_none_or(|moved| moved.elapsed() < STILL)
+    }
+
+    /// Takes in what one command was answered with there: everybody's answers, one after the
+    /// other with nothing between them.
+    pub fn hear_all(&mut self, answer: &str) {
+        const SAYS: &str = " has the following entity data: ";
+        let mut rest = answer.trim();
+        if !rest.contains(SAYS) {
+            self.hear(rest);
+            return;
+        }
+        while let Some(at) = rest.find(SAYS) {
+            let data = &rest[at + SAYS.len()..];
+            let end = match data.as_bytes().first() {
+                Some(b'[') => data.find(']'),
+                Some(b'"') => data[1..].find('"').map(|end| end + 1),
+                _ => None,
+            };
+            let Some(end) = end else { return };
+            let whole = at + SAYS.len() + end + 1;
+            self.hear(&rest[..whole]);
+            rest = rest[whole..].trim_start();
+        }
+    }
+
+    /// Everybody has answered: how they stand is a step of their trail.
+    pub fn step(&mut self) {
+        let now = self.begun.get_or_insert_with(Instant::now).elapsed().as_millis() as u64;
+        for player in self.players.values_mut() {
+            player.trail.push_back((now, player.at, player.turn));
+            while player.trail.len() > 12 {
+                player.trail.pop_front();
+            }
+        }
+    }
+
     /// Takes in a console line. Whether it was an answer to what Wisp asked.
     pub fn hear(&mut self, line: &str) -> bool {
         let message = line.split_once("]: ").map_or(line, |(_, message)| message).trim();
         let message = message.strip_prefix("System chat: ").unwrap_or(message);
-        if message == "No entity was found" {
+        // The server's own notes about Wisp asking.
+        if message == "No entity was found" || message.starts_with("Thread RCON Client") {
             return true;
         }
         if message.starts_with("Can't find element 'minecraft:daytime'") {
@@ -132,6 +190,20 @@ mod tests {
     }
 
     #[test]
+    fn answers_that_run_together_are_told_apart() {
+        let mut live = Live::default();
+        live.hear_all("Alex has the following entity data: [12.5d, 64.0d, -3.25d][Owner] Steve has the following entity data: [1.0d, 2.0d, 3.0d]");
+        live.hear_all("Alex has the following entity data: \"minecraft:the_end\"Steve has the following entity data: \"minecraft:overworld\"");
+        live.hear_all("The time is 30000");
+        live.step();
+        assert_eq!(live.time, Some(6000));
+        let players = live.players(&["Alex".into(), "Steve".into()]);
+        assert_eq!((players[0].at, players[0].dimension.as_str()), ([12.5, 64.0, -3.25], "minecraft:the_end"));
+        assert_eq!((players[1].at, players[1].name.as_str(), players[1].trail.len()), ([1.0, 2.0, 3.0], "Steve", 1));
+        live.hear_all("Alex has the following entity data: [12.5d, 64");
+    }
+
+    #[test]
     fn answers_say_where_everyone_is() {
         let mut live = Live::default();
         assert!(live.hear("[12:00:00] [Server thread/INFO]: Alex has the following entity data: [12.5d, 64.0d, -3.25d]"));
@@ -143,7 +215,7 @@ mod tests {
         assert!(!live.hear("[12:00:00] [Server thread/INFO]: Alex joined the game"));
         assert_eq!(live.time, Some(6000));
         let players = live.players(&["Alex".into()]);
-        assert_eq!(players, vec![Player { name: "Alex".into(), at: [12.5, 64.0, -3.25], turn: [90.0, 12.5], dimension: "minecraft:the_nether".into() }]);
+        assert_eq!(players, vec![Player { name: "Alex".into(), at: [12.5, 64.0, -3.25], turn: [90.0, 12.5], dimension: "minecraft:the_nether".into(), trail: VecDeque::new() }]);
         assert!(live.players(&[]).is_empty());
     }
 }

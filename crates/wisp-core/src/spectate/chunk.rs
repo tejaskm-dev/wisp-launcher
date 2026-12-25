@@ -59,13 +59,13 @@ pub fn region_dir(world: &Path, dimension: &str) -> Option<PathBuf> {
     places.into_iter().find(|place| place.is_dir())
 }
 
-/// When each chunk of one region was last saved, by its place (none: never).
+/// Which save of each chunk one region has, by its place (none: never). It's from when that was and
+/// where in the file it went, so two in the same second differ.
 pub fn stamps(regions: &Path, rx: i32, rz: i32) -> Option<Vec<u32>> {
     let mut header = vec![0u8; 8192];
     std::fs::File::open(regions.join(format!("r.{rx}.{rz}.mca"))).ok()?.read_exact(&mut header).ok()?;
     let number = |at: usize| u32::from_be_bytes([header[at], header[at + 1], header[at + 2], header[at + 3]]);
-    // One that was saved, at a time nobody wrote down, still counts.
-    Some((0..1024).map(|index| if number(index * 4) == 0 { 0 } else { number(4096 + index * 4).max(1) }).collect())
+    Some((0..1024).map(|index| if number(index * 4) == 0 { 0 } else { number(4096 + index * 4).wrapping_mul(31).wrapping_add(number(index * 4)).max(1) }).collect())
 }
 
 /// Where every chunk is that has been saved at all, finished or not.
@@ -119,7 +119,8 @@ fn decode(root: &Tag, models: &mut Models) -> Option<Chunk> {
     // Before 1.18 everything was one level down, and named with a capital.
     let old = root.get("Level");
     let level = old.unwrap_or(root);
-    let status = level.get("Status").and_then(Tag::as_str)?;
+    // Named in small letters since 26.4.
+    let status = level.get("Status").or_else(|| level.get("status")).and_then(Tag::as_str)?;
     if !status.ends_with("full") && !status.ends_with("spawn") && !status.ends_with("heightmaps") {
         return None;
     }

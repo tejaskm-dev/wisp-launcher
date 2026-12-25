@@ -21,6 +21,7 @@ pub mod phones;
 pub mod players;
 pub mod process;
 pub mod properties;
+pub mod rcon;
 pub mod roles;
 pub mod software;
 pub mod voice;
