@@ -1265,14 +1265,18 @@ async fn install_pack(app: &AppHandle, id: &str, dir: &std::path::Path, pack_fil
     Ok(server)
 }
 
-/// The SHA-1s of files Modrinth says never run on a server.
-async fn client_only(network: &Network, shareable: &[wisp_core::inventory::Shareable]) -> HashSet<String> {
+/// The SHA-1s of files Modrinth says never run on a server. None when it can't be asked.
+async fn client_only(network: &Network, shareable: &[wisp_core::inventory::Shareable]) -> Option<HashSet<String>> {
     let ids: Vec<String> = shareable.iter().filter_map(|file| file.project_id.clone()).collect::<HashSet<_>>().into_iter().collect();
-    let Ok(projects) = wisp_core::modrinth::projects(&network.client, &ids).await else {
-        return HashSet::new();
+    let projects = match wisp_core::modrinth::projects(&network.client, &ids).await {
+        Ok(projects) => projects,
+        Err(_) => {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            wisp_core::modrinth::projects(&network.client, &ids).await.ok()?
+        }
     };
     let unsupported: HashSet<String> = projects.into_iter().filter(|project| project.server_side == "unsupported").map(|project| project.id).collect();
-    shareable.iter().filter(|file| file.project_id.as_ref().is_some_and(|id| unsupported.contains(id))).map(|file| file.sha1.clone()).collect()
+    Some(shareable.iter().filter(|file| file.project_id.as_ref().is_some_and(|id| unsupported.contains(id))).map(|file| file.sha1.clone()).collect())
 }
 
 /// Brings the server's mods in line with its instance's (when it has one): what runs on a server
@@ -1292,7 +1296,21 @@ async fn sync_from_instance(app: &AppHandle, server: &HostedServer, dir: &std::p
     let shareable = scan.shareable();
     // Left out: what Modrinth says never runs on a server and what crashed this one, but not
     // what this server turned out to need.
-    let mut client_only = client_only(&network, &shareable).await;
+    let told = if scan.unasked() { None } else { client_only(&network, &shareable).await };
+    let mut client_only = match told {
+        Some(client_only) => client_only,
+        // Not reached: the server keeps the mods it has, but for those that stop a server from
+        // starting. Copying the rest unseen would crash it.
+        None => {
+            let has = pack::copied_mods(dir);
+            netlog(app, Some(&server.id), Level::Warn, "mods", "Modrinth couldn't be asked which mods run on a server, so Wisp kept the ones it has and went by what it knows itself.");
+            if has.is_empty() && !shareable.is_empty() {
+                return Err("Wisp couldn't ask Modrinth which of these mods run on a server. Check your internet, then start it again.".into());
+            }
+            let (mods_dir, files) = (instance_dir.join(GAME_DIR), shareable.clone());
+            blocking(move || Ok(files.iter().filter(|file| !has.contains(&file.path) || wisp_core::doctor::only_draws(&mods_dir.join(&file.path))).map(|file| file.sha1.clone()).collect::<HashSet<_>>())).await?
+        }
+    };
     client_only.extend(mods::set_aside_hashes(dir));
     for needed in mods::needed_hashes(dir) {
         client_only.remove(&needed);
@@ -1318,7 +1336,16 @@ async fn fetch_missing_mods(app: &AppHandle, id: &str, server: &HostedServer, di
         return;
     };
     let network = app.state::<Network>();
-    for wanted in missing.into_iter().take(MISSING_PER_START) {
+    // What Wisp fetched before it knew that a mod can need another only in the game.
+    let (extras_dir, fetched) = (dir.to_path_buf(), content::list(server, dir).into_iter().filter(|item| item.project_id.is_some() && !item.from_instance).map(|item| item.file).collect::<HashSet<_>>());
+    if let Ok(extras) = blocking(move || Ok(wisp_core::doctor::only_for_the_game(&extras_dir, loader))).await {
+        for (file, name) in extras.into_iter().filter(|(file, _)| fetched.contains(file)) {
+            if mods::set_aside(dir, &file, &name, now_ms()).is_ok() {
+                netlog(app, Some(id), Level::Info, "mods", &format!("Set {name} aside: the server's mods need it only in the game."));
+            }
+        }
+    }
+    for wanted in missing.into_iter().filter(|wanted| !wisp_core::doctor::draws_only_id(wanted)).take(MISSING_PER_START) {
         let key = format!("{} {}|{wanted}", server.loader.display_name(), server.game_version);
         if wisp_core::doctor::missed_lately(dir, &key) {
             continue;
@@ -1367,6 +1394,9 @@ async fn start(app: &AppHandle, id: &str) -> Result<(), String> {
     sync_from_instance(app, &server, &dir).await?;
     // And what those mods need that isn't there, from Modrinth, before it can crash over it.
     fetch_missing_mods(app, id, &server, &dir).await;
+    if pack::let_c2me_go_on(&dir).unwrap_or(false) {
+        netlog(app, Some(id), Level::Info, "mods", "Set C2ME to warn instead of stopping the server while it makes the world.");
+    }
     let settings = crate::current_settings(&app.state::<SettingsState>());
     let java_paths: HashMap<u32, PathBuf> = settings.java_paths.iter().filter_map(|(major, path)| Some((major.parse().ok()?, PathBuf::from(path)))).collect();
     let memory_mb = server.memory_mb.unwrap_or_else(|| core_hosting::automatic_memory_mb(core_hosting::mod_count(&dir), wisp_core::device::total_memory_mb()));
@@ -1666,6 +1696,7 @@ async fn watch(app: AppHandle, id: String, running: Arc<ServerProcess>) {
     // Crashed as it loaded: Wisp reads why, fixes what it can and starts it again (a few times in a
     // row at most), saying what it did. What it can't fix it explains.
     let mut explained = None;
+    let place = wisp_core::doctor::mods_place(store.get(&id).is_some_and(|server| server.instance_id.is_some()));
     let quitting = app.state::<Hosting>().quitting.load(Ordering::SeqCst);
     if exit.crashed && exit.reason.is_none() && running.ready_at().is_none() && !quitting {
         match fix_after_crash(&app, &id, &running).await {
@@ -1677,7 +1708,9 @@ async fn watch(app: AppHandle, id: String, running: Arc<ServerProcess>) {
                     *count += 1;
                     *count
                 };
-                if attempts <= 3 {
+                if attempts > REPAIRS {
+                    explained = Some(format!("Wisp repaired it {REPAIRS} times in a row, and it still stops. 1) Open the Console and read its last lines. 2) If you added or updated a mod lately, open {place} and turn that one off. 3) Start the server again."));
+                } else {
                     emit(&app, &id, Change::Fixed { message: notes.join(" ") });
                     lock(&app.state::<Hosting>().notes).insert(id.clone(), notes);
                     if begin(&app, &id).is_ok() {
@@ -1694,7 +1727,7 @@ async fn watch(app: AppHandle, id: String, running: Arc<ServerProcess>) {
         Some("port") => Some(PORT_TAKEN.to_string()),
         _ if exit.crashed => Some(match explained {
             Some(text) => format!("{text} Its console shows more."),
-            None => "The server stopped unexpectedly. Its console shows the last thing it said.".to_string(),
+            None => format!("The server stopped, and Wisp couldn't tell why. 1) Open the Console and look at its last lines: they often name a mod. 2) If you added or updated a mod lately, open {place} and turn that one off. 3) Start the server again."),
         }),
         _ => None,
     };
@@ -2243,6 +2276,30 @@ enum AfterCrash {
     Unknown,
 }
 
+/// Whether a mod can leave a server without harm. Out of a world that has its blocks, they'd be gone
+/// for good, so there it has to be certain that the mod does nothing on a server.
+async fn harmless_to_set_aside(app: &AppHandle, dir: &std::path::Path, file: &str) -> bool {
+    if !dir.join(world::WORLD).join("level.dat").is_file() {
+        return true;
+    }
+    let jar = dir.join("mods").join(file);
+    let Ok((draws, sha1)) = blocking(move || Ok((wisp_core::doctor::only_draws(&jar), pack::hash_file(&jar).map(|(sha1, _)| sha1)))).await else {
+        return false;
+    };
+    let Some(sha1) = sha1.filter(|_| !draws) else {
+        return draws;
+    };
+    let network = app.state::<Network>();
+    let Ok(found) = wisp_core::modrinth::versions_by_hashes(&network.client, &[sha1]).await else {
+        return false;
+    };
+    let ids: Vec<String> = found.into_values().map(|version| version.project_id).collect();
+    wisp_core::modrinth::projects(&network.client, &ids).await.is_ok_and(|projects| projects.iter().any(|project| project.server_side == "unsupported"))
+}
+
+/// Repairs in a row before Wisp leaves it to its owner. Each one changes something.
+const REPAIRS: u32 = 6;
+
 /// Reads why a server crashed as it loaded, and fixes what it can: a mod that only runs in the game
 /// is set aside; a mod the server needs comes in from its instance (left out by a wrong label),
 /// else from Modrinth; too little memory gets more.
@@ -2265,10 +2322,12 @@ async fn fix_after_crash(app: &AppHandle, id: &str, running: &ServerProcess) -> 
     for problem in &problems {
         match problem {
             Problem::ClientOnly { file, name } => {
-                if mods::set_aside(&dir, file, name, now_ms()).is_ok() {
+                if harmless_to_set_aside(app, &dir, file).await && mods::set_aside(&dir, file, name, now_ms()).is_ok() {
                     notes.push(format!("{name} only runs in the game, so Wisp set it aside on this server (players still get it)."));
                 }
             }
+            // Bringing in what only runs in the game would crash it again.
+            Problem::Missing { id: wanted, .. } if doctor::draws_only_id(wanted) => {}
             Problem::Missing { id: wanted, .. } => {
                 // From the instance first (a wrong label left it out), so players and server
                 // have the same build.
@@ -2282,6 +2341,10 @@ async fn fix_after_crash(app: &AppHandle, id: &str, running: &ServerProcess) -> 
                     .await
                     .ok()
                     .flatten();
+                    // Not one that was set aside for crashing it: that would go round in circles.
+                    if found.as_ref().is_some_and(|(sha1, _)| mods::set_aside_hashes(&dir).contains(sha1)) {
+                        continue;
+                    }
                     if let Some((sha1, info)) = found
                         && mods::mark_needed(&dir, &sha1).is_ok()
                     {
@@ -2321,7 +2384,9 @@ async fn fix_after_crash(app: &AppHandle, id: &str, running: &ServerProcess) -> 
         notes.push("Starting it again.".into());
         return AfterCrash::Fixed(notes);
     }
-    AfterCrash::Explained(problems.iter().map(|problem| problem.describe(loader)).collect::<Vec<_>>().join(" "))
+    // One thing at a time: the first is what stopped it, and the rest often follows from it.
+    let first = problems.first().map(|problem| format!("{} {}", problem.describe(loader), problem.server_steps(server.instance_id.is_some()))).unwrap_or_default();
+    AfterCrash::Explained(first)
 }
 
 pub(crate) fn process_of(app: &AppHandle, id: &str) -> Option<Arc<ServerProcess>> {

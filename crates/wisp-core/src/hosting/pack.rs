@@ -268,6 +268,23 @@ pub fn apply_server_overrides(pack: &Path, server_dir: &Path) -> std::io::Result
     Ok(written)
 }
 
+/// C2ME stops making a world for good ("Preparing spawn area" never ends) when another mod asks for
+/// a random number at the wrong moment. Its own advice is to only warn about it, as Minecraft
+/// without C2ME does. Left alone when someone chose something else there.
+pub fn let_c2me_go_on(server_dir: &Path) -> std::io::Result<bool> {
+    let path = server_dir.join("config/c2me.toml");
+    let Ok(text) = std::fs::read_to_string(&path) else { return Ok(false) };
+    let calmer = text.replace("enforceSafeWorldRandomAccess = \"default\"", "enforceSafeWorldRandomAccess = false");
+    if calmer == text {
+        return Ok(false);
+    }
+    // (Never written into the old one: another server may share it.)
+    let partial = path.with_extension("toml.part");
+    std::fs::write(&partial, calmer)?;
+    std::fs::rename(partial, path)?;
+    Ok(true)
+}
+
 /// Copies the instance's settings folders the server reads too (mods' configs, KubeJS and
 /// CraftTweaker scripts), without replacing anything the server already has.
 pub fn copy_configs(instance_game_dir: &Path, server_dir: &Path) -> std::io::Result<()> {
@@ -460,5 +477,18 @@ mod tests {
         let own = Pack::from_server_mods(&server(), &server_dir);
         assert!(own.files.iter().any(|file| file.path == "mods/by-hand.jar"));
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn c2me_only_warns_unless_someone_chose_otherwise() {
+        let dir = std::env::temp_dir().join(format!("wisp-c2me-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("config")).unwrap();
+        let file = dir.join("config/c2me.toml");
+        std::fs::write(&file, "[fixes]\n\tenforceSafeWorldRandomAccess = \"default\"\n\tother = \"default\"\n").unwrap();
+        assert!(let_c2me_go_on(&dir).unwrap() && !let_c2me_go_on(&dir).unwrap());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "[fixes]\n\tenforceSafeWorldRandomAccess = false\n\tother = \"default\"\n");
+        std::fs::write(&file, "enforceSafeWorldRandomAccess = true").unwrap();
+        assert!(!let_c2me_go_on(&dir).unwrap());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

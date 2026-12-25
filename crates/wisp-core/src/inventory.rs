@@ -794,6 +794,11 @@ pub struct Shareable {
 }
 
 impl Scan {
+    /// Modrinth couldn't be asked about some of the mods, so nothing is known of them.
+    pub fn unasked(&self) -> bool {
+        self.found.iter().any(|(found, cached)| found.enabled && !found.folder && found.world.is_none() && !cached.sha1.is_empty() && !self.cache.known.contains_key(&cached.sha1))
+    }
+
     /// Every turned-on file outside the worlds (mods, resource packs, shader packs), for sharing an
     /// instance with someone.
     pub fn shareable(&self) -> Vec<Shareable> {

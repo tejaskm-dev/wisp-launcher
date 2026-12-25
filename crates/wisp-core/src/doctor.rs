@@ -68,6 +68,9 @@ pub struct ModInfo {
     pub loaders: Vec<Platform>,
     /// Mods it can't run without, from each loader's metadata in it.
     pub requires: Vec<Requirement>,
+    /// Which of those it needs only in the game (Forge's `side = "CLIENT"`): a server runs without.
+    #[serde(default)]
+    pub requires_in_game: Vec<String>,
     /// It says it only runs in the game, never on a server (Fabric's and Quilt's "environment":
     /// "client", Forge's `clientSideOnly`).
     pub client_only: bool,
@@ -422,8 +425,11 @@ fn read_forge(text: &str, platform: Platform, info: &mut ModInfo, depth: usize) 
             let Some(dependency_id) = dependency.get("modId").and_then(toml::Value::as_str) else {
                 continue;
             };
-            let server_only = dependency.get("side").and_then(toml::Value::as_str).is_some_and(|side| side.eq_ignore_ascii_case("server"));
-            if required(dependency) && !server_only {
+            let only_on = |wanted: &str| dependency.get("side").and_then(toml::Value::as_str).is_some_and(|side| side.eq_ignore_ascii_case(wanted));
+            if required(dependency) && !only_on("server") {
+                if only_on("client") {
+                    info.requires_in_game.push(dependency_id.to_string());
+                }
                 let range = dependency.get("versionRange").and_then(toml::Value::as_str).unwrap_or("");
                 info.requires.push(Requirement { id: dependency_id.to_string(), versions: range.to_string(), platform });
             }
@@ -434,7 +440,7 @@ fn read_forge(text: &str, platform: Platform, info: &mut ModInfo, depth: usize) 
 // ── Scanning mods/ ──
 
 /// Goes up whenever what's read from a jar changes, so caches from before are read afresh.
-const CACHE_VERSION: u32 = 3;
+const CACHE_VERSION: u32 = 4;
 
 #[derive(Default, Serialize, Deserialize)]
 struct Cache {
@@ -573,6 +579,36 @@ impl Problem {
             Self::ClientOnly { name, .. } => format!("{name} only runs in the game, not on a server."),
         }
     }
+
+    /// What to do about it on a hosted server, step by step, when Wisp can't or shouldn't by itself.
+    /// A server played with an instance has its mods turned off and updated there.
+    pub fn server_steps(&self, has_instance: bool) -> String {
+        let place = mods_place(has_instance);
+        const CARE: &str = "If the world already has blocks from it, make a backup first: they disappear without it.";
+        let without = |name: &str| format!("1) Open {place} and turn {name} off. {CARE} 2) Start the server again.");
+        match self {
+            Self::Missing { id, needed_by } if draws_only_id(id) => {
+                format!("{} only runs in the game, so {} can't work on a server. {}", dependency_name(id), names(needed_by), without(&names(needed_by)))
+            }
+            Self::Missing { id, needed_by } => format!("1) Open this server's Mods tab and add {}. 2) Start the server again. If you can't find it there, turn {} off instead. {CARE}", dependency_name(id), names(needed_by)),
+            Self::WrongVersion { id, needed_by, wanted, .. } => {
+                format!("1) Open {place} and update {needed_by}. 2) If it still stops, get {} {wanted}. 3) Start the server again.", dependency_name(id))
+            }
+            Self::WrongLoader { name, .. } | Self::WrongGame { name, .. } | Self::Incompatible { name, .. } | Self::Culprit { name, .. } | Self::ClientOnly { name, .. } => without(name),
+            Self::Duplicate { name, keep, .. } => format!("1) Open this server's folder, then mods. 2) Keep {keep} and move the other copies of {name} out. 3) Start the server again."),
+            Self::LoaderTooOld { needed_by, .. } => format!("1) Give the server's instance a newer mod loader, or an older {needed_by}. 2) Start the server again."),
+            Self::BrokenConfig { path } => format!("1) Open this server's folder. 2) Rename {path}, so the mod writes a new one. 3) Start the server again."),
+            Self::OutOfMemory => "1) Open this server's Settings tab and give it more memory. 2) Close what else is using a lot. 3) Start the server again.".into(),
+            Self::TooMuchMemory => "1) Open this server's Settings tab and give it less memory. 2) Start the server again.".into(),
+            Self::NeedsJava { major } => format!("1) Open this server's Settings tab and pick Java {major}. 2) Start the server again."),
+            Self::Fenced { .. } => format!("1) Look in the Console for the file it names. 2) Open {place} and turn off the mod that asked for it. 3) Start the server again."),
+        }
+    }
+}
+
+/// Where a hosted server's mods are turned on and off.
+pub fn mods_place(has_instance: bool) -> &'static str {
+    if has_instance { "this server's instance, then its Content tab," } else { "this server's Mods tab" }
 }
 
 /// "Sodium", "Sodium and Iris", "Sodium, Iris and Lithium", "Sodium, Iris and 4 other mods".
@@ -681,6 +717,53 @@ pub fn check(instance: &Instance, instance_dir: &Path) -> Vec<Problem> {
     check_mods(instance, &scan(instance_dir))
 }
 
+/// Common mods that only draw or sound, by mod id: what Wisp goes by when Modrinth can't be asked. Most
+/// stop a server from starting, and none does anything on one.
+const DRAWS_ONLY: [&str; 36] = [
+    "sodium", "sodium_extra", "sodium-extra", "reeses-sodium-options", "reeses_sodium_options", "sodiumdynamiclights", "embeddium", "rubidium", "magnesium", "oculus", "iris", "indium", "colorwheel", "colorwheel_patcher", "euphoria_patcher",
+    "entityculling", "moreculling", "immediatelyfast", "ixeris", "ixeris_dummy", "gpu_tape", "flerovium", "createbetterfps", "crash_assistant", "asyncparticles", "skinlayers3d", "continuity", "betterfpsdist", "notenoughanimations", "modmenu",
+    "lambdynlights", "zoomify", "chat_heads", "fullbrightnesstoggle", "freecam", "presencefootsteps",
+];
+
+/// The same, for a mod that isn't here.
+pub fn draws_only_id(id: &str) -> bool {
+    DRAWS_ONLY.contains(&id)
+}
+
+/// A jar that only runs in the game, as far as it can be told without asking anyone.
+pub fn only_draws(jar: &Path) -> bool {
+    let info = read_jar(jar);
+    info.client_only || draws_only_id(&info.id)
+}
+
+/// What the jars in a server's mods folder say, needing only what they need on a server.
+fn server_mods(server_dir: &Path) -> Vec<ModInfo> {
+    std::fs::read_dir(server_dir.join("mods"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "jar") && path.is_file())
+        .map(|path| {
+            let mut info = read_jar(&path);
+            info.requires.retain(|requirement| !info.requires_in_game.contains(&requirement.id));
+            info
+        })
+        .collect()
+}
+
+/// The jars in a server's mods folder that its other mods need in the game and none needs on the
+/// server (file and name). Wisp used to fetch those for servers, which can't run most of them.
+pub fn only_for_the_game(server_dir: &Path, loader: Loader) -> Vec<(String, String)> {
+    let mods = server_mods(server_dir);
+    let wanted = |info: &ModInfo, by: &dyn Fn(&ModInfo, &str) -> bool| mods.iter().any(|other| other.file != info.file && info.provides.iter().any(|id| by(other, id)));
+    mods.iter()
+        .filter(|info| wanted(info, &|other, id| other.requires_in_game.iter().any(|needed| needed == id)))
+        .filter(|info| !wanted(info, &|other, id| other.needs(loader).any(|needed| needed.id == id)))
+        .map(|info| (info.file.clone(), info.display()))
+        .collect()
+}
+
 /// The mods a hosted server's jars need that its mods folder doesn't have, by mod id: checked
 /// before it starts, so a missing library is fetched rather than crashing it first. Turned-off
 /// and set-aside jars don't count.
@@ -688,14 +771,7 @@ pub fn missing_on_server(server_dir: &Path, loader: Loader, game_version: &str, 
     if loader == Loader::Vanilla {
         return Vec::new();
     }
-    let mods: Vec<ModInfo> = std::fs::read_dir(server_dir.join("mods"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|extension| extension == "jar") && path.is_file())
-        .map(|path| read_jar(&path))
-        .collect();
+    let mods = server_mods(server_dir);
     let server = Instance {
         id: String::new(),
         name: String::new(),
@@ -921,16 +997,24 @@ pub fn diagnose_server(server_dir: &Path, loader: Loader, console: &[String], si
     problems
 }
 
+/// What only the game has: its screens and drawing, and the libraries it draws with.
+const GAME_ONLY: [&str; 6] = ["net/minecraft/client", "net.minecraft.client", "com/mojang/blaze3d", "com.mojang.blaze3d", "org/lwjgl/", "org.lwjgl."];
+
 /// The mod behind a crash from something only the game has (`net/minecraft/client/...`) being
 /// loaded on a server: the mod Forge's stack frames name, a mixin's mod, the jar holding the first
 /// class in the trace that isn't Minecraft's or a loader's, or the crash report's suspect.
 fn client_only_culprit(lines: &[String], mods: &[ModInfo], mods_dir: &Path) -> Option<Problem> {
     static FRAME: OnceLock<Regex> = OnceLock::new();
     static MODULE: OnceLock<Regex> = OnceLock::new();
+    // Mixins that look for a game class and go on without it only warn about it.
+    let harmless = |line: &String| line.contains("Error loading class:") || line.contains("RuntimeDistCleaner/DISTXFORM");
     let game_only = lines.iter().position(|line| {
+        if harmless(line) {
+            return false;
+        }
         line.contains("invalid dist DEDICATED_SERVER")
             || line.contains("in environment type SERVER")
-            || ((line.contains("NoClassDefFoundError") || line.contains("ClassNotFoundException")) && (line.contains("net/minecraft/client") || line.contains("net.minecraft.client")))
+            || ((line.contains("NoClassDefFoundError") || line.contains("ClassNotFoundException")) && GAME_ONLY.iter().any(|package| line.contains(package)))
     })?;
     let after = &lines[game_only..];
     let culprit = |id: &str| -> Option<Problem> {
@@ -957,10 +1041,10 @@ fn client_only_culprit(lines: &[String], mods: &[ModInfo], mods_dir: &Path) -> O
             return Some(problem);
         }
     }
-    let frame = FRAME.get_or_init(|| Regex::new(r"at (?:[^ (]+/)?(?P<class>[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+)\.[\w$<>]+\(").expect("valid pattern"));
+    let frame = FRAME.get_or_init(|| Regex::new(r"at (?:[^(]+/)?(?P<class>[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+)\.[\w$<>]+\(").expect("valid pattern"));
     let framework = [
         "java.", "javax.", "jdk.", "sun.", "com.sun.", "net.minecraft.", "com.mojang.", "net.minecraftforge.", "net.neoforged.", "cpw.mods.", "net.fabricmc.", "org.quiltmc.", "org.spongepowered.", "com.llamalad7.", "org.objectweb.", "io.netty.",
-        "it.unimi.", "com.google.", "org.apache.", "org.slf4j.", "kotlin.", "kotlinx.", "scala.", "org.openjdk.",
+        "it.unimi.", "org.lwjgl.", "com.google.", "org.apache.", "org.slf4j.", "kotlin.", "kotlinx.", "scala.", "org.openjdk.",
     ];
     for line in after.iter().take(80) {
         let Some(found) = frame.captures(line) else { continue };
@@ -1835,6 +1919,30 @@ mod tests {
         let problems = diagnose_server(&dir, Loader::Fabric, &fabric, i64::MAX);
         assert_eq!(problems, vec![Problem::ClientOnly { file: "zoom.jar".into(), name: "Zoom".into() }]);
 
+        // One that starts before the mods do: its frames name a service, not the mod.
+        server_jar(&dir.join("mods/sodium-neoforge-0.8.15+mc1.21.1.jar"), &[("META-INF/neoforge.mods.toml", "[[mods]]\nmodId = \"sodium\"\ndisplayName = \"Sodium\"\n"), ("net/caffeinemc/mods/sodium/client/compatibility/checks/PreLaunchChecks.class", "")]);
+        let early: Vec<String> = [
+            "Exception in thread \"main\" java.lang.NoClassDefFoundError: org/lwjgl/Version",
+            "\tat LAYER SERVICE/sodium_service@0.8.15+mc1.21.1/net.caffeinemc.mods.sodium.client.compatibility.checks.PreLaunchChecks.isUsingKnownCompatibleLwjglVersion(PreLaunchChecks.java:136)",
+            "\tat MC-BOOTSTRAP/fml_loader@4.0.42/net.neoforged.fml.loading.ImmediateWindowHandler.lambda$load$2(ImmediateWindowHandler.java:47)",
+            "Caused by: java.lang.ClassNotFoundException: org.lwjgl.Version",
+        ]
+        .map(str::to_string)
+        .to_vec();
+        let problems = diagnose_server(&dir, Loader::NeoForge, &early, i64::MAX);
+        assert_eq!(problems, vec![Problem::ClientOnly { file: "sodium-neoforge-0.8.15+mc1.21.1.jar".into(), name: "Sodium".into() }]);
+
+        // Nor is anyone blamed for a warning about a game class, before a crash over something else.
+        let warned: Vec<String> = [
+            "[07:47:01.046] [main/ERROR] [common.asm.RuntimeDistCleaner/DISTXFORM]: Attempted to load class net/minecraft/client/Options for invalid dist DEDICATED_SERVER",
+            "[07:47:01.046] [main/WARN] [mixin/]: Error loading class: net/minecraft/client/Options (java.lang.RuntimeException: Attempted to load class net/minecraft/client/Options for invalid dist DEDICATED_SERVER)",
+            "java.lang.IllegalStateException: something else",
+            "\tat TRANSFORMER/minimap@1.0/com.example.minimap.Minimap.<init>(Minimap.java:12)",
+        ]
+        .map(str::to_string)
+        .to_vec();
+        assert!(!diagnose_server(&dir, Loader::Forge, &warned, i64::MAX).iter().any(|problem| matches!(problem, Problem::ClientOnly { .. })));
+
         // A crash that has nothing to do with game-only code isn't blamed on one.
         let other: Vec<String> = ["java.lang.IllegalStateException: something else".to_string()].to_vec();
         assert!(!diagnose_server(&dir, Loader::Fabric, &other, i64::MAX).iter().any(|problem| matches!(problem, Problem::ClientOnly { .. })));
@@ -1931,9 +2039,39 @@ mod tests {
             provides: vec![id.into()],
             loaders: loaders.to_vec(),
             requires: requires.iter().map(|(id, range)| Requirement { id: id.to_string(), versions: range.to_string(), platform: loaders.first().copied().unwrap_or(Platform::Fabric) }).collect(),
-            client_only: false,
-            server_only: false,
+            ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_server_goes_without_what_its_mods_need_in_the_game() {
+        let dir = std::env::temp_dir().join(format!("wisp-in-the-game-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("mods")).unwrap();
+        let toml = |id: &str, needs: &[(&str, &str)]| {
+            let needs: String = needs.iter().map(|(on, side)| format!("[[dependencies.{id}]]\nmodId = \"{on}\"\ntype = \"required\"\nversionRange = \"[1,)\"\nside = \"{side}\"\n")).collect();
+            format!("[[mods]]\nmodId = \"{id}\"\ndisplayName = \"{id}\"\nversion = \"1\"\n{needs}")
+        };
+        let jar = |id: &str, needs: &[(&str, &str)]| server_jar(&dir.join(format!("mods/{id}.jar")), &[("META-INF/neoforge.mods.toml", &toml(id, needs))]);
+        jar("ssrd", &[("sodium", "CLIENT"), ("sable", "BOTH")]);
+        let missing = || missing_on_server(&dir, Loader::NeoForge, "1.21.1", Some("21.1.235"));
+        assert_eq!(missing(), vec!["sable".to_string()]);
+        // In the game it's as needed as any.
+        let game: Vec<String> = read_jar(&dir.join("mods/ssrd.jar")).requires.into_iter().map(|needed| needed.id).collect();
+        assert_eq!(game, ["sodium", "sable"]);
+        assert!(!only_draws(&dir.join("mods/ssrd.jar")));
+        // Steps name the mod to turn off, never one that can't run there as the one to add.
+        let steps = Problem::Missing { id: "sodium".into(), needed_by: vec!["Shiny".into()] }.server_steps(true);
+        assert!(steps.contains("its Content tab, and turn Shiny off") && !steps.contains("add Sodium"), "{steps}");
+        // Fetched for it by an earlier Wisp, and one that something else needs on the server too.
+        jar("sodium", &[]);
+        assert!(only_draws(&dir.join("mods/sodium.jar")));
+        jar("sable", &[("library", "CLIENT")]);
+        jar("library", &[]);
+        jar("other", &[("library", "BOTH")]);
+        assert!(missing().is_empty());
+        assert_eq!(only_for_the_game(&dir, Loader::NeoForge), vec![("sodium.jar".to_string(), "sodium".to_string())]);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

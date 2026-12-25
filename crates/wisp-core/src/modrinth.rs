@@ -730,7 +730,7 @@ pub async fn versions_by_hashes(client: &HttpClient, sha1s: &[String]) -> Result
     if sha1s.is_empty() {
         return Ok(HashMap::new());
     }
-    let raw: HashMap<String, RawVersion> = client
+    let raw: HashMap<String, serde_json::Value> = client
         .post(format!("{API}/version_files"))
         .json(&serde_json::json!({ "hashes": sha1s, "algorithm": "sha1" }))
         .send()
@@ -738,7 +738,7 @@ pub async fn versions_by_hashes(client: &HttpClient, sha1s: &[String]) -> Result
         .error_for_status()?
         .json()
         .await?;
-    Ok(raw.into_iter().map(|(hash, version)| (hash, version.into())).collect())
+    Ok(raw.into_iter().filter_map(|(hash, version)| Some((hash, serde_json::from_value::<RawVersion>(version).ok()?.into()))).collect())
 }
 
 /// The newest version of each file's project that fits these loaders and game versions, found by
@@ -830,7 +830,9 @@ pub async fn projects(client: &HttpClient, ids: &[String]) -> Result<Vec<Project
         return Ok(Vec::new());
     }
     let ids = serde_json::to_string(ids).unwrap_or_default();
-    get_json(client, &format!("{API}/projects?ids={}", url_encode(&ids))).await
+    let found: Vec<serde_json::Value> = get_json(client, &format!("{API}/projects?ids={}", url_encode(&ids))).await?;
+    // One that can't be read doesn't cost the rest.
+    Ok(found.into_iter().filter_map(|project| serde_json::from_value(project).ok()).collect())
 }
 
 /// Someone's list of projects, with what a page needs to say which of them fit an instance.
