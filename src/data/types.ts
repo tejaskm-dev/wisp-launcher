@@ -1219,7 +1219,7 @@ export interface LinkedPhone {
 }
 
 export interface CompanionView {
-  /** This build has the phone app's side at all (it's still being tested). */
+  /** Phones can link to this computer (off only when Wisp couldn't get ready for it). */
   available: boolean;
   phones: LinkedPhone[];
 }

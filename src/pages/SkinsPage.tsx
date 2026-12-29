@@ -396,7 +396,7 @@ export function SkinsPage() {
             <Info size={14} className="mt-px shrink-0" aria-hidden="true" />
             {home?.account?.kind === "offline"
               ? "The skin you wear is your avatar in Wisp and in your own worlds in game. On servers, the server picks the skins everyone sees. Emotes are just for Wisp."
-              : "The skin you wear is your avatar in Wisp. Minecraft itself only loads skins from Mojang, so wearing one in game comes with Microsoft sign-in. Emotes are just for Wisp."}
+              : "The skin you wear is your avatar in Wisp. Minecraft itself only loads skins from Mojang, so to wear one in game, export it and upload it on minecraft.net. Emotes are just for Wisp."}
           </p>
         </aside>
       </m.div>

@@ -1,8 +1,9 @@
-import { Check, Copy, RefreshCw, Smartphone } from "lucide-react";
+import { Check, Copy, Download, RefreshCw, Smartphone } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { forgetCompanionCode, getCompanion, newCompanionCode, onCompanion, unlinkCompanion } from "../../data/api";
+import { forgetCompanionCode, getCompanion, newCompanionCode, onCompanion, openExternal, unlinkCompanion } from "../../data/api";
 import type { CompanionCode, CompanionView, LinkedPhone } from "../../data/types";
 import { timeAgo } from "../../lib/format";
+import { PHONE_APP_PAGE } from "../../lib/links";
 import { useApp } from "../../state/AppContext";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
@@ -69,9 +70,14 @@ export function PhoneSection() {
         </div>
       ))}
       <div className="flex flex-col items-start pt-3.5">
-        <Button icon={Smartphone} onClick={() => setLinking(true)}>
-          {phones.length > 0 ? "Link another phone" : "Link a phone"}
-        </Button>
+        <div className="flex flex-wrap gap-2.5">
+          <Button icon={Smartphone} onClick={() => setLinking(true)}>
+            {phones.length > 0 ? "Link another phone" : "Link a phone"}
+          </Button>
+          <Button variant="secondary" icon={Download} onClick={() => void openExternal(PHONE_APP_PAGE)}>
+            Get the Android app
+          </Button>
+        </div>
         <Note>A linked phone can do everything with your servers that you can here, and writes to friends as you. Only link your own.</Note>
       </div>
       <LinkDialog open={linking} phones={phones} onClose={() => setLinking(false)} />

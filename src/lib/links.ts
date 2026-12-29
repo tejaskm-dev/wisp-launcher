@@ -1,4 +1,6 @@
 /** The page an invite link opens, up to the code (wisp_core::invites has the same one). */
+/** Where the phone app is, with a code for the phone's camera when it's opened on a computer. */
+export const PHONE_APP_PAGE = "https://wisp-site-ashen.vercel.app/download/#android";
 const INVITE_PAGE = "https://wisp-site-ashen.vercel.app/invite/#";
 const INVITE = /^(?:https:\/\/wisp-site-ashen\.vercel\.app\/invite\/?#|wisp:\/\/invite\/)((?:WISP-)?[0-9A-Z]{4}-[0-9A-Z]{4}-[0-9A-Z]{4})\/?$/i;
 

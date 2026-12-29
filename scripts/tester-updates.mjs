@@ -21,6 +21,9 @@
 //       Locks the Android app the same way, for the feed's "phone" entry. <apk> has everything. The
 //       ones after it are the app for one kind of phone (arm64-v8a, armeabi-v7a), which phones
 //       with a Wisp that knows of them get instead: they're much smaller.
+//   node scripts/tester-updates.mjs android-feed <version> <run number> <base url> <apk> [<kind>=<apk> ...]
+//       Prints android.json, the feed of everybody else's Android app. Those files aren't locked:
+//       they're on the public release, and the feed says what each adds up to.
 //   node scripts/tester-updates.mjs feed <folder> <version> <base url> <notes file>
 //       Prints tester.json from the pieces pack wrote, with a check value (from WISP_TESTER_CODE)
 //       that lets Wisp turn away a wrong code before downloading anything.
@@ -28,9 +31,9 @@
 // A locked file is "WTU1", a 12-byte nonce, then AES-256-GCM ciphertext and its 16-byte tag, with
 // "WTU1" as the authenticated data.
 
-import { createCipheriv, createECDH, createPrivateKey, hkdfSync, randomBytes } from "node:crypto";
+import { createCipheriv, createECDH, createHash, createPrivateKey, hkdfSync, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
 const MAGIC = Buffer.from("WTU1");
 
@@ -189,6 +192,20 @@ function packAndroid(apk, out, version, run, ...own) {
   writeFileSync(join(out, "android.json"), `${JSON.stringify({ phone: { number: Number(run), version, ...all, kinds } }, null, 2)}\n`);
 }
 
+function androidFeed(version, run, base, apk, ...own) {
+  if (!/^\d+$/.test(run)) fail(`The run number should be a number, not ${run}`);
+  const about = (file) => {
+    const app = readFileSync(file);
+    return { url: `${base.replace(/\/+$/, "")}/${basename(file)}`, size: app.length, sha256: createHash("sha256").update(app).digest("hex") };
+  };
+  const kinds = {};
+  for (const one of own) {
+    const [, kind, file] = /^([\w-]+)=(.+)$/.exec(one) ?? fail(`This should be <kind>=<apk>: ${one}`);
+    kinds[kind] = about(file);
+  }
+  console.log(JSON.stringify({ version, pub_date: new Date().toISOString(), phone: { number: Number(run), version, ...about(apk), kinds } }, null, 2));
+}
+
 function feed(folder, version, base, notesFile) {
   const check = checkFor(codeFromEnv());
   const platforms = {};
@@ -215,6 +232,7 @@ else if (command === "skin-seed") console.log(skinSeed());
 else if (command === "code-test") codeTest();
 else if (command === "android-key") process.stdout.write(androidKey());
 else if (command === "pack-android" && rest.length >= 4) packAndroid(...rest);
+else if (command === "android-feed" && rest.length >= 4) androidFeed(...rest);
 else if (command === "pack" && rest.length === 4) pack(...rest);
 else if (command === "feed" && rest.length === 4) feed(...rest);
-else fail("Use: code | skin-seed | android-key | pack <bundles> <out> <system> <run> | pack-android <apk> <out> <version> <run> [<kind>=<apk> ...] | feed <folder> <version> <base url> <notes file>");
+else fail("Use: code | skin-seed | android-key | pack <bundles> <out> <system> <run> | pack-android <apk> <out> <version> <run> [<kind>=<apk> ...] | android-feed <version> <run> <base url> <apk> [<kind>=<apk> ...] | feed <folder> <version> <base url> <notes file>");

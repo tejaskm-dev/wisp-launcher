@@ -3,7 +3,7 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-// The kinds of phone the engine is built for. `-Pkinds="arm64-v8a armeabi-v7a"` for all testers.
+// The kinds of phone the engine is built for. `-Pkinds="arm64-v8a armeabi-v7a"` for everyone.
 val kinds = (findProperty("kinds") as String? ?: "arm64-v8a").split(" ")
 val engineDir = rootDir.resolve("build/engine")
 
@@ -27,7 +27,8 @@ android {
         minSdk = 26
         targetSdk = 36
         versionCode = number ?: 1
-        versionName = if (number == null) wisp else "$wisp+$number"
+        // Testers' builds go by their number too; the public ones are simply 0.4.0.
+        versionName = if (number == null || System.getenv("WISP_TESTER") != "1") wisp else "$wisp+$number"
         if (kinds.size == 1) ndk { abiFilters += kinds }
     }
 
@@ -41,8 +42,8 @@ android {
     }
 
     // An update has to be signed with the key the app came with: the workflow's (scripts/tester-updates.mjs).
-    val testers = System.getenv("WISP_ANDROID_KEYS")?.let { keys ->
-        signingConfigs.create("testers") {
+    val ours = System.getenv("WISP_ANDROID_KEYS")?.let { keys ->
+        signingConfigs.create("ours") {
             storeFile = file(keys)
             storeType = "pkcs12"
             storePassword = System.getenv("WISP_ANDROID_PASSWORD")
@@ -57,7 +58,7 @@ android {
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "keep.pro")
             // One made by hand gets this computer's own key. The store will have another.
-            signingConfig = testers ?: signingConfigs.getByName("debug")
+            signingConfig = ours ?: signingConfigs.getByName("debug")
         }
     }
 

@@ -8,6 +8,8 @@ OUT=$PWD/build/engine
 NDK=${ANDROID_NDK_HOME:-$(ls -d "${ANDROID_HOME:-$HOME/Library/Android/sdk}"/ndk/* | sort -V | tail -1)}
 BIN=$(ls -d "$NDK"/toolchains/llvm/prebuilt/*/bin | head -1)
 cd ../..
+# playit's agent is for testers' apps only, as on computers, until playit agrees in writing.
+PLAYIT=$([ "$WISP_TESTER" != 1 ] || echo "--features playit")
 # The builder's own folder names stay out of the app.
 export RUSTFLAGS="--remap-path-prefix=$PWD=wisp --remap-path-prefix=$HOME=home"
 MAP="-ffile-prefix-map=$PWD=wisp -ffile-prefix-map=$HOME=home"
@@ -20,7 +22,7 @@ for KIND in ${1:-arm64-v8a}; do
   V=${T//-/_}
   export "CC_$V=$BIN/${C}26-clang" "CXX_$V=$BIN/${C}26-clang++" "AR_$V=$BIN/llvm-ar" "CFLAGS_$V=$MAP" "CXXFLAGS_$V=$MAP" CARGO_TARGET_$(tr a-z A-Z <<< "$V")_LINKER=$BIN/${C}26-clang
   # 16 KB pages: newer phones need it.
-  cargo rustc --locked -p wisp-phone --lib --release --features playit --crate-type cdylib --target $T -- -C link-arg=-Wl,-z,max-page-size=16384 -C strip=symbols
+  cargo rustc --locked -p wisp-phone --lib --release $PLAYIT --crate-type cdylib --target $T -- -C link-arg=-Wl,-z,max-page-size=16384 -C strip=symbols
   mkdir -p $OUT/$KIND && cp target/$T/release/libwisp_phone.so $OUT/$KIND/
   # What starts Java for servers on the phone. It's a program, but Android only keeps files named
   # like libraries where it may be run from. Java itself is only made for this kind of phone.

@@ -1,5 +1,5 @@
 {
-  "updated": "24 December 2026",
+  "updated": "29 December 2026",
   "contact": "wisplaunchercontact@gmail.com",
   "agree": {
     "start": "By using Wisp you agree to the terms of service. The privacy policy says what happens with your data.",
@@ -77,7 +77,9 @@
               "Camera: to scan the code that links a computer. No picture is kept.",
               "Photos: only the picture you choose as a server's icon.",
               "Local network: to reach your computer over the same Wi-Fi.",
-              "Notifications: made on your phone by Wisp itself."
+              "Notifications: made on your phone by Wisp itself.",
+              "Installing apps, on Android: only to put in new versions of Wisp.",
+              "Running in the background, on Android: only for a server your phone hosts."
             ] }
           ]
         },

@@ -80,7 +80,7 @@ export function SettingsPage() {
   // Without a CurseForge key there's nothing to set about mod sources (Modrinth needs nothing), so
   // that section only shows with a key, or when something asked for it.
   const curseforge = useCurseforge();
-  // The phone app is still being tested: its section shows where the build has it.
+  // Without a key of its own for it, this computer can't link phones.
   const phones = useCompanion()?.available === true;
   const shown: Partial<Record<SectionId, boolean>> = { sources: curseforge === true || requested === "sources", phone: phones };
   const groups = GROUPS.map((group) => ({ ...group, sections: group.sections.filter((entry) => shown[entry.id] ?? true) }));

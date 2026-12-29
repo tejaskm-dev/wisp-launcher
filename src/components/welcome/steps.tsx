@@ -1,7 +1,8 @@
 import { Check, Copy, Smartphone, Sparkles, Users } from "lucide-react";
 import { useEffect, useState } from "react";
-import { createInstance, getVersions, setSocialEnabled } from "../../data/api";
+import { createInstance, getVersions, openExternal, setSocialEnabled } from "../../data/api";
 import type { VersionList } from "../../data/types";
+import { PHONE_APP_PAGE } from "../../lib/links";
 import { useApp } from "../../state/AppContext";
 import { AgreeLine } from "../legal/LegalText";
 import { useSocial } from "../friends/useSocial";
@@ -123,7 +124,12 @@ function PhoneCard({ phones }: { phones: Parameters<typeof useLinkCode>[1] }) {
     return (
       <div className={CARD}>
         <LinkCode link={link} size={176} />
-        <p className="text-[13px] leading-relaxed text-mute">Open Wisp on your phone and point it at this.</p>
+        <p className="text-[13px] leading-relaxed text-mute">
+          Open Wisp on your phone and point it at this. No Wisp on it yet?{" "}
+          <button type="button" onClick={() => void openExternal(PHONE_APP_PAGE)} className="font-bold text-cream underline-offset-4 hover:underline">
+            Get the Android app
+          </button>
+        </p>
       </div>
     );
   }

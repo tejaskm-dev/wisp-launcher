@@ -27,18 +27,13 @@ pub struct Companion {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CompanionView {
-    /// This build shows phones at all: the phone app is still being tested.
+    /// Phones can link here at all: the key for that couldn't be kept otherwise.
     available: bool,
     phones: Vec<Seat>,
 }
 
-/// Whether to show the phone app: testers' builds and ones built on this computer.
-fn available() -> bool {
-    cfg!(debug_assertions) || crate::tester_updates::on() || std::env::var_os("WISP_COMPANION").is_some()
-}
-
 pub fn manage(app: &tauri::App, data: &std::path::Path) {
-    let desk = available().then(|| Desk::new(data, &wisp_core::device::DeviceInfo::current().name).ok()).flatten();
+    let desk = Desk::new(data, &wisp_core::device::DeviceInfo::current().name).ok();
     app.manage(Companion { desk, listening: AtomicBool::new(false) });
 }
 
@@ -108,7 +103,7 @@ pub async fn get_companion(app: AppHandle) -> Result<CompanionView, String> {
 /// A code for a phone to scan. Works once, for ten minutes.
 #[tauri::command]
 pub async fn new_companion_code(app: AppHandle) -> Result<LinkCode, String> {
-    let desk = app.state::<Companion>().desk.clone().ok_or("This build of Wisp doesn't link phones yet.")?;
+    let desk = app.state::<Companion>().desk.clone().ok_or("Wisp couldn't get ready to link phones. Restart Wisp and try again.")?;
     let code = desk.new_code().await.map_err(|error| format!("Couldn't make a code: {error}"))?;
     listen(&app, desk);
     Ok(code)

@@ -170,6 +170,8 @@ fun NewServer(first: String) {
     var setup by remember { mutableStateOf<JSON?>(null) }
     var world by remember { mutableStateOf<JSON?>(null) }
     var everywhere by remember { mutableStateOf(true) }
+    // Not every Wisp can get an address by itself.
+    var playit by remember { mutableStateOf(false) }
     var agreed by remember { mutableStateOf(false) }
     var pickingWorld by remember { mutableStateOf(false) }
     var making by remember { mutableStateOf(false) }
@@ -185,6 +187,7 @@ fun NewServer(first: String) {
             if (version !in versions) version = versions.firstOrNull().orEmpty()
         }
     }
+    LaunchedEffect(computer) { playit = Wisp.quiet { Wisp.ask(computer, "get_playit") }?.get("builtIn")?.on == true }
     LaunchedEffect(computer) { setups = Wisp.quiet { Wisp.ask(computer, "get_home")["instances"].all }.orEmpty() }
     fun make() {
         making = true
@@ -233,7 +236,7 @@ fun NewServer(first: String) {
         Frame {
             if (setup == null) Pick("Minecraft", versions.map { it to it }, version) { version = it }
             if (!here) Line(world?.get("name")?.text ?: "A new world", if (world == null) "Or use one of yours" else "A copy of it goes on the server", Modifier.row { pickingWorld = true }) { Chevron() }
-            Switch("Friends can join from anywhere", "Wisp gets it a free address through playit.gg.", everywhere) { everywhere = it }
+            if (playit) Switch("Friends can join from anywhere", "Wisp gets it a free address through playit.gg.", everywhere) { everywhere = it }
             Switch("I agree to Minecraft's EULA", "Mojang's rules for running a server.", agreed) { agreed = it }
         }
         WebLink("Read the EULA on minecraft.net", "https://www.minecraft.net/eula", Modifier.padding(top = 6.dp))

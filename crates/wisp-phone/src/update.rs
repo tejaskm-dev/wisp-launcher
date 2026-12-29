@@ -1,6 +1,7 @@
-//! The Android app's own updates (Apple keeps those to its store). They come from the feed tester
-//! builds of Wisp use, locked the same way. Only the download happens here: Android puts it in, and
-//! takes nothing that isn't signed with the key this app came with.
+//! The Android app's own updates (Apple keeps those to its store). A tester build looks in the feed
+//! testers' computers use, locked the same way; everybody else's looks in one of its own, beside
+//! the public releases. Only the download happens here: Android puts it in, and takes nothing that
+//! isn't signed with the key this app came with.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -8,14 +9,16 @@ use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use wisp_core::steady::{self, Going, Patience};
 use wisp_core::tester::{Code, check_for, key_for, open, parse_code};
 
 use crate::Tell;
 
-/// Built into the app by the release workflow; one built by hand has neither, and never updates.
+/// Built into the app by the release workflow: where it looks, and the code only testers' builds
+/// have. One built by hand has neither, and never updates.
+const FEED: Option<&str> = option_env!("WISP_PHONE_FEED");
 const CODE: Option<&str> = option_env!("WISP_TESTER_CODE");
-const FEED: Option<&str> = option_env!("WISP_TESTER_FEED");
 /// How far the download has got between two reports.
 const REPORT_EVERY: u64 = 256 * 1024;
 
@@ -39,6 +42,9 @@ struct Build {
     version: String,
     url: String,
     size: u64,
+    /// What the file adds up to, in the public feed (a locked one shows by itself when it's broken).
+    #[serde(default, skip_serializing)]
+    sha256: Option<String>,
     /// The same app with only what one kind of phone needs, which is much smaller. `url` has
     /// everything, for a kind that isn't here and for Wisps from before there were any.
     #[serde(default, skip_serializing)]
@@ -49,12 +55,14 @@ struct Build {
 struct Download {
     url: String,
     size: u64,
+    #[serde(default)]
+    sha256: Option<String>,
 }
 
 impl Build {
     fn for_kind(mut self, kind: &str) -> Self {
         if let Some(own) = self.kinds.remove(kind) {
-            (self.url, self.size) = (own.url, own.size);
+            (self.url, self.size, self.sha256) = (own.url, own.size, own.sha256);
         }
         self
     }
@@ -68,8 +76,23 @@ pub struct Updates {
     found: Arc<Mutex<Option<Build>>>,
 }
 
-fn ours() -> Option<(Code, &'static str)> {
-    Some((parse_code(CODE?)?, FEED?))
+/// The feed this app follows, and what opens it when it's the testers'.
+fn ours() -> Option<(&'static str, Option<Code>)> {
+    let code = match CODE {
+        // A tester build whose code is no good follows nothing, never the public feed.
+        Some(code) => Some(parse_code(code)?),
+        None => None,
+    };
+    Some((FEED?, code))
+}
+
+/// The app in what was downloaded: unlocked for testers, else as it is, once it adds up.
+fn unpack(code: Option<&Code>, build: &Build, got: Vec<u8>) -> Result<Vec<u8>, String> {
+    if let Some(code) = code {
+        return open(&key_for(code)?, got);
+    }
+    let sum: String = Sha256::digest(&got).iter().map(|byte| format!("{byte:02x}")).collect();
+    if build.sha256.as_deref() == Some(sum.as_str()) { Ok(got) } else { Err("The newest Wisp arrived broken. Try again.".into()) }
 }
 
 impl Updates {
@@ -88,13 +111,13 @@ impl Updates {
 
     /// The newest app, when it's newer than `have`. `here`: it's downloaded already.
     pub async fn look(&self, have: u64) -> Result<Value, String> {
-        let Some((code, feed)) = ours() else {
+        let Some((feed, code)) = ours() else {
             return Ok(json!({ "on": false }));
         };
         let text = steady::fetch(feed, Patience::on_a_phone(), &mut |_| {}).await.map_err(|error| format!("Couldn't look for a newer Wisp: {error}."))?;
         let feed: Feed = serde_json::from_slice(&text).map_err(|_| "Couldn't read what's new. Try again in a moment.".to_string())?;
         let newer = feed.phone.filter(|build| build.number > have).map(|build| build.for_kind(KIND));
-        if newer.is_some() && check_for(&code).as_deref() != Some(&feed.check) {
+        if newer.is_some() && code.is_some_and(|code| check_for(&code).as_deref() != Some(&feed.check)) {
             return Err("Testers have a new code, so this Wisp can't update itself any more. Ask for the newest one.".into());
         }
         let here = newer.as_ref().is_some_and(|build| self.file(build.number).exists());
@@ -105,7 +128,7 @@ impl Updates {
 
     /// Brings down the app last found, and says where it is.
     pub async fn fetch(&self, tell: &Tell) -> Result<Value, String> {
-        let ((code, _), Some(build)) = (ours().ok_or("This Wisp doesn't update itself.")?, self.found.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()) else {
+        let ((_, code), Some(build)) = (ours().ok_or("This Wisp doesn't update itself.")?, self.found.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()) else {
             return Err("There's no newer Wisp right now.".into());
         };
         let _one = self.busy.lock().await;
@@ -113,7 +136,7 @@ impl Updates {
         if !file.exists() {
             let mut reported = 0;
             let _ = std::fs::create_dir_all(&self.dir);
-            let locked = steady::fetch_kept(&build.url, &part, Patience::on_a_phone(), &mut |going| {
+            let got = steady::fetch_kept(&build.url, &part, Patience::on_a_phone(), &mut |going| {
                 let (Going::Connecting { done, .. } | Going::Got { done, .. }) = going;
                 if done < reported || done - reported >= REPORT_EVERY {
                     reported = done;
@@ -123,7 +146,7 @@ impl Updates {
             .await
             .map_err(|error| format!("The newest Wisp isn't here yet: {error}. It goes on by itself when your connection is better."))?;
             // Whole, but not what it should be: nothing of it is any use for the next try.
-            let app = open(&key_for(&code)?, locked).inspect_err(|_| drop(std::fs::remove_file(&part)))?;
+            let app = unpack(code.as_ref(), &build, got).inspect_err(|_| drop(std::fs::remove_file(&part)))?;
             // Whole or not at all: a file with its real name is one that can go in.
             let half = file.with_extension("half");
             std::fs::create_dir_all(&self.dir).and_then(|()| std::fs::write(&half, app)).and_then(|()| std::fs::rename(&half, &file)).map_err(|_| "There's no room on this phone for the newest Wisp.".to_string())?;
@@ -166,6 +189,21 @@ mod tests {
         assert_eq!(serde_json::to_value(own).unwrap(), json!({ "number": 56, "version": "0.3.4+56", "url": "https://example.org/arm64.bin", "size": 13 }));
         let other = build().for_kind("armeabi-v7a");
         assert_eq!((other.url.as_str(), other.size), ("https://example.org/all.bin", 22));
+    }
+
+    #[test]
+    fn a_public_app_has_to_add_up() {
+        // As `android-feed` in scripts/tester-updates.mjs prints it.
+        let feed: Feed = serde_json::from_str(
+            r#"{ "version": "0.4.0", "notes": "New", "phone": { "number": 60, "version": "0.4.0", "url": "https://example.org/all.apk", "size": 3, "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "kinds": { "arm64-v8a": { "url": "https://example.org/arm64.apk", "size": 3, "sha256": "00" } } } }"#,
+        )
+        .unwrap();
+        let build = feed.phone.unwrap();
+        assert_eq!(unpack(None, &build, b"abc".to_vec()).unwrap(), b"abc");
+        assert!(unpack(None, &build, b"abd".to_vec()).is_err());
+        // Each kind of phone has a sum of its own, and a feed without one is no good.
+        assert!(unpack(None, &build.clone().for_kind("arm64-v8a"), b"abc".to_vec()).is_err());
+        assert!(unpack(None, &Build { sha256: None, ..build }, b"abc".to_vec()).is_err());
     }
 
     #[test]
